@@ -1,6 +1,6 @@
 <script>
   import { onMount } from "svelte";
-  import { push, router } from "svelte-spa-router";
+  import { push } from "svelte-spa-router";
   import AuthSetup from "../components/AuthSetup.svelte";
   import { apiFetch, jobPath, grants } from "../lib/api.js";
   import { allows, requiresText } from "../lib/authz.js";
@@ -9,7 +9,12 @@
   $: jobName = decodeURIComponent(params.name);
 
   // ?from=<runId> prefills the form from an earlier run ("Edit & rerun").
-  $: fromID = new URLSearchParams(router.querystring || "").get("from") || "";
+  // Read from location.hash and refresh on hashchange: in this legacy-mode
+  // component a `$:` on router.querystring is not re-run when only the
+  // querystring changes (e.g. the Run tab link from a prefilled form).
+  const readFrom = () =>
+    new URLSearchParams(window.location.hash.split("?")[1] || "").get("from") || "";
+  let fromID = readFrom();
 
   let prefillRun = "",
     notice = "",
@@ -106,6 +111,8 @@
   onMount(load);
   $: jobName, fromID, load();
 </script>
+
+<svelte:window on:hashchange={() => (fromID = readFrom())} />
 
 <div class="container">
   <AuthSetup />

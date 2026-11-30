@@ -312,4 +312,13 @@ describe('JobRun — prefill from a previous run (?from=)', () => {
     await vi.waitFor(() => expect(body).toBeTruthy());
     expect(body.params).toMatchObject({ env: 'prod', tag: 'v1', count: '1', fresh: 'new-default' });
   });
+
+  it('resets to defaults when the querystring is dropped on the same page', async () => {
+    mockApi({ runBody: { id: 'run-9abcdef', jobName: 'deploy', params: { env: 'prod' } } });
+    const { container } = await renderFrom();
+    await vi.waitFor(() => expect(container.querySelector('select').value).toBe('prod'));
+    window.location.hash = '#/jobs/deploy/run';
+    await vi.waitFor(() => expect(container.querySelector('select').value).toBe('staging'));
+    expect(container.textContent).not.toContain('Prefilled from run');
+  });
 });
