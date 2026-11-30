@@ -58,6 +58,16 @@ A param can be used in a container image (`image: "{{ .Params.TAG }}"`; see [Con
 
 ### Trigger with parameters
 
+In the Web UI, a job's **Run** tab shows a form with one field per input, prefilled
+with the defaults. On a finished run's page, **↺ Rerun** starts a new run at once
+with the same parameters; **✎ Edit & rerun** opens the Run form prefilled from that
+run instead, so you can change values before starting it. Each field takes the old
+run's value when the job still declares that input; parameters the job no longer
+declares are dropped, new inputs get their defaults, and a value that is no longer
+one of the input's `choices` falls back to the default. If the run cannot be loaded
+or belongs to a different job, the form shows the defaults and a notice. Both
+buttons need the `run.trigger` permission on the job.
+
 ```bash
 unified-cli run trigger build --param image=myapp --param tag=v2.0 --param run_tests=false
 ```

@@ -220,7 +220,8 @@ unified-cli run replay <run-id>
 Creates a new run from an existing run's **original spec snapshot** and params,
 reproducing it exactly even if the job YAML has since been re-applied, and prints
 the new run ID. This differs from the web UI's **Rerun** button, which re-triggers
-with the job's *current* spec. Pipe the new ID to `run wait` to block on it.
+with the job's *current* spec and the old params; the **Edit & rerun** button
+does the same but first opens the run form so the params can be changed. Pipe the new ID to `run wait` to block on it.
 
 ```bash
 NEW=$(unified-cli run replay run-abc123)

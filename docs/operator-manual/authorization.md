@@ -17,7 +17,7 @@ There are 30 permissions, written `<resource>.<verb>`. Nine are **folder-scopabl
 | `job.read` | See a job's definition, YAML and schedulability, and its runs: run detail, YAML snapshot, steps, logs (tail, archive, range, search, stats), the SSE event stream, outputs, the approvals list and artifacts (list, download). Also decides which jobs and runs appear in lists and which schedules are listed. | yes | yes | yes |
 | `job.configure` | Create or update a job (`apply`; an upsert). | | yes | yes |
 | `job.delete` | Delete a job. **This also deletes its run history and its schedules** (foreign-key cascade). | | yes | yes |
-| `run.trigger` | Start a run of a job, including "Rerun" in the Web UI (which is a trigger with the old run's parameters). | | yes | yes |
+| `run.trigger` | Start a run of a job, including "Rerun" in the Web UI (a trigger with the old run's parameters) and "Edit & rerun" (opens the run form prefilled from the old run, then triggers with the edited values). | | yes | yes |
 | `run.replay` | Re-run a run's stored *snapshot* spec (`run replay`). Separate from `run.trigger` because the snapshot may be a definition that has since been fixed. | | yes | yes |
 | `run.cancel` | Cancel a run. | | yes | yes |
 | `run.delete` | Delete a run. | | yes | yes |
