@@ -1170,6 +1170,9 @@
       error = e.message;
     }
   }
+  function editAndRerun() {
+    push("/jobs/" + encodeURIComponent(run.jobName) + "/run?from=" + encodeURIComponent(run.id));
+  }
   function selectStep(idx) {
     selectedParallelGroup = null;
     selectedStep = selectedStep === idx ? null : idx;
@@ -1246,6 +1249,7 @@
     {/if}
     {#if run && ["Succeeded", "Failed", "Cancelled"].includes(run.status)}
       <button class="btn" disabled={!canRerun} title={canRerun ? "" : requiresText("run.trigger", run.jobName)} on:click={rebuild}>↺ Rerun</button>
+      <button class="btn" disabled={!canRerun} title={canRerun ? "Open the run form prefilled with this run's parameters" : requiresText("run.trigger", run.jobName)} on:click={editAndRerun}>✎ Edit &amp; rerun</button>
     {/if}
   </div>
   <div style="border-bottom:1px solid var(--border);margin-bottom:1.5rem">

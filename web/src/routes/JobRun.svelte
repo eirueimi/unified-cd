@@ -8,26 +8,67 @@
   export let params;
   $: jobName = decodeURIComponent(params.name);
 
-  let inputs = [],
+  // ?from=<runId> prefills the form from an earlier run ("Edit & rerun").
+  // Read from location.hash and refresh on hashchange: in this legacy-mode
+  // component a `$:` on router.querystring is not re-run when only the
+  // querystring changes (e.g. the Run tab link from a prefilled form).
+  const readFrom = () =>
+    new URLSearchParams(window.location.hash.split("?")[1] || "").get("from") || "";
+  let fromID = readFrom();
+
+  let prefillRun = "",
+    notice = "",
+    inputs = [],
     formParams = {},
     loading = true,
     submitting = false,
     error = "";
 
+  function defaultFor(inp) {
+    if (inp.type === "bool")
+      return inp.default === true || inp.default === "true" ? "true" : "false";
+    return inp.default != null ? String(inp.default) : "";
+  }
+
+  // Old run value for inp, or undefined when it should fall back to the default.
+  function oldValueFor(inp, old) {
+    if (!Object.prototype.hasOwnProperty.call(old, inp.name)) return undefined;
+    const v = old[inp.name];
+    if (v == null) return undefined;
+    if (inp.type === "bool") return v === true || v === "true" ? "true" : "false";
+    const str = String(v);
+    if (inp.choices?.length && str !== "" && !inp.choices.includes(str))
+      return undefined;
+    return str;
+  }
+
   async function load() {
     loading = true;
     error = "";
+    notice = "";
+    prefillRun = "";
     try {
       const job = await apiFetch("/api/v1/jobs/" + jobPath(jobName));
       inputs = job.inputs || [];
+      let old = null;
+      if (fromID) {
+        try {
+          const src = await apiFetch("/api/v1/runs/" + encodeURIComponent(fromID));
+          if (src.jobName !== jobName) {
+            notice =
+              "Run " + shortID(fromID) + " belongs to a different job; showing defaults.";
+          } else {
+            old = src.params || {};
+            prefillRun = fromID;
+          }
+        } catch (e) {
+          notice = "Could not load run " + shortID(fromID) + "; showing defaults.";
+        }
+      }
       const p = {};
       for (const inp of inputs) {
-        if (inp.type === "bool") {
-          p[inp.name] =
-            inp.default === true || inp.default === "true" ? "true" : "false";
-        } else {
-          p[inp.name] = inp.default != null ? String(inp.default) : "";
-        }
+        const v = old ? oldValueFor(inp, old) : undefined;
+        p[inp.name] = v !== undefined ? v : defaultFor(inp);
       }
       formParams = p;
     } catch (e) {
@@ -36,6 +77,8 @@
       loading = false;
     }
   }
+
+  const shortID = (id) => id.slice(0, 8);
 
   $: mayTrigger = allows($grants, "run.trigger", jobName);
   $: canRun =
@@ -66,8 +109,10 @@
   }
 
   onMount(load);
-  $: jobName, load();
+  $: jobName, fromID, load();
 </script>
+
+<svelte:window on:hashchange={() => (fromID = readFrom())} />
 
 <div class="container">
   <AuthSetup />
@@ -83,6 +128,11 @@
   {#if loading}<div class="loading">Loading...</div>
   {:else}
     {#if error}<div class="error">{error}</div>{/if}
+    {#if notice}<div class="meta" style="margin-bottom:1rem">{notice}</div>{/if}
+    {#if prefillRun}<div class="meta" style="margin-bottom:1rem">
+        Prefilled from run <a href="#/runs/{prefillRun}">{shortID(prefillRun)}</a>.
+        Review the values before running.
+      </div>{/if}
     <div style="max-width:480px">
       {#if !inputs.length}<p class="meta" style="margin-bottom:1rem">
           This job has no parameters.

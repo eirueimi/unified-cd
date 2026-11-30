@@ -227,7 +227,7 @@ the prefix and union rule. Change the rule in both languages and add a case.
   Agents and Tokens links (`allows($grants, 'secret.list')`, ...).
 - A per-job control the caller lacks on *this* job is **disabled** with a
   tooltip naming the permission, so a user can tell why the button is greyed
-  out: the Run link on a job, Cancel, Rerun and Approve/Reject on a run. The
+  out: the Run link on a job, Cancel, Rerun, Edit & rerun and Approve/Reject on a run. The
   token page offers only ceilings the caller holds.
 - Lists (jobs, active runs, agent run history, schedules) come from filtered
   server responses, so unreadable jobs never reach the browser; a direct link to
@@ -242,4 +242,7 @@ the inventory, and `TestUIActionInventoryIsEnforced`
 (`internal/controller/ui_actions_test.go`) proves each listed route is
 classified and refuses a caller without its permission. **When you add a UI
 action, add its row** to the inventory, gate the control with `allows()`, and
-make sure the route is in `routeTable`.
+make sure the route is in `routeTable`. Edit & rerun is gated like Rerun but
+makes no call of its own: it only navigates to `/jobs/<name>/run?from=<runId>`,
+which is why it has no inventory row (the trigger itself is the `JobRun.svelte`
+row).
