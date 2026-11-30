@@ -210,3 +210,106 @@ describe('JobRun — permission-aware submit', () => {
     expect(container.querySelector('button.btn').disabled).toBe(false);
   });
 });
+
+// "Edit & rerun": /jobs/:name/run?from=<runId> prefills the form from an
+// earlier run's params, matched against the job's CURRENT inputs.
+describe('JobRun — prefill from a previous run (?from=)', () => {
+  const inputs = [
+    { name: 'env', type: 'string', required: true, default: 'staging', choices: ['staging', 'prod'] },
+    { name: 'tag', type: 'string', default: 'latest' },
+    { name: 'count', type: 'int', default: 1 },
+    { name: 'verbose', type: 'bool', default: false },
+    { name: 'fresh', type: 'string', default: 'new-default' },
+  ];
+
+  function mockApi({ runBody, runFails = false, jobInputs = inputs }) {
+    global.fetch = vi.fn((url) => {
+      const u = String(url);
+      if (u.includes('/api/v1/jobs/')) return jsonResponse({ name: 'deploy', inputs: jobInputs });
+      if (u.includes('/api/v1/runs/run-9abcdef')) {
+        if (runFails) return Promise.resolve({ ok: false, status: 404, text: async () => 'not found', json: async () => ({}) });
+        return jsonResponse(runBody);
+      }
+      return jsonResponse({});
+    });
+  }
+
+  async function renderFrom() {
+    window.location.hash = '#/jobs/deploy/run?from=run-9abcdef';
+    // svelte-spa-router updates its stores on the (async) hashchange event.
+    await new Promise((res) => setTimeout(res, 20));
+    const r = render(JobRun, { props: { params: { name: 'deploy' } } });
+    await vi.waitFor(() => expect(r.container.querySelector('.loading')).toBeFalsy());
+    return r;
+  }
+
+  afterEach(async () => {
+    window.location.hash = '';
+    await new Promise((res) => setTimeout(res, 20));
+  });
+
+  it('prefills from run params, drops stale params, defaults new inputs, normalises bools', async () => {
+    mockApi({
+      runBody: {
+        id: 'run-9abcdef',
+        jobName: 'deploy',
+        params: { env: 'prod', tag: 'v1', count: '5', verbose: 'true', removed: 'x' },
+      },
+    });
+    const { container } = await renderFrom();
+    await vi.waitFor(() => expect(container.querySelector('select').value).toBe('prod'));
+    const texts = [...container.querySelectorAll('input[type="text"]')].map((i) => i.value);
+    expect(texts).toEqual(['v1', 'new-default']);
+    expect(container.querySelector('input[type="number"]').value).toBe('5');
+    expect(container.querySelector('input[type="checkbox"]').checked).toBe(true);
+    expect(container.textContent).not.toContain('removed');
+    expect(container.textContent).toContain('Prefilled from run');
+    expect(container.querySelector('a[href="#/runs/run-9abcdef"]')).toBeTruthy();
+  });
+
+  it('normalises typed boolean params', async () => {
+    mockApi({ runBody: { id: 'run-9abcdef', jobName: 'deploy', params: { verbose: true } } });
+    const { container } = await renderFrom();
+    await vi.waitFor(() => expect(container.querySelector('input[type="checkbox"]').checked).toBe(true));
+  });
+
+  it('falls back to the default when the old choice is no longer valid', async () => {
+    mockApi({ runBody: { id: 'run-9abcdef', jobName: 'deploy', params: { env: 'qa' } } });
+    const { container } = await renderFrom();
+    expect(container.querySelector('select').value).toBe('staging');
+  });
+
+  it('uses defaults and shows a notice when the run fetch fails', async () => {
+    mockApi({ runFails: true });
+    const { container } = await renderFrom();
+    expect(container.querySelector('select').value).toBe('staging');
+    expect(container.querySelector('input[type="number"]').value).toBe('1');
+    expect(container.textContent).toContain('Could not load run');
+    expect(container.textContent).not.toContain('Prefilled from run');
+  });
+
+  it('uses defaults and shows a notice when the run belongs to another job', async () => {
+    mockApi({ runBody: { id: 'run-9abcdef', jobName: 'other', params: { env: 'prod' } } });
+    const { container } = await renderFrom();
+    expect(container.querySelector('select').value).toBe('staging');
+    expect(container.textContent).toContain('different job');
+  });
+
+  it('submits the prefilled values', async () => {
+    mockApi({ runBody: { id: 'run-9abcdef', jobName: 'deploy', params: { env: 'prod', tag: 'v1' } } });
+    const { container, getByText } = await renderFrom();
+    await vi.waitFor(() => expect(container.querySelector('select').value).toBe('prod'));
+    let body = null;
+    const prev = global.fetch;
+    global.fetch = vi.fn((url, opts) => {
+      if (opts?.method === 'POST') {
+        body = JSON.parse(opts.body);
+        return jsonResponse({ id: 'run-new' });
+      }
+      return prev(url, opts);
+    });
+    await fireEvent.click(getByText('▶ Run', { selector: 'button' }));
+    await vi.waitFor(() => expect(body).toBeTruthy());
+    expect(body.params).toMatchObject({ env: 'prod', tag: 'v1', count: '1', fresh: 'new-default' });
+  });
+});

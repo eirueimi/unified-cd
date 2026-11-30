@@ -4557,3 +4557,37 @@ describe('RunDetail — permission-aware controls', () => {
     expect(await findByText('Run not found')).toBeTruthy();
   });
 });
+
+describe('RunDetail — Edit & rerun button', () => {
+  function finishedRunFetch(jobName = 'team-a/deploy') {
+    return vi.fn((url) => {
+      const u = String(url);
+      if (u.includes('/events')) return Promise.resolve({ ok: true, status: 200, body: { getReader: () => ({ read: async () => ({ done: true, value: undefined }) }) } });
+      if (u.includes('/steps') || u.includes('/approvals') || u.includes('/artifacts')) return jsonResponse([]);
+      return jsonResponse({ id: 'run-7', status: 'Succeeded', jobName, triggeredBy: 'x', createdAt: null, params: { a: '1' } });
+    });
+  }
+  afterEach(() => {
+    currentUser.set(null);
+    window.location.hash = '';
+  });
+
+  it('navigates to the job run form carrying the source run id', async () => {
+    global.fetch = finishedRunFetch();
+    currentUser.set({ permissions: { global: ['run.trigger'] } });
+    const { getByText } = render(RunDetail, { props: { params: { id: 'run-7' } } });
+    const btn = await vi.waitFor(() => getByText(/Edit & rerun/));
+    expect(btn.disabled).toBe(false);
+    await fireEvent.click(btn);
+    expect(window.location.hash).toBe('#/jobs/team-a%2Fdeploy/run?from=run-7');
+  });
+
+  it('is disabled without run.trigger', async () => {
+    global.fetch = finishedRunFetch();
+    currentUser.set({ permissions: { global: ['job.read'] } });
+    const { getByText } = render(RunDetail, { props: { params: { id: 'run-7' } } });
+    const btn = await vi.waitFor(() => getByText(/Edit & rerun/));
+    expect(btn.disabled).toBe(true);
+    expect(btn.title).toContain('run.trigger');
+  });
+});
