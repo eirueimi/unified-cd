@@ -122,6 +122,6 @@ func addSession(t *testing.T, st store.Store, sessionToken, sub, email, role str
 	t.Helper()
 	acct := addHumanAccount(t, st, sub, email, claims)
 	_, err := st.CreateSession(context.Background(), acct.ID, HashToken(sessionToken), sub, email, role, claims,
-		[]byte("dek"), []byte("ct"), time.Now().Add(time.Hour))
+		[]byte("dek"), []byte("ct"), time.Now().Add(20*time.Hour), time.Now().Add(7*24*time.Hour))
 	require.NoError(t, err)
 }

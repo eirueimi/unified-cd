@@ -96,6 +96,28 @@ func (c ControllerKubernetesEnrollmentPolicyConfig) StorePolicy() (store.AgentEn
 	}, nil
 }
 
+// Session lifetime limits of the oidc block.
+const (
+	DefaultSessionMaxLifetime = 168 * time.Hour // 7 days
+	MinSessionMaxLifetime     = time.Hour
+)
+
+// SessionMaxLifetimeValue returns the effective absolute web session lifetime.
+func (o *ControllerOIDCConfig) SessionMaxLifetimeValue() time.Duration {
+	if o == nil || o.SessionMaxLifetime == nil {
+		return DefaultSessionMaxLifetime
+	}
+	return *o.SessionMaxLifetime
+}
+
+// validateSessionMaxLifetime rejects an absolute session lifetime below 1h.
+func validateSessionMaxLifetime(d time.Duration, name string) error {
+	if d < MinSessionMaxLifetime {
+		return fmt.Errorf("%s must be at least %s, got %s", name, MinSessionMaxLifetime, d)
+	}
+	return nil
+}
+
 // ControllerOIDCConfig holds OIDC provider settings.
 type ControllerOIDCConfig struct {
 	Issuer         string `yaml:"issuer"`
@@ -123,6 +145,10 @@ type ControllerOIDCConfig struct {
 	// browser login and the CLI device flow (openid is prepended if missing and the
 	// automatic rolesClaim scope is not added). Entries must not contain whitespace.
 	Scopes []string `yaml:"scopes"`
+	// SessionMaxLifetime is the absolute lifetime of a web session: it never
+	// outlives login time plus this value, however often it is refreshed
+	// (default 168h; at least 1h). Env: UNIFIED_OIDC_SESSION_MAX_LIFETIME.
+	SessionMaxLifetime *time.Duration `yaml:"sessionMaxLifetime"`
 
 	// Role resolution (see docs/operator-manual/authorization.md).
 	RolesClaim  string            `yaml:"rolesClaim"`
@@ -660,6 +686,17 @@ func ControllerEffective(filePath string) (*ControllerConfig, error) {
 		}
 		eff.MaxRequestBodyBytes = n
 	}
+	var envSessionMax *time.Duration
+	if v := strings.TrimSpace(os.Getenv("UNIFIED_OIDC_SESSION_MAX_LIFETIME")); v != "" {
+		d, err := time.ParseDuration(v)
+		if err != nil {
+			return nil, fmt.Errorf("UNIFIED_OIDC_SESSION_MAX_LIFETIME must be a duration such as 168h, got %q", v)
+		}
+		if err := validateSessionMaxLifetime(d, "UNIFIED_OIDC_SESSION_MAX_LIFETIME"); err != nil {
+			return nil, err
+		}
+		envSessionMax = &d
+	}
 	// OIDC from env vars
 	oidcIssuer := os.Getenv("UNIFIED_OIDC_ISSUER")
 	oidcClientID := os.Getenv("UNIFIED_OIDC_CLIENT_ID")
@@ -688,6 +725,9 @@ func ControllerEffective(filePath string) (*ControllerConfig, error) {
 		return nil, fmt.Errorf("UNIFIED_ARTIFACT_DOWNLOAD: %w", err)
 	}
 	if filePath == "" {
+		if eff.OIDC != nil {
+			eff.OIDC.SessionMaxLifetime = envSessionMax
+		}
 		if err := validateOIDCDevice(eff.OIDC); err != nil {
 			return nil, err
 		}
@@ -851,6 +891,14 @@ func ControllerEffective(filePath string) (*ControllerConfig, error) {
 		}
 		if file.OIDC.Permissions != nil {
 			eff.OIDC.Permissions = file.OIDC.Permissions
+		}
+		// Config file > env var > default.
+		eff.OIDC.SessionMaxLifetime = envSessionMax
+		if file.OIDC.SessionMaxLifetime != nil {
+			if err := validateSessionMaxLifetime(*file.OIDC.SessionMaxLifetime, "oidc.sessionMaxLifetime"); err != nil {
+				return nil, err
+			}
+			eff.OIDC.SessionMaxLifetime = file.OIDC.SessionMaxLifetime
 		}
 	}
 	// Compile only here: roleMap, userMap and permissions are config-file only,

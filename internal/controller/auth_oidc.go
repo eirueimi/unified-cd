@@ -55,9 +55,14 @@ func (t *hostRewriteTransport) RoundTrip(req *http.Request) (*http.Response, err
 }
 
 const sessionCookieName = "ucd_session"
+
+// sessionDuration is the idle window of a web session (see session_lifecycle.go).
 const sessionDuration = 24 * time.Hour
 const stateTTL = 10 * time.Minute
-const refreshThreshold = 5 * time.Minute
+
+// refreshThreshold: a request that finds less than this much of the idle
+// window left refreshes the session at the IdP.
+const refreshThreshold = 12 * time.Hour
 
 const (
 	// webLoginCookie binds a web login to the browser that started it. It is
@@ -796,12 +801,14 @@ func (s *Server) completeOIDCLogin(ctx context.Context, claims map[string]any, r
 		return "", time.Time{}, http.StatusInternalServerError, "session token generation error"
 	}
 	tokenHash := HashToken(sessionToken)
-	expiresAt = time.Now().Add(sessionDuration)
+	idle, absolute := s.newSessionDeadlines(time.Now(), refreshToken != "")
 
-	if _, err := s.createSessionWithRefreshToken(ctx, acct.ID, tokenHash, sub, email, role, values, refreshToken, expiresAt); err != nil {
+	if _, err := s.createSessionWithRefreshToken(ctx, acct.ID, tokenHash, sub, email, role, values, refreshToken, idle, absolute); err != nil {
 		return "", time.Time{}, http.StatusInternalServerError, "session store error"
 	}
-	return sessionToken, expiresAt, 0, ""
+	// The cookie lives as long as the session can: it is only a carrier, and
+	// the server decides validity.
+	return sessionToken, absolute, 0, ""
 }
 
 // createSessionWithRefreshToken stores a session with its OIDC refresh token
@@ -810,12 +817,19 @@ func (s *Server) completeOIDCLogin(ctx context.Context, claims map[string]any, r
 // The binding needs the ID, which Postgres assigns on insert, so the row is
 // created with a placeholder and immediately re-encrypted under the real ID.
 // This costs one extra UPDATE per login and keeps every stored blob bound.
-func (s *Server) createSessionWithRefreshToken(ctx context.Context, accountID, tokenHash, sub, email, role string, claims []string, refreshToken string, expiresAt time.Time) (*store.Session, error) {
+//
+// With no refresh token (the IdP issued none) nothing is encrypted and both
+// refresh-token columns stay empty, which marks the session as one that is
+// never refreshed.
+func (s *Server) createSessionWithRefreshToken(ctx context.Context, accountID, tokenHash, sub, email, role string, claims []string, refreshToken string, expiresAt, absoluteExpiresAt time.Time) (*store.Session, error) {
 	// Empty slices, not nil: pgx encodes a nil []byte as SQL NULL, and both
 	// refresh-token columns are NOT NULL. `''::bytea` is a valid non-null value.
-	sess, err := s.store.CreateSession(ctx, accountID, tokenHash, sub, email, role, claims, []byte{}, []byte{}, expiresAt)
+	sess, err := s.store.CreateSession(ctx, accountID, tokenHash, sub, email, role, claims, []byte{}, []byte{}, expiresAt, absoluteExpiresAt)
 	if err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
+	}
+	if refreshToken == "" {
+		return sess, nil
 	}
 	dek, ct, err := secrets.Encrypt(ctx, s.km, []byte(refreshToken), secrets.SessionRefreshBinding(sess.ID))
 	if err != nil {
@@ -864,51 +878,13 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
-// refreshSession extends the session expiry using the refresh token.
-//
-// When the refreshed id_token verifies and carries the roles claim, the
-// session's stored claims are updated and returned with ok=true.
-func (s *Server) refreshSession(ctx context.Context, sess *store.Session, host string) ([]string, bool, error) {
-	rtBytes, err := secrets.Decrypt(ctx, s.km, sess.RefreshTokenDEK, sess.RefreshTokenCT,
-		secrets.SessionRefreshBinding(sess.ID))
-	if err != nil {
-		logSecretDecryptFailure("oidc-refresh", sess.ID, err)
-		return nil, false, fmt.Errorf("decrypt refresh token: %w", err)
-	}
-
-	ctx, _, oauth2Cfg, err := s.oidcProvider(ctx, host)
-	if err != nil {
-		return nil, false, fmt.Errorf("oidc provider: %w", err)
-	}
-	newToken, err := oauth2Cfg.TokenSource(ctx, &oauth2.Token{
-		RefreshToken: string(rtBytes),
-	}).Token()
-	if err != nil {
-		return nil, false, fmt.Errorf("token refresh: %w", err)
-	}
-
-	dek, ct, err := secrets.Encrypt(ctx, s.km, []byte(newToken.RefreshToken),
-		secrets.SessionRefreshBinding(sess.ID))
-	if err != nil {
-		return nil, false, fmt.Errorf("re-encrypt refresh token: %w", err)
-	}
-	if err := s.store.UpdateSessionExpiry(ctx, sess.ID, dek, ct, time.Now().Add(sessionDuration)); err != nil {
-		return nil, false, err
-	}
-	rawIDToken, _ := newToken.Extra("id_token").(string)
-	claims, ok := s.refreshedClaims(ctx, rawIDToken)
-	if ok {
-		if err := s.store.UpdateSessionClaims(ctx, sess.ID, claims); err != nil {
-			return nil, false, fmt.Errorf("store session claims: %w", err)
-		}
-	}
-	return claims, ok, nil
-}
-
 // refreshedClaims verifies the id_token returned by a refresh (browser client
 // audience) and returns its roles-claim values. ok is false when the token is
-// absent, unverifiable, or lacks the roles claim, in which case the stored
-// claims must be kept.
+// absent or unverifiable, or when it carries no roles-claim values but a groups
+// overage marker (the IdP withheld the groups rather than the user having
+// none); the stored claims are kept then. A verified token without the roles
+// claim and without an overage marker means the user has no groups: ok is true
+// with an empty list, so a removed membership does not live on in the session.
 func (s *Server) refreshedClaims(ctx context.Context, rawIDToken string) ([]string, bool) {
 	if rawIDToken == "" {
 		return nil, false
@@ -919,7 +895,7 @@ func (s *Server) refreshedClaims(ctx context.Context, rawIDToken string) ([]stri
 	}
 	values := extractRoleValues(claims, s.oidcCfg.RolesClaim)
 	s.warnGroupsOverage(claims, values, false)
-	if _, present := lookupClaim(claims, s.oidcCfg.RolesClaim); !present {
+	if len(values) == 0 && hasGroupsOverage(claims, s.oidcCfg.RolesClaim) {
 		return nil, false
 	}
 	return nonNilClaims(values), true

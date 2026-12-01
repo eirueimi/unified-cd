@@ -3105,12 +3105,12 @@ func (p *Postgres) DeleteExpiredOIDCStates(ctx context.Context) error {
 
 // GetSessionByHash retrieves a session by token_hash.
 func (p *Postgres) GetSessionByHash(ctx context.Context, tokenHash string) (*Session, error) {
-	const q = `SELECT id, token_hash, sub, email, role, claims, refresh_token_dek, refresh_token_ct, expires_at, last_used_at, created_at, account_id::text
+	const q = `SELECT id, token_hash, sub, email, role, claims, refresh_token_dek, refresh_token_ct, expires_at, absolute_expires_at, last_used_at, created_at, account_id::text
 		FROM sessions WHERE token_hash = $1`
 	var s Session
 	var accountID *string
 	err := p.pool.QueryRow(ctx, q, tokenHash).
-		Scan(&s.ID, &s.TokenHash, &s.Sub, &s.Email, &s.Role, &s.Claims, &s.RefreshTokenDEK, &s.RefreshTokenCT, &s.ExpiresAt, &s.LastUsedAt, &s.CreatedAt, &accountID)
+		Scan(&s.ID, &s.TokenHash, &s.Sub, &s.Email, &s.Role, &s.Claims, &s.RefreshTokenDEK, &s.RefreshTokenCT, &s.ExpiresAt, &s.AbsoluteExpiresAt, &s.LastUsedAt, &s.CreatedAt, &accountID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
@@ -3156,6 +3156,57 @@ func (p *Postgres) UpdateSessionExpiry(ctx context.Context, id string, refreshDE
 		`UPDATE sessions SET expires_at = $1, refresh_token_dek = $2, refresh_token_ct = $3 WHERE id = $4`,
 		expiresAt, refreshDEK, refreshCT, id)
 	return err
+}
+
+// ClaimSessionRefresh atomically claims the right to refresh a session at the
+// IdP. It succeeds for one caller at a time: only while the session's
+// expires_at is still before expiresBefore (a refresh by another replica
+// extends it, so a late claimer finds nothing to do), the session is not past
+// either deadline, and no claim younger than retryAfter exists. The claim
+// stays set after a failed refresh, so a retry waits retryAfter. It returns the
+// session as stored after the claim, so the claimer works with the latest
+// rotated refresh token. claimed is false when there is nothing to claim.
+func (p *Postgres) ClaimSessionRefresh(ctx context.Context, id string, expiresBefore time.Time, retryAfter time.Duration) (*Session, bool, error) {
+	const q = `UPDATE sessions SET refresh_claimed_at = now()
+		WHERE id = $1
+		  AND expires_at < $2 AND expires_at > now() AND absolute_expires_at > now()
+		  AND (refresh_claimed_at IS NULL OR refresh_claimed_at < now() - make_interval(secs => $3))
+		RETURNING id, token_hash, sub, email, role, claims, refresh_token_dek, refresh_token_ct, expires_at, absolute_expires_at, last_used_at, created_at, account_id::text`
+	var s Session
+	var accountID *string
+	err := p.pool.QueryRow(ctx, q, id, expiresBefore, retryAfter.Seconds()).
+		Scan(&s.ID, &s.TokenHash, &s.Sub, &s.Email, &s.Role, &s.Claims, &s.RefreshTokenDEK, &s.RefreshTokenCT, &s.ExpiresAt, &s.AbsoluteExpiresAt, &s.LastUsedAt, &s.CreatedAt, &accountID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("claim session refresh: %w", err)
+	}
+	if accountID != nil {
+		s.AccountID = *accountID
+	}
+	return &s, true, nil
+}
+
+// CompleteSessionRefresh stores the outcome of a successful refresh: the new
+// idle expiry (never later than the session's absolute deadline) and the
+// possibly rotated refresh token, and releases the refresh claim.
+func (p *Postgres) CompleteSessionRefresh(ctx context.Context, id string, refreshDEK, refreshCT []byte, expiresAt time.Time) error {
+	_, err := p.pool.Exec(ctx,
+		`UPDATE sessions SET expires_at = LEAST($1::timestamptz, absolute_expires_at),
+			refresh_token_dek = $2, refresh_token_ct = $3, refresh_claimed_at = NULL WHERE id = $4`,
+		expiresAt, refreshDEK, refreshCT, id)
+	return err
+}
+
+// DeleteExpiredSessions deletes every session past its idle expiry or its
+// absolute deadline and returns how many it deleted.
+func (p *Postgres) DeleteExpiredSessions(ctx context.Context) (int64, error) {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM sessions WHERE expires_at <= now() OR absolute_expires_at <= now()`)
+	if err != nil {
+		return 0, fmt.Errorf("delete expired sessions: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }
 
 // DeleteSession deletes a session by ID.

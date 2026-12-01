@@ -236,13 +236,13 @@ func (p *Postgres) DeleteAccountPAT(ctx context.Context, id, accountID string) (
 }
 
 // CreateSession saves a browser session owned by an account.
-func (p *Postgres) CreateSession(ctx context.Context, accountID, tokenHash, sub, email, role string, claims []string, refreshDEK, refreshCT []byte, expiresAt time.Time) (*Session, error) {
-	const q = `INSERT INTO sessions(token_hash, sub, email, role, claims, refresh_token_dek, refresh_token_ct, expires_at, account_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::uuid)
-		RETURNING id, token_hash, sub, email, role, claims, refresh_token_dek, refresh_token_ct, expires_at, last_used_at, created_at`
+func (p *Postgres) CreateSession(ctx context.Context, accountID, tokenHash, sub, email, role string, claims []string, refreshDEK, refreshCT []byte, expiresAt, absoluteExpiresAt time.Time) (*Session, error) {
+	const q = `INSERT INTO sessions(token_hash, sub, email, role, claims, refresh_token_dek, refresh_token_ct, expires_at, absolute_expires_at, account_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::uuid)
+		RETURNING id, token_hash, sub, email, role, claims, refresh_token_dek, refresh_token_ct, expires_at, absolute_expires_at, last_used_at, created_at`
 	var s Session
-	err := p.pool.QueryRow(ctx, q, tokenHash, sub, email, role, claims, refreshDEK, refreshCT, expiresAt, accountID).
-		Scan(&s.ID, &s.TokenHash, &s.Sub, &s.Email, &s.Role, &s.Claims, &s.RefreshTokenDEK, &s.RefreshTokenCT, &s.ExpiresAt, &s.LastUsedAt, &s.CreatedAt)
+	err := p.pool.QueryRow(ctx, q, tokenHash, sub, email, role, claims, refreshDEK, refreshCT, expiresAt, absoluteExpiresAt, accountID).
+		Scan(&s.ID, &s.TokenHash, &s.Sub, &s.Email, &s.Role, &s.Claims, &s.RefreshTokenDEK, &s.RefreshTokenCT, &s.ExpiresAt, &s.AbsoluteExpiresAt, &s.LastUsedAt, &s.CreatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
 	}

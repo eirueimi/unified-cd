@@ -653,9 +653,14 @@ type Store interface {
 	SetAdminEnabledUntil(ctx context.Context, t time.Time) error
 
 	// Sessions
-	CreateSession(ctx context.Context, accountID, tokenHash, sub, email, role string, claims []string, refreshDEK, refreshCT []byte, expiresAt time.Time) (*Session, error)
+	CreateSession(ctx context.Context, accountID, tokenHash, sub, email, role string, claims []string, refreshDEK, refreshCT []byte, expiresAt, absoluteExpiresAt time.Time) (*Session, error)
 	GetSessionByHash(ctx context.Context, tokenHash string) (*Session, error)
 	UpdateSessionExpiry(ctx context.Context, id string, refreshDEK, refreshCT []byte, expiresAt time.Time) error
+	// ClaimSessionRefresh, CompleteSessionRefresh and DeleteExpiredSessions implement the
+	// single-flight IdP refresh and the session sweep; see their Postgres docs.
+	ClaimSessionRefresh(ctx context.Context, id string, expiresBefore time.Time, retryAfter time.Duration) (*Session, bool, error)
+	CompleteSessionRefresh(ctx context.Context, id string, refreshDEK, refreshCT []byte, expiresAt time.Time) error
+	DeleteExpiredSessions(ctx context.Context) (int64, error)
 	UpdateSessionClaims(ctx context.Context, id string, claims []string) error
 	// LatestSessionClaims returns the claim snapshot of the newest session of user (matched as sub or
 	// email) that has one; found is false when there is none.
@@ -783,9 +788,13 @@ type Session struct {
 	Claims          []string
 	RefreshTokenDEK []byte // envelope-encrypted OIDC refresh token
 	RefreshTokenCT  []byte
-	ExpiresAt       time.Time
-	LastUsedAt      *time.Time
-	CreatedAt       time.Time
+	// ExpiresAt is the idle expiry: it slides forward on a successful IdP refresh.
+	ExpiresAt time.Time
+	// AbsoluteExpiresAt is the deadline no refresh can extend (login time plus
+	// oidc.sessionMaxLifetime).
+	AbsoluteExpiresAt time.Time
+	LastUsedAt        *time.Time
+	CreatedAt         time.Time
 }
 
 // ClaimedRun holds a Run that has been claimed by an agent.

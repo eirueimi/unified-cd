@@ -126,6 +126,9 @@ type OIDCConfig struct {
 	AuthParams map[string]string
 	// Scopes overrides the requested OIDC scopes when non-empty (see oidcScopes).
 	Scopes []string
+	// SessionMaxLifetime is the absolute lifetime of a web session; zero means
+	// config.DefaultSessionMaxLifetime.
+	SessionMaxLifetime time.Duration
 
 	// Role resolution (mirrors config.ControllerOIDCConfig).
 	RolesClaim  string

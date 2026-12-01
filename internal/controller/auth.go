@@ -207,8 +207,8 @@ func ServerAuth(st store.Store, srv *Server) func(http.Handler) http.Handler {
 					sess, err := st.GetSessionByHash(r.Context(), hash)
 					if err == nil && sess != nil {
 						now := time.Now()
-						if sess.ExpiresAt.Before(now) {
-							// Expired — delete the session.
+						if sessionExpired(sess, now) {
+							// Past its idle expiry or its absolute deadline: delete the session.
 							_ = st.DeleteSession(context.Background(), sess.ID)
 						} else if acct, msg := srv.sessionAccount(r.Context(), sess); msg != "" || acct.DisabledAt != nil {
 							// Checked before the refresh so a disabled account
@@ -219,10 +219,12 @@ func ServerAuth(st store.Store, srv *Server) func(http.Handler) http.Handler {
 							http.Error(w, msg, refusalStatus(msg))
 							return
 						} else {
-							if sess.ExpiresAt.Sub(now) < refreshThreshold && srv.oidcCfg != nil && srv.km != nil {
-								// Less than 5 minutes remaining — silent refresh.
-								claims, ok, err := srv.refreshSession(r.Context(), sess, r.Host)
-								if err != nil {
+							if srv.sessionRefreshDue(sess, now) {
+								// Less than refreshThreshold of the idle window
+								// remains: silent refresh. Only a refused refresh
+								// token ends the session; see refreshSession.
+								claims, ok, drop := srv.refreshSession(r.Context(), sess, r.Host)
+								if drop {
 									_ = st.DeleteSession(context.Background(), sess.ID)
 									reportAuthFailure(st, r, "session", "refresh_failed")
 									http.Error(w, "session refresh failed", http.StatusUnauthorized)
