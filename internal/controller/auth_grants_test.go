@@ -350,7 +350,7 @@ func TestCompleteOIDCLogin_DeniedOnlyWhenNothingMatches(t *testing.T) {
 	assert.Equal(t, "", sess.Role)
 }
 
-func TestRefreshedClaims_UpdatesOnlyWhenClaimPresent(t *testing.T) {
+func TestRefreshedClaims_AbsentClaimMeansNoGroups(t *testing.T) {
 	s, _ := newAuthzTestServer(t, authz.Legacy{}, "")
 	ctx := context.Background()
 
@@ -359,8 +359,8 @@ func TestRefreshedClaims_UpdatesOnlyWhenClaimPresent(t *testing.T) {
 	assert.Equal(t, []string{"g1", "g2"}, got)
 
 	got, ok = s.refreshedClaims(ctx, bearer("u@example.com"))
-	assert.False(t, ok, "claim missing: keep the stored claims")
-	assert.Nil(t, got)
+	assert.True(t, ok, "claim missing and no overage marker: the user has no groups")
+	assert.Equal(t, []string{}, got)
 
 	_, ok = s.refreshedClaims(ctx, "")
 	assert.False(t, ok, "no id_token in the refresh response")

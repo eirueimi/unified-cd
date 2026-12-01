@@ -597,6 +597,7 @@ func main() {
 			DeviceClientSecret: eff.OIDC.DeviceClientSecret,
 			AuthParams:         eff.OIDC.AuthParams,
 			Scopes:             eff.OIDC.Scopes,
+			SessionMaxLifetime: eff.OIDC.SessionMaxLifetimeValue(),
 			RolesClaim:         eff.OIDC.RolesClaim,
 			RoleMap:            eff.OIDC.RoleMap,
 			UserMap:            eff.OIDC.UserMap,
@@ -619,6 +620,8 @@ func main() {
 	}
 
 	go controller.RunScheduler(ctx, backgroundSt, 200*time.Millisecond)
+	// Every replica sweeps expired web sessions; the delete is idempotent.
+	go controller.RunSessionSweeper(ctx, backgroundSt, time.Hour)
 	go func() {
 		ticker := time.NewTicker(10 * time.Minute)
 		defer ticker.Stop()

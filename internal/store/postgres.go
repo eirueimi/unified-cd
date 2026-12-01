@@ -3105,22 +3105,14 @@ func (p *Postgres) DeleteExpiredOIDCStates(ctx context.Context) error {
 
 // GetSessionByHash retrieves a session by token_hash.
 func (p *Postgres) GetSessionByHash(ctx context.Context, tokenHash string) (*Session, error) {
-	const q = `SELECT id, token_hash, sub, email, role, claims, refresh_token_dek, refresh_token_ct, expires_at, last_used_at, created_at, account_id::text
-		FROM sessions WHERE token_hash = $1`
-	var s Session
-	var accountID *string
-	err := p.pool.QueryRow(ctx, q, tokenHash).
-		Scan(&s.ID, &s.TokenHash, &s.Sub, &s.Email, &s.Role, &s.Claims, &s.RefreshTokenDEK, &s.RefreshTokenCT, &s.ExpiresAt, &s.LastUsedAt, &s.CreatedAt, &accountID)
+	s, err := scanSession(p.pool.QueryRow(ctx, `SELECT `+sessionColumns+` FROM sessions WHERE token_hash = $1`, tokenHash))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("get session: %w", err)
 	}
-	if accountID != nil {
-		s.AccountID = *accountID
-	}
-	return &s, nil
+	return s, nil
 }
 
 // UpdateSessionClaims replaces the claim snapshot of a session. A nil claims
@@ -3158,15 +3150,98 @@ func (p *Postgres) UpdateSessionExpiry(ctx context.Context, id string, refreshDE
 	return err
 }
 
+// sessionColumns is the column list every session read selects.
+const sessionColumns = `id, token_hash, sub, email, role, claims, refresh_token_dek, refresh_token_ct, expires_at, absolute_expires_at, last_verified_at, last_used_at, created_at, account_id::text`
+
+// ClaimSessionRefresh atomically claims the right to re-check a session at the
+// IdP. It succeeds for one caller at a time: only when the session was last
+// verified at least recheckAfter before now, it is still valid at now (idle
+// expiry, absolute deadline, and now < last_verified_at + window), and no claim
+// younger than retryAfter exists. The claim stays set after a failed refresh, so
+// a retry waits retryAfter. It returns the session as stored after the claim,
+// so the claimer works with the latest rotated refresh token. claimed is false
+// when there is nothing to claim.
+func (p *Postgres) ClaimSessionRefresh(ctx context.Context, id string, now time.Time, recheckAfter, window, retryAfter time.Duration) (*Session, bool, error) {
+	const q = `UPDATE sessions SET refresh_claimed_at = $2
+		WHERE id = $1
+		  AND last_verified_at <= $2::timestamptz - make_interval(secs => $3::float8)
+		  AND expires_at > $2 AND absolute_expires_at > $2
+		  AND last_verified_at + make_interval(secs => $4::float8) > $2
+		  AND (refresh_claimed_at IS NULL OR refresh_claimed_at < $2::timestamptz - make_interval(secs => $5::float8))
+		RETURNING ` + sessionColumns
+	s, err := scanSession(p.pool.QueryRow(ctx, q, id, now, recheckAfter.Seconds(), window.Seconds(), retryAfter.Seconds()))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("claim session refresh: %w", err)
+	}
+	return s, true, nil
+}
+
+// CompleteSessionRefresh stores the outcome of a successful IdP check: the
+// possibly rotated refresh token, last_verified_at = now, an idle expiry of
+// now + window (never later than the absolute deadline), and it releases the
+// refresh claim.
+func (p *Postgres) CompleteSessionRefresh(ctx context.Context, id string, refreshDEK, refreshCT []byte, now time.Time, window time.Duration) error {
+	_, err := p.pool.Exec(ctx,
+		`UPDATE sessions SET expires_at = LEAST($1::timestamptz + make_interval(secs => $2::float8), absolute_expires_at),
+			last_verified_at = $1, refresh_token_dek = $3, refresh_token_ct = $4, refresh_claimed_at = NULL WHERE id = $5`,
+		now, window.Seconds(), refreshDEK, refreshCT, id)
+	return err
+}
+
+// DeleteExpiredSessions deletes every session that is past its idle expiry or
+// its absolute deadline, or was last verified at the IdP more than window ago,
+// and returns how many it deleted.
+func (p *Postgres) DeleteExpiredSessions(ctx context.Context, now time.Time, window time.Duration) (int64, error) {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM sessions WHERE expires_at <= $1 OR absolute_expires_at <= $1
+		OR last_verified_at + make_interval(secs => $2::float8) <= $1`, now, window.Seconds())
+	if err != nil {
+		return 0, fmt.Errorf("delete expired sessions: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// scanSession scans a row selected with sessionColumns.
+func scanSession(row pgx.Row) (*Session, error) {
+	var s Session
+	var accountID *string
+	if err := row.Scan(&s.ID, &s.TokenHash, &s.Sub, &s.Email, &s.Role, &s.Claims, &s.RefreshTokenDEK, &s.RefreshTokenCT,
+		&s.ExpiresAt, &s.AbsoluteExpiresAt, &s.LastVerifiedAt, &s.LastUsedAt, &s.CreatedAt, &accountID); err != nil {
+		return nil, err
+	}
+	if accountID != nil {
+		s.AccountID = *accountID
+	}
+	return &s, nil
+}
+
 // DeleteSession deletes a session by ID.
 func (p *Postgres) DeleteSession(ctx context.Context, id string) error {
 	_, err := p.pool.Exec(ctx, `DELETE FROM sessions WHERE id = $1`, id)
 	return err
 }
 
-// TouchSession updates the last_used_at of a session to the current time.
-func (p *Postgres) TouchSession(ctx context.Context, id string) error {
-	_, err := p.pool.Exec(ctx, `UPDATE sessions SET last_used_at = NOW() WHERE id = $1`, id)
+// sessionTouchInterval is the minimum gap between two TouchSession writes of
+// one session.
+const sessionTouchInterval = time.Minute
+
+// TouchSession records that the session was used at now. At most once per
+// sessionTouchInterval it writes: last_used_at = now and, for a session that
+// holds a refresh token, it slides expires_at forward to
+// LEAST(now + window, absolute_expires_at, last_verified_at + window), so the
+// idle expiry follows activity but never outlives the last IdP verification by
+// more than window. It never moves expires_at backwards, and a session without
+// a refresh token never slides.
+func (p *Postgres) TouchSession(ctx context.Context, id string, now time.Time, window time.Duration) error {
+	_, err := p.pool.Exec(ctx, `UPDATE sessions SET last_used_at = $2,
+			expires_at = CASE WHEN octet_length(refresh_token_ct) > 0
+				THEN GREATEST(expires_at, LEAST($2::timestamptz + make_interval(secs => $3::float8), absolute_expires_at,
+					last_verified_at + make_interval(secs => $3::float8)))
+				ELSE expires_at END
+		WHERE id = $1 AND (last_used_at IS NULL OR last_used_at <= $2::timestamptz - make_interval(secs => $4::float8))`,
+		id, now, window.Seconds(), sessionTouchInterval.Seconds())
 	return err
 }
 
