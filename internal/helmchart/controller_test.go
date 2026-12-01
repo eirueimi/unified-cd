@@ -1,6 +1,8 @@
 package helmchart
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -326,4 +328,110 @@ func TestControllerConfigAccountsFromValues(t *testing.T) {
 	assert.Equal(t, "720h", dig(t, cfg, "tokens", "defaultLifetime"))
 	assert.Equal(t, "2160h", dig(t, cfg, "tokens", "maxLifetime"))
 	assert.Equal(t, true, dig(t, cfg, "ui", "allowTokenEntry"))
+}
+
+func controllerPodSpec(t *testing.T, objs []Object) map[string]any {
+	t.Helper()
+	dep := Find(objs, "Deployment", "unified-cd-controller")
+	require.NotNil(t, dep)
+	return dig(t, map[string]any(dep), "spec", "template", "spec").(map[string]any)
+}
+
+// By default the controller Deployment carries only the config map and the KEK:
+// no extra volumes, mounts or env.
+func TestControllerExtraDefaultsRenderNothing(t *testing.T) {
+	spec := controllerPodSpec(t, Render(t, "unified-cd"))
+	c := dig(t, spec, "containers", 0).(map[string]any)
+
+	var vols []string
+	for _, v := range spec["volumes"].([]any) {
+		vols = append(vols, v.(map[string]any)["name"].(string))
+	}
+	assert.Equal(t, []string{"controller-config", "controller-kek"}, vols)
+
+	var mounts []string
+	for _, m := range c["volumeMounts"].([]any) {
+		mounts = append(mounts, m.(map[string]any)["name"].(string))
+	}
+	assert.Equal(t, []string{"controller-config", "controller-kek"}, mounts)
+
+	var env []string
+	for _, e := range c["env"].([]any) {
+		env = append(env, e.(map[string]any)["name"].(string))
+	}
+	assert.Equal(t, []string{"UNIFIED_CONTROLLER_KEY_FILE", "UNIFIED_INITIAL_ADMIN_TOKEN"}, env)
+	assert.Len(t, c["envFrom"], 1)
+}
+
+const controllerExtraValues = `
+controller:
+  extraVolumes:
+    - name: remote-kubeconfig
+      secret:
+        secretName: edge-kubeconfig
+        defaultMode: 256
+  extraVolumeMounts:
+    - name: remote-kubeconfig
+      mountPath: /etc/unified-cd/kubeconfigs/edge
+      readOnly: true
+  extraEnv:
+    - name: HTTPS_PROXY
+      value: http://proxy.example:3128
+  extraEnvFrom:
+    - secretRef:
+        name: extra-env
+  config:
+    agentAuth:
+      kubernetesClusters:
+        - name: edge
+          kubeconfig: /etc/unified-cd/kubeconfigs/edge/kubeconfig
+      kubernetesEnrollmentPolicies:
+        - name: unified-cd-k8s-agents
+          cluster: edge
+          namespaces: [unified-cd]
+          serviceAccounts: [unified-cd-k8s-agent]
+          enabled: true
+      kubernetesStoreCredentialPolicies:
+        - cluster: edge
+          namespaces: [ci]
+          serviceAccounts: [default]
+`
+
+// A kubeconfig Secret mounted through the extra values reaches the controller
+// container, and a remote cluster entry pointing at it renders and validates.
+func TestControllerExtraVolumesMountsEnv(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "values.yaml")
+	require.NoError(t, os.WriteFile(f, []byte(controllerExtraValues), 0o600))
+	objs := RenderFile(t, "unified-cd", f)
+	spec := controllerPodSpec(t, objs)
+	c := dig(t, spec, "containers", 0).(map[string]any)
+
+	// Chart-owned entries stay first, extras follow in order.
+	assert.Equal(t, map[string]any{
+		"name": "remote-kubeconfig",
+		"secret": map[string]any{
+			"secretName":  "edge-kubeconfig",
+			"defaultMode": 256,
+		},
+	}, dig(t, spec, "volumes", 2))
+	assert.Equal(t, "controller-kek", dig(t, spec, "volumes", 1, "name"))
+	assert.Len(t, spec["volumes"], 3)
+
+	assert.Equal(t, map[string]any{
+		"name":      "remote-kubeconfig",
+		"mountPath": "/etc/unified-cd/kubeconfigs/edge",
+		"readOnly":  true,
+	}, dig(t, c, "volumeMounts", 2))
+	assert.Len(t, c["volumeMounts"], 3)
+
+	assert.Equal(t, map[string]any{"name": "HTTPS_PROXY", "value": "http://proxy.example:3128"}, dig(t, c, "env", 2))
+	assert.Len(t, c["env"], 3)
+
+	assert.Equal(t, map[string]any{"secretRef": map[string]any{"name": "extra-env"}}, dig(t, c, "envFrom", 1))
+	assert.Len(t, c["envFrom"], 2)
+
+	cfg := controllerConfig(t, objs)
+	assert.Equal(t, "edge", dig(t, cfg, "agentAuth", "kubernetesClusters", 0, "name"))
+	assert.Equal(t, "/etc/unified-cd/kubeconfigs/edge/kubeconfig",
+		dig(t, cfg, "agentAuth", "kubernetesClusters", 0, "kubeconfig"))
 }
