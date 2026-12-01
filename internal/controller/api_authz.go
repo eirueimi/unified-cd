@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/eirueimi/unified-cd/internal/authz"
@@ -86,7 +87,13 @@ func (s *Server) handleAuthzExplain(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// user is matched as both email and sub, as userMap and users keys are at login.
-	role, grants, admitted := s.identityGrants(groups, req.User, req.User)
+	// An address-like user is matched as an e-mail (case-insensitively, like the
+	// login does); anything else is matched exactly as a sub.
+	explainSub := req.User
+	if strings.Contains(req.User, "@") {
+		explainSub = ""
+	}
+	role, grants, admitted := s.identityGrants(groups, req.User, explainSub)
 
 	resp := api.AuthzExplainResponse{
 		Identity:     api.AuthzExplainIdentity{User: req.User, Groups: groups, GroupsSource: source},

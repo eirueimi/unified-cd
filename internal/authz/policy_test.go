@@ -184,3 +184,21 @@ func TestCompileLegacyUserMapUnknownRoleIsNotChecked(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, warnings)
 }
+
+func TestMatchUsersEmailIsCaseInsensitiveButSubAndGroupsAreExact(t *testing.T) {
+	pol, err := compileYAML(t, "permissions:\n  global:\n    users:\n      Alice@Example.com: [job.read]\n      SubKey: [run.trigger]\n    groups:\n      Admins: [job.read]\n", "https://idp.example.com")
+	require.NoError(t, err)
+
+	g, ok := pol.Match(Identity{Email: "alice@example.com", Sub: "s1"})
+	require.True(t, ok, "e-mail keys match case-insensitively")
+	require.True(t, g.Can(JobRead, "x"))
+
+	_, ok = pol.Match(Identity{Email: "subkey", Sub: "subkey"})
+	require.False(t, ok, "a sub standing in for the e-mail is matched exactly")
+	_, ok = pol.Match(Identity{Email: "x@example.com", Sub: "subkey"})
+	require.False(t, ok, "sub keys are case sensitive")
+	_, ok = pol.Match(Identity{Email: "x@example.com", Sub: "s", Values: []string{"admins"}})
+	require.False(t, ok, "group values are case sensitive")
+	_, ok = pol.Match(Identity{Email: "x@example.com", Sub: "s", Values: []string{"Admins"}})
+	require.True(t, ok)
+}

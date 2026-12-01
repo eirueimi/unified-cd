@@ -59,3 +59,37 @@ func TestExtractRoleValues(t *testing.T) {
 	assert.Equal(t, []string{"admin"},
 		extractRoleValues(map[string]any{"https://unified-cd/roles": []any{"admin"}}, "https://unified-cd/roles"))
 }
+
+func TestResolveRole_UserMapEmailIsCaseInsensitive(t *testing.T) {
+	m := RoleMapping{
+		RoleMap:     map[string]string{"Admins": "admin"},
+		UserMap:     map[string]string{"Alice@Example.com": "developer", "SubKey": "admin"},
+		DefaultRole: "deny",
+	}
+
+	role, source, ok := resolveRoleSource(nil, "alice@example.com", "sub-a", m)
+	assert.True(t, ok)
+	assert.Equal(t, "developer", role)
+	assert.Equal(t, `userMap["Alice@Example.com"]`, source)
+
+	// Exact lookup still wins over a case-folded one.
+	m.UserMap["alice@example.com"] = "viewer"
+	role, _, _ = resolveRoleSource(nil, "alice@example.com", "sub-a", m)
+	assert.Equal(t, "viewer", role)
+
+	// A sub is matched exactly, even when the key has no "@".
+	_, _, ok = resolveRoleSource(nil, "subkey", "subkey", m)
+	assert.False(t, ok, "email falling back to the sub must not fold case")
+	_, _, ok = resolveRoleSource(nil, "x@example.com", "subkey", m)
+	assert.False(t, ok)
+	role, _, ok = resolveRoleSource(nil, "x@example.com", "SubKey", m)
+	assert.True(t, ok)
+	assert.Equal(t, "admin", role)
+
+	// Group (roleMap) values stay exact.
+	_, _, ok = resolveRoleSource([]string{"admins"}, "x@example.com", "s", m)
+	assert.False(t, ok)
+	role, _, ok = resolveRoleSource([]string{"Admins"}, "x@example.com", "s", m)
+	assert.True(t, ok)
+	assert.Equal(t, "admin", role)
+}

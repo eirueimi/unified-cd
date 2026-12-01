@@ -339,6 +339,35 @@ func legacyRoleLines(l Legacy) []string {
 	return lines
 }
 
+// emailKeyMatches reports whether a users/userMap key names the e-mail. Keys
+// that look like an e-mail address (contain "@") match case-insensitively,
+// because e-mail addresses are not case sensitive in practice and IdPs differ in
+// the case they report. When the "e-mail" is only the subject standing in for a
+// missing e-mail (email == sub), and for every key without "@", the match is
+// exact: subjects, groups and roles are case sensitive.
+func emailKeyMatches(key, email, sub string) bool {
+	if key == email {
+		return true
+	}
+	return email != sub && strings.Contains(key, "@") && strings.EqualFold(key, email)
+}
+
+// MatchEmailKey finds the key of m that names email: an exact match first,
+// otherwise the lexically smallest key that matches case-insensitively (see
+// emailKeyMatches), so the outcome does not depend on map iteration order.
+func MatchEmailKey[V any](m map[string]V, email, sub string) (string, bool) {
+	if _, ok := m[email]; ok {
+		return email, true
+	}
+	best, found := "", false
+	for k := range m {
+		if emailKeyMatches(k, email, sub) && (!found || k < best) {
+			best, found = k, true
+		}
+	}
+	return best, found
+}
+
 // Match returns the grants of every entry that matches id. matched is true
 // when any entry matched. users keys match the email and the sub, both.
 func (p *Policy) Match(id Identity) (Grants, bool) {
@@ -362,7 +391,7 @@ func (p *Policy) Match(id Identity) (Grants, bool) {
 			}
 		}
 		for _, e := range s.users {
-			if (id.Email != "" && id.Email == e.key) || (id.Sub != "" && id.Sub == e.key) {
+			if (id.Email != "" && emailKeyMatches(e.key, id.Email, id.Sub)) || (id.Sub != "" && id.Sub == e.key) {
 				matched = true
 				g.Add(s.folder, e.set, fmt.Sprintf("%s (users[%q])", scope, e.key))
 			}
