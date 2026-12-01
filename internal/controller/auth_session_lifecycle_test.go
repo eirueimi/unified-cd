@@ -25,7 +25,7 @@ func (f *browserFixture) lifecycleLogin(t *testing.T) (*http.Cookie, *store.Sess
 	rec := f.webCallback(f.s, loc.Query().Get("state"), bind, "&code=idp-code")
 	require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
 	for _, c := range rec.Result().Cookies() {
-		if c.Name == sessionCookieName && c.Value != "" {
+		if isSessionCookieName(c.Name) && c.Value != "" {
 			return c, f.session(t, c)
 		}
 	}

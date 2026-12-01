@@ -201,7 +201,7 @@ func ServerAuth(st store.Store, srv *Server) func(http.Handler) http.Handler {
 
 			// 2. Session Cookie (browser SSO)
 			if st != nil && srv != nil {
-				if cookie, err := r.Cookie(sessionCookieName); err == nil {
+				if cookie, err := requestSessionCookie(r); err == nil {
 					hash := HashToken(cookie.Value)
 					sess, err := st.GetSessionByHash(r.Context(), hash)
 					if err == nil && sess != nil {
@@ -252,7 +252,7 @@ func ServerAuth(st store.Store, srv *Server) func(http.Handler) http.Handler {
 				if lookupFailed {
 					reason = "lookup_failed"
 				}
-			} else if _, err := r.Cookie(sessionCookieName); err == nil {
+			} else if _, err := requestSessionCookie(r); err == nil {
 				method, reason = "session", "invalid_or_expired_session"
 			}
 			var aw auditWriter

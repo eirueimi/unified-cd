@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func hardeningOKHandler() http.Handler {
@@ -104,13 +105,32 @@ func TestSessionCookie_SecureByDefault(t *testing.T) {
 	assert.True(t, c.HttpOnly)
 	assert.Equal(t, http.SameSiteLaxMode, c.SameSite)
 	assert.Equal(t, "/", c.Path)
-	assert.Equal(t, "ucd_session", c.Name)
+	assert.Equal(t, "__Host-ucd_session", c.Name)
 	assert.Equal(t, "tok", c.Value)
 }
 
 func TestSessionCookie_InsecureCookiesOptOut(t *testing.T) {
 	s := &Server{cfg: Config{InsecureCookies: true}}
-	assert.False(t, s.sessionCookie("tok", time.Now().Add(time.Hour), 0).Secure)
+	c := s.sessionCookie("tok", time.Now().Add(time.Hour), 0)
+	assert.False(t, c.Secure)
+	// The __Host- prefix requires Secure, so the legacy name is kept.
+	assert.Equal(t, "ucd_session", c.Name)
+}
+
+func TestRequestSessionCookie_PrefersPrefixedThenLegacy(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: "ucd_session", Value: "old"})
+	c, err := requestSessionCookie(req)
+	require.NoError(t, err)
+	assert.Equal(t, "old", c.Value)
+
+	req.AddCookie(&http.Cookie{Name: "__Host-ucd_session", Value: "new"})
+	c, err = requestSessionCookie(req)
+	require.NoError(t, err)
+	assert.Equal(t, "new", c.Value)
+
+	_, err = requestSessionCookie(httptest.NewRequest(http.MethodGet, "/", nil))
+	assert.Error(t, err)
 }
 
 func TestSessionCookie_LogoutDeletionShape(t *testing.T) {

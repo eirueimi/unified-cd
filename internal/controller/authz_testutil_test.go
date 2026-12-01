@@ -125,3 +125,12 @@ func addSession(t *testing.T, st store.Store, sessionToken, sub, email, role str
 		[]byte("dek"), []byte("ct"), time.Now().Add(20*time.Hour), time.Now().Add(7*24*time.Hour), time.Now())
 	require.NoError(t, err)
 }
+
+// isSessionCookieName reports whether name is a session cookie name, prefixed
+// or legacy.
+func isSessionCookieName(name string) bool {
+	return name == hostSessionCookieName || name == legacySessionCookieName
+}
+
+// sessionCookieName is the name tests send the session cookie under.
+const sessionCookieName = hostSessionCookieName

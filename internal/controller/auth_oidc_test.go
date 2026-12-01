@@ -169,3 +169,52 @@ func TestHandleOIDCLogin_NoClientSecret(t *testing.T) {
 	defer resp.Body.Close()
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
+
+func TestHandleMe_LegacyCookieStillAccepted(t *testing.T) {
+	srv, pg := newAuthzTestServer(t, authz.Legacy{UserMap: map[string]string{"legacy@example.com": "admin"}}, "")
+	httpSrv := httptest.NewServer(srv.Router())
+	defer httpSrv.Close()
+
+	sessionToken := "exc_legacytoken1234567890abcdef12345"
+	addSession(t, pg, sessionToken, "sub-legacy", "legacy@example.com", "admin", []string{})
+
+	req, _ := http.NewRequest(http.MethodGet, httpSrv.URL+"/api/v1/auth/me", nil)
+	req.AddCookie(&http.Cookie{Name: legacySessionCookieName, Value: sessionToken})
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+func TestHandleLogout_ClearsBothCookieNames(t *testing.T) {
+	srv, pg := newAuthzTestServer(t, authz.Legacy{UserMap: map[string]string{"both@example.com": "admin"}}, "")
+	httpSrv := httptest.NewServer(srv.Router())
+	defer httpSrv.Close()
+
+	sessionToken := "exc_bothtoken1234567890abcdef123456"
+	addSession(t, pg, sessionToken, "sub-both", "both@example.com", "admin", []string{})
+
+	req, _ := http.NewRequest(http.MethodPost, httpSrv.URL+"/api/v1/auth/logout", nil)
+	req.AddCookie(&http.Cookie{Name: legacySessionCookieName, Value: sessionToken})
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+
+	cleared := map[string]bool{}
+	for _, c := range resp.Cookies() {
+		if c.MaxAge < 0 {
+			cleared[c.Name] = true
+		}
+	}
+	assert.True(t, cleared[hostSessionCookieName], "prefixed cookie must be cleared")
+	assert.True(t, cleared[legacySessionCookieName], "legacy cookie must be cleared")
+
+	// The session behind the legacy cookie is gone.
+	req2, _ := http.NewRequest(http.MethodGet, httpSrv.URL+"/api/v1/auth/me", nil)
+	req2.AddCookie(&http.Cookie{Name: legacySessionCookieName, Value: sessionToken})
+	resp2, err := http.DefaultClient.Do(req2)
+	require.NoError(t, err)
+	defer resp2.Body.Close()
+	assert.Equal(t, http.StatusUnauthorized, resp2.StatusCode)
+}
