@@ -56,6 +56,7 @@ type fakeSSO struct {
 	rotate       bool
 	failCode     string // when set, the IdP/relay answers 400 with this error
 	newExp       time.Time
+	handle       http.HandlerFunc // optional controller routes for paths the fake does not know
 }
 
 func newFakeSSO(t *testing.T) *fakeSSO {
@@ -82,6 +83,10 @@ func newFakeSSO(t *testing.T) *fakeSSO {
 				return api.CLITokenResponse{IDToken: id, RefreshToken: rt, Expiry: f.newExp}
 			}, func(code string) any { return api.CLIOAuthError{Error: code} })
 		default:
+			if f.handle != nil {
+				f.handle(w, r)
+				return
+			}
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
