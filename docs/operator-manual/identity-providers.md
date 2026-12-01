@@ -97,7 +97,7 @@ IdP side (menu names vary by version):
 1. In the Entra admin center, **App registrations > New registration**. Platform **Web**. Redirect URI: `https://unified-cd.example.com/api/v1/auth/oidc-callback`. Create a client secret under **Certificates & secrets**.
 2. Under **App roles**, create roles for users and groups (for example values `admin`, `team-a`, `team-b`).
 3. In **Enterprise applications > (your app) > Users and groups**, assign users or groups to those roles. Assigned app roles appear in the ID token's `roles` claim.
-4. For the CLI, create a second registration (or enable **Allow public client flows** on a registration) and use its application ID as `deviceClientId`. Entra's device code flow needs a public client.
+4. For the CLI, create a second registration (or enable **Allow public client flows** on a registration) and use its application ID as `deviceClientId`. Entra's device code flow needs a public client. Entra returns no `verification_uri_complete`, so `unified-cli login` prints the plain verification URL (for example `https://microsoft.com/devicelogin`) and the user code; open the page and type the code there.
 5. *(Unverified)* For CLI token refresh, add `offline_access` to `oidc.scopes` (see the scope gotcha below). Entra is expected to issue no refresh token without it, in which case the CLI asks for a new login when the id_token expires.
 
 unified-cd config:

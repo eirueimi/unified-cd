@@ -322,3 +322,50 @@ func TestLogin_ManualFlagsRejectedWhenServerRelaysDeviceFlow(t *testing.T) {
 		assert.Empty(t, cfg.Token)
 	}
 }
+
+// directDeviceLogin runs a direct (non-relay) device login against a fake IdP
+// whose device authorization response is deviceJSON (with %s replaced by the
+// IdP base URL) and returns the captured stdout.
+func directDeviceLogin(t *testing.T, deviceJSON string) string {
+	t.Helper()
+	var idp *httptest.Server
+	idp = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_, _ = w.Write([]byte(`{"device_authorization_endpoint":"` + idp.URL + `/device","token_endpoint":"` + idp.URL + `/token"}`))
+		case "/device":
+			_, _ = w.Write([]byte(strings.ReplaceAll(deviceJSON, "%s", idp.URL)))
+		case "/token":
+			_, _ = w.Write([]byte(`{"access_token":"at","token_type":"Bearer","id_token":"` + testJWT(time.Now().Add(time.Hour)) + `","expires_in":3600}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer idp.Close()
+	ctl := httptest.NewServer(http.NotFoundHandler())
+	defer ctl.Close()
+	path := filepath.Join(t.TempDir(), "cfg.yaml")
+	stdout, stderr, err := runLoginCmd(t, "--server", ctl.URL, "--issuer", idp.URL, "--client-id", "mine", "--config", path)
+	require.NoError(t, err, stderr)
+	return stdout
+}
+
+func TestLogin_Direct_PrintsCompleteURIWhenPresent(t *testing.T) {
+	out := directDeviceLogin(t, `{"device_code":"dc","user_code":"AB-CD","verification_uri":"%s/v","verification_uri_complete":"%s/v?user_code=AB-CD","expires_in":600,"interval":1}`)
+	assert.Contains(t, out, "/v?user_code=AB-CD")
+	assert.Contains(t, out, "AB-CD")
+}
+
+func TestLogin_Direct_NoCompleteURI_PrintsVerificationURIAndCode(t *testing.T) {
+	out := directDeviceLogin(t, `{"device_code":"dc","user_code":"AB-CD","verification_uri":"%s/v","expires_in":600,"interval":1}`)
+	assert.Contains(t, out, "/v\n")
+	assert.Contains(t, out, "enter the code AB-CD")
+}
+
+// Microsoft Entra's v1 endpoint returns the misspelled verification_url key.
+func TestLogin_Direct_LegacyVerificationURLKey(t *testing.T) {
+	out := directDeviceLogin(t, `{"device_code":"dc","user_code":"AB-CD","verification_url":"%s/legacy","expires_in":600,"interval":1}`)
+	assert.Contains(t, out, "/legacy\n")
+	assert.Contains(t, out, "enter the code AB-CD")
+}

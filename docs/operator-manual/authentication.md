@@ -342,7 +342,7 @@ unified-cli login --server http://localhost:8080
 ```
 
 1. CLI fetches issuer, `deviceClientId`, and endpoints from `/api/v1/auth/oidc-config` and the scopes to request (`openid`, `email`, `profile` plus the bare `oidc.rolesClaim`, so the IdP emits groups, unless `oidc.scopes` overrides the list; an older CLI requests only the first three)
-2. Starts device authorization and displays the URL to open in a browser
+2. Starts device authorization and displays the URL to open in a browser. When the IdP returns a ready-made link that includes the user code (`verification_uri_complete`), that link is shown. Some IdPs, notably Microsoft Entra ID, return only the plain verification page; the CLI then shows that URL and asks you to enter the printed user code there (`Open the following URL in your browser and enter the code XXXX-XXXX:`)
 3. Authenticate with `admin@example.com` / `password` and approve
 4. CLI receives the **id_token (JWT)** and saves it to `~/.config/unified-cd/config.yaml`
 5. Subsequent `apply` etc. authenticate using the stored id_token (method 2)

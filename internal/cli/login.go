@@ -157,8 +157,7 @@ func newLoginCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("device authentication error: %w", err)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "\nOpen the following URL in your browser:\n  %s\n\nWaiting (user code: %s)...\n",
-				deviceResp.VerificationURIComplete, deviceResp.UserCode)
+			printDevicePrompt(cmd.OutOrStdout(), deviceResp.VerificationURI, deviceResp.VerificationURIComplete, deviceResp.UserCode)
 
 			token, err := oauth2cfg.DeviceAccessToken(ctx, deviceResp)
 			if err != nil {
@@ -370,6 +369,17 @@ func discoverOIDCEndpointCtx(ctx context.Context, issuer string) (oauth2.Endpoin
 	}, nil
 }
 
+// printDevicePrompt tells the user where to authorize a device login. Some IdPs
+// (Microsoft Entra ID) return no verification_uri_complete; then the user must
+// type the code on the plain verification page, so say so explicitly.
+func printDevicePrompt(w io.Writer, verificationURI, verificationURIComplete, userCode string) {
+	if verificationURIComplete != "" {
+		fmt.Fprintf(w, "\nOpen the following URL in your browser:\n  %s\n\nWaiting (user code: %s)...\n", verificationURIComplete, userCode)
+		return
+	}
+	fmt.Fprintf(w, "\nOpen the following URL in your browser and enter the code %s:\n  %s\n\nWaiting (user code: %s)...\n", userCode, verificationURI, userCode)
+}
+
 // relayDeviceLogin runs the device flow through the controller's relay
 // endpoints, using the shared default HTTP client so extra headers apply.
 func relayDeviceLogin(ctx context.Context, cmd *cobra.Command, serverURL, configPath string) error {
@@ -377,11 +387,7 @@ func relayDeviceLogin(ctx context.Context, cmd *cobra.Command, serverURL, config
 	if err := postRelay(ctx, serverURL, "/api/v1/auth/cli/device/start", nil, &start); err != nil {
 		return fmt.Errorf("device authentication error: %w", err)
 	}
-	link := start.VerificationURIComplete
-	if link == "" {
-		link = start.VerificationURI
-	}
-	fmt.Fprintf(cmd.OutOrStdout(), "\nOpen the following URL in your browser:\n  %s\n\nWaiting (user code: %s)...\n", link, start.UserCode)
+	printDevicePrompt(cmd.OutOrStdout(), start.VerificationURI, start.VerificationURIComplete, start.UserCode)
 
 	interval := time.Duration(start.Interval) * time.Second
 	if interval <= 0 {
