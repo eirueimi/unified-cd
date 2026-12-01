@@ -300,7 +300,29 @@ rules:
 
 Bind the ClusterRole with a ClusterRoleBinding and each Role with a RoleBinding to the identity the kubeconfig authenticates as. A missing `pods get` shows as `503 kubernetes identity unavailable` (the controller logs the forbidden Pod `get`); a TokenReview sent to the wrong cluster comes back unauthenticated and shows as `401` on presign and `403` on enrollment, with the cause in the controller log.
 
-The Helm chart cannot yet mount a kubeconfig into a controller it installs, so a remote cluster entry is for controllers you run yourself (or for editing the downloaded bundle). The agent-side chart and `agent-only.yaml` need no change.
+**Installing that controller with the chart.** The `kubeconfig` path is a file in the controller container, so mount it with `controller.extraVolumes` and `controller.extraVolumeMounts`: create a Secret holding the kubeconfig, mount it read-only (for example at `/etc/unified-cd/kubeconfigs/edge`), and point the entry at the mounted file.
+
+```yaml
+controller:
+  extraVolumes:
+    - name: edge-kubeconfig
+      secret:
+        secretName: edge-kubeconfig     # kubectl create secret generic edge-kubeconfig --from-file=kubeconfig=./edge.kubeconfig
+        defaultMode: 256                # octal 0400
+  extraVolumeMounts:
+    - name: edge-kubeconfig
+      mountPath: /etc/unified-cd/kubeconfigs/edge
+      readOnly: true
+  config:
+    agentAuth:
+      kubernetesClusters:
+        - name: edge
+          kubeconfig: /etc/unified-cd/kubeconfigs/edge/kubeconfig
+      # kubernetesEnrollmentPolicies and kubernetesStoreCredentialPolicies for
+      # "edge", as in the snippet above
+```
+
+The chart's computed policies follow the first cluster entry without a `kubeconfig`, and an `in-cluster` entry must not have one, so when every entry is remote you supply both policy lists yourself (the render fails otherwise). The chart creates no RBAC in the remote cluster; the Roles above are yours to apply there. Rotating the Secret does not restart the controller: restart it yourself. `controller.extraEnv` and `controller.extraEnvFrom` add environment variables to the same container. The agent-side chart and `agent-only.yaml` need no change.
 
 ---
 

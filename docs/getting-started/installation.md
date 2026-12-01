@@ -303,8 +303,10 @@ the job namespace and ServiceAccounts, without which every artifact and cache
 step fails with `401`. The kubeconfig's identity needs `tokenreviews` `create`
 and `pods` `get` in the agent and job namespaces. The complete snippet and RBAC
 are in [Kubernetes Integration](../operator-manual/kubernetes-integration.md#controller-side-of-an-agent-only-install).
-The chart cannot yet mount a kubeconfig into a controller it installs. Do not
-substitute a static token or create an agent credential Secret.
+If the controller is installed by this chart, mount the kubeconfig Secret with
+`controller.extraVolumes` and `controller.extraVolumeMounts` (see the
+[chart README](https://github.com/eirueimi/unified-cd/blob/main/charts/unified-cd/README.md#remote-clusters-for-the-controller)).
+Do not substitute a static token or create an agent credential Secret.
 
 ### Release bundles (`kubectl apply`)
 
