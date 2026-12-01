@@ -417,3 +417,84 @@ func TestFinishRelayLogin_NoIDToken_Fails(t *testing.T) {
 	cfg, _ := LoadConfig(path)
 	assert.Empty(t, cfg.Token)
 }
+
+// A provider whose discovery has no device_authorization_endpoint gets a
+// message that names the cause and points to --browser (direct path).
+func TestLogin_DirectNoDeviceEndpointSuggestsBrowser(t *testing.T) {
+	var idp *httptest.Server
+	idp = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/.well-known/openid-configuration" {
+			_, _ = w.Write([]byte(`{"token_endpoint":"` + idp.URL + `/token"}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer idp.Close()
+	ctl := httptest.NewServer(http.NotFoundHandler())
+	defer ctl.Close()
+
+	path := filepath.Join(t.TempDir(), "cfg.yaml")
+	_, _, err := runLoginCmd(t, "--server", ctl.URL, "--issuer", idp.URL, "--client-id", "mine", "--config", path)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not advertise a device authorization endpoint")
+	assert.Contains(t, err.Error(), "unified-cli login --browser")
+	assert.NotContains(t, err.Error(), "unavailable")
+}
+
+// Relay path: the controller's distinct code becomes the same message.
+func TestLogin_RelayNoDeviceEndpointSuggestsBrowser(t *testing.T) {
+	ctl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/oidc-config":
+			_, _ = w.Write([]byte(`{"issuer":"https://idp.invalid","clientId":"web","deviceClientId":"cli","deviceRelay":true}`))
+		case "/api/v1/auth/cli/device/start":
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"device_flow_unsupported","errorDescription":"identity provider does not advertise a device authorization endpoint"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ctl.Close()
+
+	path := filepath.Join(t.TempDir(), "cfg.yaml")
+	_, _, err := runLoginCmd(t, "--server", ctl.URL, "--config", path)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not advertise a device authorization endpoint")
+	assert.Contains(t, err.Error(), "unified-cli login --browser")
+}
+
+// A real outage on the relay keeps the generic error.
+func TestLogin_RelayBadGatewayStaysGeneric(t *testing.T) {
+	ctl := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/oidc-config":
+			_, _ = w.Write([]byte(`{"issuer":"https://idp.invalid","clientId":"web","deviceClientId":"cli","deviceRelay":true}`))
+		case "/api/v1/auth/cli/device/start":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"server_error","errorDescription":"identity provider unavailable"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ctl.Close()
+
+	path := filepath.Join(t.TempDir(), "cfg.yaml")
+	_, _, err := runLoginCmd(t, "--server", ctl.URL, "--config", path)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "--browser")
+}
+
+// An issuer that ends in "/" (Auth0) must not produce "//" in the discovery URL.
+func TestDiscoverOIDCEndpoint_TrailingSlashIssuer(t *testing.T) {
+	var gotPath string
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		_, _ = w.Write([]byte(`{"device_authorization_endpoint":"https://idp/device","token_endpoint":"https://idp/token"}`))
+	}))
+	defer idp.Close()
+	ep, err := discoverOIDCEndpoint(idp.URL + "/")
+	require.NoError(t, err)
+	assert.Equal(t, "/.well-known/openid-configuration", gotPath)
+	assert.Equal(t, "https://idp/device", ep.DeviceAuthURL)
+}

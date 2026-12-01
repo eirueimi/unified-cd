@@ -691,3 +691,82 @@ func TestCLIBrowser_ExchangeRateLimit(t *testing.T) {
 	}
 	assert.Equal(t, http.StatusTooManyRequests, last)
 }
+
+// The controller-to-IdP leg of a CLI browser login uses its own PKCE pair: the
+// continue redirect carries an S256 challenge, and the IdP token endpoint only
+// accepts the code with the matching verifier.
+func TestCLIBrowser_IdPLegUsesPKCE(t *testing.T) {
+	f := newBrowserFixture(t, true)
+	var wantChallenge atomic.Value
+	inner := f.idp.tokenFn
+	f.idp.tokenFn = func(form url.Values) (int, any) {
+		want, _ := wantChallenge.Load().(string)
+		v := form.Get("code_verifier")
+		if v == "" || want == "" || pkceChallenge(v) != want {
+			return http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "PKCE verification failed"}
+		}
+		return inner(form)
+	}
+
+	_, state, cookie := f.startPage(t, cliLoopback)
+	rec := f.continueWith(state, cookie)
+	require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Equal(t, "S256", loc.Query().Get("code_challenge_method"))
+	challenge := loc.Query().Get("code_challenge")
+	assert.Len(t, challenge, 43)
+	assert.NotEqual(t, pkceChallenge(cliVerifier), challenge, "the IdP leg must not reuse the CLI's PKCE pair")
+	wantChallenge.Store(challenge)
+
+	rec2 := f.callbackWith(callbackForState(state), callbackCookieOf(t, rec))
+	require.Equal(t, http.StatusFound, rec2.Code, rec2.Body.String())
+	back, err := url.Parse(rec2.Header().Get("Location"))
+	require.NoError(t, err)
+	code := back.Query().Get("code")
+	require.NotEmpty(t, code, rec2.Header().Get("Location"))
+	assert.NotContains(t, rec2.Header().Get("Location"), "verifier")
+	assert.NotContains(t, rec2.Body.String(), "verifier")
+
+	f.idp.mu.Lock()
+	require.Len(t, f.idp.tokenForms, 1)
+	verifier := f.idp.tokenForms[0].Get("code_verifier")
+	f.idp.mu.Unlock()
+	assert.Equal(t, challenge, pkceChallenge(verifier))
+
+	// A second login gets a different challenge.
+	_, state2, cookie2 := f.startPage(t, cliLoopback)
+	rec3 := f.continueWith(state2, cookie2)
+	require.Equal(t, http.StatusFound, rec3.Code)
+	loc2, err := url.Parse(rec3.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.NotEqual(t, challenge, loc2.Query().Get("code_challenge"))
+}
+
+// noVerifierStore models a state written by a controller that predates PKCE on
+// the IdP leg: the verifier column is empty.
+type noVerifierStore struct{ store.Store }
+
+func (n noVerifierStore) CreateCLIOIDCState(ctx context.Context, state, cliRedirect, cliChallenge, confirmHash, _ string, expiresAt time.Time) (*store.OIDCState, error) {
+	return n.Store.CreateCLIOIDCState(ctx, state, cliRedirect, cliChallenge, confirmHash, "", expiresAt)
+}
+
+func TestCLIBrowser_StateWithoutVerifierCompletesWithoutPKCE(t *testing.T) {
+	f := newBrowserFixture(t, true)
+	f.s.store = noVerifierStore{Store: f.st}
+
+	_, state, cookie := f.startPage(t, cliLoopback)
+	rec := f.continueWith(state, cookie)
+	require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	require.NoError(t, err)
+	assert.Empty(t, loc.Query().Get("code_challenge"))
+	assert.Empty(t, loc.Query().Get("code_challenge_method"))
+
+	rec2 := f.callbackWith(callbackForState(state), callbackCookieOf(t, rec))
+	require.Equal(t, http.StatusFound, rec2.Code, rec2.Body.String())
+	f.idp.mu.Lock()
+	defer f.idp.mu.Unlock()
+	require.Len(t, f.idp.tokenForms, 1)
+	assert.Empty(t, f.idp.tokenForms[0].Get("code_verifier"))
+}
