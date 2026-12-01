@@ -122,6 +122,38 @@ controller:
   affinity: {}
   # Extra annotations on the controller Pods.
   podAnnotations: {}
+  # Extra volumes, volume mounts, environment variables and envFrom sources for
+  # the controller Pod, appended after the chart's own. Their main use is to
+  # give the controller a kubeconfig for a remote cluster: an
+  # agentAuth.kubernetesClusters[].kubeconfig entry is a file path inside the
+  # controller container, so the file has to be mounted there. Example, with a
+  # Secret created beforehand
+  # (kubectl -n unified-cd create secret generic edge-kubeconfig
+  #   --from-file=kubeconfig=./edge.kubeconfig):
+  #
+  #   extraVolumes:
+  #     - name: edge-kubeconfig
+  #       secret:
+  #         secretName: edge-kubeconfig
+  #         defaultMode: 256   # octal 0400
+  #   extraVolumeMounts:
+  #     - name: edge-kubeconfig
+  #       mountPath: /etc/unified-cd/kubeconfigs/edge
+  #       readOnly: true
+  #   config:
+  #     agentAuth:
+  #       kubernetesClusters:
+  #         - name: edge
+  #           kubeconfig: /etc/unified-cd/kubeconfigs/edge/kubeconfig
+  #       # ...plus the enrollment and store-credential policies for "edge"
+  #       # (a list you supply replaces the computed one; see the README).
+  #
+  # Names must not collide with the chart's own (controller-config,
+  # controller-kek, UNIFIED_CONTROLLER_KEY_FILE, UNIFIED_INITIAL_ADMIN_TOKEN).
+  extraVolumes: []
+  extraVolumeMounts: []
+  extraEnv: []
+  extraEnvFrom: []
 
 agent:
   # Install the Kubernetes agent Deployment and its RBAC.
