@@ -238,9 +238,17 @@ func (s *Server) handleCLIDeviceStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, _, cfg, err := s.relayProvider(r.Context(), r.Host)
-	if err != nil || cfg.Endpoint.DeviceAuthURL == "" {
-		slog.Warn("cli relay: device authorization endpoint unavailable")
+	if err != nil {
+		slog.Warn("cli relay: identity provider discovery failed")
 		writeJSON(w, http.StatusBadGateway, api.CLIOAuthError{Error: "server_error", ErrorDescription: "identity provider unavailable"})
+		return
+	}
+	if cfg.Endpoint.DeviceAuthURL == "" {
+		// Discovery worked but the IdP has no device flow: a configuration
+		// fact, not an outage. The CLI recognises this code and points the
+		// user to --browser.
+		slog.Warn("cli relay: identity provider advertises no device authorization endpoint")
+		writeJSON(w, http.StatusBadRequest, api.CLIOAuthError{Error: api.CLIErrDeviceFlowUnsupported, ErrorDescription: "identity provider does not advertise a device authorization endpoint"})
 		return
 	}
 	c := s.deviceRelayClient()

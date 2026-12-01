@@ -70,9 +70,10 @@ func TestCLILoginCode_SetPayload(t *testing.T) {
 func TestOIDCState_CarriesCLIFields(t *testing.T) {
 	pg := NewTestPostgres(t)
 	ctx := context.Background()
-	st, err := pg.CreateCLIOIDCState(ctx, "s-cli", "http://127.0.0.1:5555/callback", "challenge", "confirm-hash", time.Now().Add(time.Minute))
+	st, err := pg.CreateCLIOIDCState(ctx, "s-cli", "http://127.0.0.1:5555/callback", "challenge", "confirm-hash", "idp-verifier", time.Now().Add(time.Minute))
 	require.NoError(t, err)
 	assert.Equal(t, "http://127.0.0.1:5555/callback", st.CLIRedirect)
+	assert.Equal(t, "idp-verifier", st.PKCEVerifier)
 	assert.Equal(t, "confirm-hash", st.CLIConfirmHash)
 
 	// GetCLIOIDCState reads without consuming.
@@ -107,7 +108,7 @@ func TestOIDCState_CarriesCLIFields(t *testing.T) {
 	nilWeb, err := pg.GetCLIOIDCState(ctx, "s-web2")
 	require.NoError(t, err)
 	assert.Nil(t, nilWeb)
-	_, err = pg.CreateCLIOIDCState(ctx, "s-old", "http://127.0.0.1:5555/callback", "c", "h", time.Now().Add(-time.Second))
+	_, err = pg.CreateCLIOIDCState(ctx, "s-old", "http://127.0.0.1:5555/callback", "c", "h", "", time.Now().Add(-time.Second))
 	require.NoError(t, err)
 	old, err := pg.GetCLIOIDCState(ctx, "s-old")
 	require.NoError(t, err)
@@ -117,7 +118,7 @@ func TestOIDCState_CarriesCLIFields(t *testing.T) {
 func TestOIDCState_CallbackHashRoundTrip(t *testing.T) {
 	pg := NewTestPostgres(t)
 	ctx := context.Background()
-	_, err := pg.CreateCLIOIDCState(ctx, "s-cb", "http://127.0.0.1:5555/callback", "challenge", "confirm-hash", time.Now().Add(time.Minute))
+	_, err := pg.CreateCLIOIDCState(ctx, "s-cb", "http://127.0.0.1:5555/callback", "challenge", "confirm-hash", "", time.Now().Add(time.Minute))
 	require.NoError(t, err)
 	require.NoError(t, pg.SetCLIOIDCStateCallbackHash(ctx, "s-cb", "cb-hash"))
 	peek, err := pg.GetCLIOIDCState(ctx, "s-cb")
@@ -135,7 +136,7 @@ func TestOIDCState_CallbackHashRoundTrip(t *testing.T) {
 	_, err = pg.CreateOIDCState(ctx, "s-web", "/ui/", "", "", time.Now().Add(time.Minute))
 	require.NoError(t, err)
 	assert.Error(t, pg.SetCLIOIDCStateCallbackHash(ctx, "s-web", "x"))
-	_, err = pg.CreateCLIOIDCState(ctx, "s-old", "http://127.0.0.1:5555/callback", "c", "h", time.Now().Add(-time.Second))
+	_, err = pg.CreateCLIOIDCState(ctx, "s-old", "http://127.0.0.1:5555/callback", "c", "h", "", time.Now().Add(-time.Second))
 	require.NoError(t, err)
 	assert.Error(t, pg.SetCLIOIDCStateCallbackHash(ctx, "s-old", "x"))
 }
@@ -179,7 +180,7 @@ func TestOIDCState_WebBindingAndPKCERoundTrip(t *testing.T) {
 	assert.Equal(t, "bind-hash", got.WebBindingHash)
 	assert.Equal(t, "pkce-verifier", got.PKCEVerifier)
 
-	_, err = pg.CreateCLIOIDCState(ctx, "s-cli", "http://127.0.0.1:5555/callback", "c", "h", time.Now().Add(time.Minute))
+	_, err = pg.CreateCLIOIDCState(ctx, "s-cli", "http://127.0.0.1:5555/callback", "c", "h", "", time.Now().Add(time.Minute))
 	require.NoError(t, err)
 	cli, err := pg.GetAndDeleteOIDCState(ctx, "s-cli")
 	require.NoError(t, err)

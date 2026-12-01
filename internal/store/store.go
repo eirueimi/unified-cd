@@ -605,7 +605,7 @@ type Store interface {
 	// CreateCLIOIDCState saves the state of a CLI browser login: the loopback
 	// redirect and PKCE challenge travel with it to the callback, and
 	// confirmHash (SHA-256 of the browser-bound nonce) gates the continue step.
-	CreateCLIOIDCState(ctx context.Context, state, cliRedirect, cliChallenge, confirmHash string, expiresAt time.Time) (*OIDCState, error)
+	CreateCLIOIDCState(ctx context.Context, state, cliRedirect, cliChallenge, confirmHash, pkceVerifier string, expiresAt time.Time) (*OIDCState, error)
 	// GetCLIOIDCState reads a CLI state by value without consuming it. It
 	// returns nil, nil when the state is unknown, expired or not a CLI state.
 	GetCLIOIDCState(ctx context.Context, state string) (*OIDCState, error)
@@ -759,8 +759,9 @@ type OIDCState struct {
 	// cookie in the starting browser; the callback must present it. Empty for a
 	// CLI login (and for a state written by a controller that predates it).
 	WebBindingHash string
-	// PKCEVerifier is the code verifier of a web login, sent to the IdP when the
-	// code is exchanged. Empty for a CLI login.
+	// PKCEVerifier is the PKCE code verifier for the controller-to-IdP leg (web
+	// and CLI browser login), sent to the IdP when the code is exchanged. Empty
+	// for a state written before PKCE was added.
 	PKCEVerifier string
 	CreatedAt    time.Time
 	ExpiresAt    time.Time

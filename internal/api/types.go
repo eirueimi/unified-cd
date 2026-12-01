@@ -996,6 +996,11 @@ type CLITokenResponse struct {
 	Expiry       time.Time `json:"expiry"`
 }
 
+// CLIErrDeviceFlowUnsupported is the CLIOAuthError.Error code the device relay
+// returns when the identity provider's discovery has no device authorization
+// endpoint. It is distinct from a server_error (provider unreachable).
+const CLIErrDeviceFlowUnsupported = "device_flow_unsupported"
+
 // CLIOAuthError is an OAuth error relayed from the identity provider: only the
 // error code and description, never the raw upstream body.
 type CLIOAuthError struct {

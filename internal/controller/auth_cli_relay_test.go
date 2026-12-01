@@ -35,9 +35,10 @@ type relayIdP struct {
 	revokeForm url.Values
 	tokenFn    func(form url.Values) (int, any)
 
-	discoveryCalls atomic.Int32
-	discoveryGate  chan struct{} // when non-nil, discovery waits until it is closed
-	failDiscovery  atomic.Bool
+	discoveryCalls   atomic.Int32
+	discoveryGate    chan struct{} // when non-nil, discovery waits until it is closed
+	failDiscovery    atomic.Bool
+	noDeviceEndpoint bool
 }
 
 func newRelayIdP(t *testing.T, withRevoke bool) *relayIdP {
@@ -64,6 +65,9 @@ func newRelayIdP(t *testing.T, withRevoke bool) *relayIdP {
 			"device_authorization_endpoint":         p.URL + "/device/code",
 			"jwks_uri":                              p.testIssuer.URL,
 			"id_token_signing_alg_values_supported": []string{"RS256"},
+		}
+		if p.noDeviceEndpoint {
+			delete(doc, "device_authorization_endpoint")
 		}
 		if withRevoke {
 			doc["revocation_endpoint"] = p.URL + "/revoke"
@@ -144,6 +148,31 @@ func TestCLIRelay_DeviceStartUsesDeviceClient(t *testing.T) {
 	assert.Equal(t, "cli", p.deviceForm.Get("client_id"))
 	assert.Contains(t, p.deviceForm.Get("scope"), "openid")
 	assert.False(t, strings.Contains(rec.Body.String(), relaySecret))
+}
+
+// A discovery document without device_authorization_endpoint is not an outage:
+// the relay answers a distinct code the CLI can turn into a "use --browser"
+// message, while a failing discovery stays a 502 "unavailable".
+func TestCLIRelay_DeviceStartNoDeviceEndpointIsDistinct(t *testing.T) {
+	p := newRelayIdP(t, false)
+	p.noDeviceEndpoint = true
+	s := newRelayServer(t, p, relaySecret)
+	rec := relayPost(s, "/api/v1/auth/cli/device/start", struct{}{})
+	require.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+	var got api.CLIOAuthError
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, api.CLIErrDeviceFlowUnsupported, got.Error)
+	assert.Contains(t, got.ErrorDescription, "device authorization endpoint")
+	assert.Empty(t, p.deviceForm, "no device request is sent upstream")
+}
+
+func TestCLIRelay_DeviceStartIdPDownStaysUnavailable(t *testing.T) {
+	p := newRelayIdP(t, false)
+	p.failDiscovery.Store(true)
+	s := newRelayServer(t, p, relaySecret)
+	rec := relayPost(s, "/api/v1/auth/cli/device/start", struct{}{})
+	require.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "identity provider unavailable")
 }
 
 func TestCLIRelay_DeviceStart404WithoutSecret(t *testing.T) {
