@@ -17,10 +17,14 @@
 # credential file (kept in the agent-credentials volume), and re-enrollment
 # is skipped on later restarts because that file already exists.
 #
-# Dev-only services (PostgreSQL, Vite, Dex) are published on 127.0.0.1 only so
-# the default dev credentials are not reachable from the network. The
-# controller port stays on all interfaces so agents and CLIs on other hosts can
-# reach it; change "8080:8080" to "127.0.0.1:8080:8080" to close that too.
+# Dev-only services (PostgreSQL, Vite) and Dex's own port are published on
+# 127.0.0.1 only so the default dev credentials are not reachable from the
+# network. The controller port stays on all interfaces so agents and CLIs on
+# other hosts can reach it; change "8080:8080" to "127.0.0.1:8080:8080" to
+# close that too. With docker-compose.sso.yml the controller also proxies
+# /dex/* to Dex, so the static Dex user (admin@example.com / password) is
+# reachable on the controller port; that overlay therefore binds the controller
+# to 127.0.0.1.
 #
 # After startup:
 #   CLI: export UNIFIED_SERVER=http://localhost:8080
