@@ -121,6 +121,15 @@ func TestWebLogin_CorrectCookieSucceedsAndIsCleared(t *testing.T) {
 	require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
 	assert.Equal(t, "/ui/", rec.Header().Get("Location"))
 	assert.True(t, hasSessionCookie(rec))
+	for _, c := range rec.Result().Cookies() {
+		if isSessionCookieName(c.Name) && c.Value != "" {
+			assert.Equal(t, hostSessionCookieName, c.Name)
+			sess, err := f.st.GetSessionByHash(t.Context(), HashToken(c.Value))
+			require.NoError(t, err)
+			require.NotNil(t, sess)
+			assert.True(t, sess.HostCookie, "a session issued under the __Host- name is recorded as such")
+		}
+	}
 	var cleared bool
 	for _, c := range rec.Result().Cookies() {
 		if c.Name == cookie.Name {

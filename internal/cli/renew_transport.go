@@ -100,13 +100,38 @@ func (t *renewingTransport) RoundTrip(req *http.Request) (*http.Response, error)
 // token (the one the command resolved, or one this transport issued since).
 func (t *renewingTransport) ours(u *url.URL, bearer string) bool {
 	su, err := url.Parse(t.server)
-	if err != nil || su.Host == "" || !sameHost(u, su.Host) {
+	if err != nil || su.Host == "" || !sameOrigin(u, su) {
 		return false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	_, ok := t.issued[bearer]
 	return ok
+}
+
+// sameOrigin reports whether u has the same scheme, host and port as the
+// server URL. A missing port is the scheme's default (http 80, https 443), so
+// https://h and https://h:443 are one origin, while http://h, https://h:8443
+// and a different host are not: the login token is only refreshed for, and
+// resent to, the exact origin it was issued for.
+func sameOrigin(u, server *url.URL) bool {
+	if !strings.EqualFold(u.Scheme, server.Scheme) || !strings.EqualFold(u.Hostname(), server.Hostname()) {
+		return false
+	}
+	return originPort(u) == originPort(server)
+}
+
+func originPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return "443"
+	case "http":
+		return "80"
+	}
+	return ""
 }
 
 // replaySafe: GET/HEAD with no body. The caller's request is never mutated.

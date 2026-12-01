@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/eirueimi/unified-cd/internal/authz"
 	"github.com/eirueimi/unified-cd/internal/store/storetest"
@@ -179,8 +178,7 @@ func TestHandleMe_LegacyCookieAcceptedForPreUpgradeSession(t *testing.T) {
 
 	sessionToken := "exc_legacytoken1234567890abcdef12345"
 	addSession(t, pg, sessionToken, "sub-legacy", "legacy@example.com", "admin", []string{})
-	// The session predates this process: it was issued before the upgrade.
-	srv.startedAt = time.Now().Add(time.Hour)
+	// host_cookie = false: a session of a release that predates the prefix.
 
 	req, _ := http.NewRequest(http.MethodGet, httpSrv.URL+"/api/v1/auth/me", nil)
 	req.AddCookie(&http.Cookie{Name: legacySessionCookieName, Value: sessionToken})
@@ -241,14 +239,13 @@ func TestSetOIDCConfig_WarnsWhenExternalURLUnsetForBrowserSSO(t *testing.T) {
 	}
 }
 
-func TestHandleMe_LegacyCookieIgnoredForPostUpgradeSession(t *testing.T) {
+func TestHandleMe_LegacyCookieIgnoredForHostCookieSession(t *testing.T) {
 	srv, pg := newAuthzTestServer(t, authz.Legacy{UserMap: map[string]string{"new@example.com": "admin"}}, "")
 	httpSrv := httptest.NewServer(srv.Router())
 	defer httpSrv.Close()
 
-	srv.startedAt = time.Now().Add(-time.Hour) // the session below is newer than the process
 	sessionToken := "exc_newtoken1234567890abcdef1234567"
-	addSession(t, pg, sessionToken, "sub-new", "new@example.com", "admin", []string{})
+	addSessionHostCookie(t, pg, sessionToken, "sub-new", "new@example.com", "admin", []string{}, true)
 
 	get := func(name string) int {
 		req, _ := http.NewRequest(http.MethodGet, httpSrv.URL+"/api/v1/auth/me", nil)

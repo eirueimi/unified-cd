@@ -19,7 +19,7 @@ const (
 func newLifecycleSession(t *testing.T, pg *Postgres, hash string, expires, absolute, verified time.Time) *Session {
 	t.Helper()
 	s, err := pg.CreateSession(context.Background(), testPATAccountID(t, pg), hash, "sub-"+hash, hash+"@example.com", "viewer",
-		[]string{"g"}, []byte("dek"), []byte("ct"), expires, absolute, verified)
+		[]string{"g"}, []byte("dek"), []byte("ct"), expires, absolute, verified, false)
 	require.NoError(t, err)
 	return s
 }
@@ -163,7 +163,7 @@ func TestTouchSession_NeverSlidesWithoutRefreshToken(t *testing.T) {
 	ctx := context.Background()
 	t0 := time.Now().Truncate(time.Millisecond)
 	s, err := pg.CreateSession(ctx, testPATAccountID(t, pg), "h-norefresh", "s", "e@example.com", "viewer", nil,
-		[]byte{}, []byte{}, t0.Add(24*time.Hour), t0.Add(24*time.Hour), t0)
+		[]byte{}, []byte{}, t0.Add(24*time.Hour), t0.Add(24*time.Hour), t0, false)
 	require.NoError(t, err)
 	require.NoError(t, pg.TouchSession(ctx, s.ID, t0.Add(10*time.Hour), testWindow))
 	got, err := pg.GetSessionByHash(ctx, "h-norefresh")
@@ -242,4 +242,62 @@ func TestMigration039SessionLifecycle(t *testing.T) {
 	_, err = pg.pool.Exec(ctx, string(up))
 	require.NoError(t, err)
 	require.Equal(t, 3, cols())
+}
+
+func TestMigration040SessionHostCookie(t *testing.T) {
+	dsn := NewEmptyTestDatabase(t)
+	require.NoError(t, (&Postgres{}).MigrateTo(dsn, 39))
+	pg, err := NewPostgres(context.Background(), dsn)
+	require.NoError(t, err)
+	t.Cleanup(pg.Close)
+	ctx := context.Background()
+
+	var acct string
+	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT id::text FROM accounts LIMIT 1`).Scan(&acct))
+	_, err = pg.pool.Exec(ctx, `INSERT INTO sessions(token_hash, sub, email, role, refresh_token_dek, refresh_token_ct, expires_at, account_id)
+		VALUES ('t-old', 's', 'e@example.com', '', ''::bytea, ''::bytea, now() + interval '1 hour', $1::uuid)`, acct)
+	require.NoError(t, err)
+
+	up, err := migrationsFS.ReadFile("migrations/040_session_host_cookie.up.sql")
+	require.NoError(t, err)
+	down, err := migrationsFS.ReadFile("migrations/040_session_host_cookie.down.sql")
+	require.NoError(t, err)
+	has := func() (n int) {
+		require.NoError(t, pg.pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
+			WHERE table_name = 'sessions' AND column_name = 'host_cookie'`).Scan(&n))
+		return
+	}
+	require.Equal(t, 0, has())
+	_, err = pg.pool.Exec(ctx, string(up))
+	require.NoError(t, err)
+	require.Equal(t, 1, has())
+
+	var host bool
+	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT host_cookie FROM sessions WHERE token_hash = 't-old'`).Scan(&host))
+	assert.False(t, host, "existing sessions are not host-cookie sessions")
+
+	// A replica that predates the migration names no host_cookie: the default applies.
+	_, err = pg.pool.Exec(ctx, `INSERT INTO sessions(token_hash, sub, email, role, refresh_token_dek, refresh_token_ct, expires_at, account_id)
+		VALUES ('t-oldrepl', 's', 'e@example.com', '', ''::bytea, ''::bytea, now() + interval '1 hour', $1::uuid)`, acct)
+	require.NoError(t, err)
+	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT host_cookie FROM sessions WHERE token_hash = 't-oldrepl'`).Scan(&host))
+	assert.False(t, host)
+
+	// CreateSession records the flag and reads it back.
+	exp := time.Now().Add(time.Hour)
+	for hash, want := range map[string]bool{"t-host": true, "t-plain": false} {
+		sess, err := pg.CreateSession(ctx, acct, hash, "s", "e@example.com", "viewer", nil, []byte{}, []byte{}, exp, exp, time.Now(), want)
+		require.NoError(t, err)
+		assert.Equal(t, want, sess.HostCookie)
+		got, err := pg.GetSessionByHash(ctx, hash)
+		require.NoError(t, err)
+		assert.Equal(t, want, got.HostCookie)
+	}
+
+	_, err = pg.pool.Exec(ctx, string(down))
+	require.NoError(t, err)
+	require.Equal(t, 0, has())
+	_, err = pg.pool.Exec(ctx, string(up))
+	require.NoError(t, err)
+	require.Equal(t, 1, has())
 }

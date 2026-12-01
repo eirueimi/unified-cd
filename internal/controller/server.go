@@ -166,7 +166,6 @@ type Server struct {
 	cliRelay                      *cliRelayLimiters  // Per-IP limiters for the CLI relay routes.
 	bootstrapLimiter              *enrollmentLimiter // POST /api/v1/bootstrap budget (per client address).
 	webhookFailLimiter            *enrollmentLimiter // Failed /webhook/{name} verifications (per receiver and client address).
-	startedAt                     time.Time          // Process start; sessions older than this predate the upgrade (see legacySessionAccepted).
 	credentialTouches             *credentialTouchLimiter
 	kubernetesEnrollmentVerifiers map[string]KubernetesEnrollmentVerifier
 	cloudEnrollmentVerifiers      map[string]CloudEnrollmentVerifier
@@ -214,7 +213,6 @@ func NewServer(cfg Config, st store.Store) *Server {
 	s := &Server{cfg: cfg, store: st, r: chi.NewRouter(), shutdownCh: make(chan struct{}), claimedBy: newClaimedByCache(claimedByCacheCap), enrollmentLimiter: newEnrollmentLimiter(nil), objectLimiter: newStoreCredentialLimiter(cfg), cliRelay: newCLIRelayLimiters(), credentialTouches: newCredentialTouchLimiter(nil), kubernetesEnrollmentVerifiers: cfg.KubernetesEnrollmentVerifiers, storeCredentialClusters: cfg.StoreCredentialClusters}
 	s.bootstrapLimiter = newBootstrapLimiter()
 	s.webhookFailLimiter = newWebhookFailLimiter()
-	s.startedAt = time.Now()
 	s.cloudEnrollmentVerifiers = defaultCloudEnrollmentVerifiers()
 	for provider, verifier := range cfg.CloudEnrollmentVerifiers {
 		s.cloudEnrollmentVerifiers[provider] = verifier

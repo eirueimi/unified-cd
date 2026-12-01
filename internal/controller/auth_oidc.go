@@ -77,14 +77,16 @@ func (s *Server) sessionCookieName() string {
 }
 
 // legacySessionAccepted reports whether a session found under the legacy
-// cookie name may be used. With Secure cookies the controller only ever issues
-// __Host-ucd_session, so a legacy-named cookie is genuine only for a session
-// created before this process started (before the upgrade). Anything newer
-// under that name was planted (a sibling subdomain can set ucd_session, never
-// __Host-ucd_session) and is ignored. With insecureCookies the legacy name is
-// the primary name. Remove together with the legacy read after v0.24.
+// cookie name may be used. Every session this code issues with Secure cookies
+// is recorded with host_cookie = true and is only ever handed out as
+// __Host-ucd_session, so a legacy-named cookie for it was planted (a sibling
+// subdomain can set ucd_session, never __Host-ucd_session) and is refused.
+// Sessions of earlier releases (host_cookie = false, including those created
+// by not yet upgraded replicas during a rolling upgrade) are accepted. With
+// insecureCookies the legacy name is the primary name. Remove together with the
+// legacy read after v0.24.
 func (s *Server) legacySessionAccepted(sess *store.Session) bool {
-	return s.cfg.InsecureCookies || sess.CreatedAt.Before(s.startedAt)
+	return s.cfg.InsecureCookies || !sess.HostCookie
 }
 
 // requestSessionCookie returns the session cookie of a request: the prefixed
@@ -910,7 +912,7 @@ func (s *Server) completeOIDCLogin(ctx context.Context, claims map[string]any, r
 func (s *Server) createSessionWithRefreshToken(ctx context.Context, accountID, tokenHash, sub, email, role string, claims []string, refreshToken string, expiresAt, absoluteExpiresAt, lastVerifiedAt time.Time) (*store.Session, error) {
 	// Empty slices, not nil: pgx encodes a nil []byte as SQL NULL, and both
 	// refresh-token columns are NOT NULL. `''::bytea` is a valid non-null value.
-	sess, err := s.store.CreateSession(ctx, accountID, tokenHash, sub, email, role, claims, []byte{}, []byte{}, expiresAt, absoluteExpiresAt, lastVerifiedAt)
+	sess, err := s.store.CreateSession(ctx, accountID, tokenHash, sub, email, role, claims, []byte{}, []byte{}, expiresAt, absoluteExpiresAt, lastVerifiedAt, !s.cfg.InsecureCookies)
 	if err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
 	}
