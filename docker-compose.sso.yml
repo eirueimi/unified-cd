@@ -35,7 +35,9 @@ services:
 
   controller:
     # !override replaces the base file's "8080:8080" instead of adding to it
-    # (needs Docker Compose 2.24 or newer).
+    # (needs Docker Compose v2.24.4 or newer, not verified here; an older Compose
+    # may reject the tag or merge the lists and publish 8080 on all interfaces,
+    # so check with: docker compose -f docker-compose.yaml -f docker-compose.sso.yml config | grep host_ip).
     ports: !override
       - "127.0.0.1:8080:8080"
     depends_on:

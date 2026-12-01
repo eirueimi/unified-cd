@@ -104,6 +104,21 @@ func (p *Postgres) GetAccount(ctx context.Context, id string) (*Account, error) 
 	return &a, nil
 }
 
+// GetHumanAccountByEmail returns the human account whose stored e-mail is
+// exactly email: an enabled account before a disabled one, then the most
+// recently seen, then the newest. nil, nil when there is none.
+func (p *Postgres) GetHumanAccountByEmail(ctx context.Context, email string) (*Account, error) {
+	a, err := scanAccount(p.pool.QueryRow(ctx, `SELECT `+accountColumns+` FROM accounts WHERE kind = 'human' AND email = $1
+		ORDER BY (disabled_at IS NULL) DESC, last_seen_at DESC NULLS LAST, created_at DESC, id LIMIT 1`, email))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get human account by email: %w", err)
+	}
+	return &a, nil
+}
+
 // GetHumanAccountBySub returns the human account for an OIDC sub, or nil, nil.
 func (p *Postgres) GetHumanAccountBySub(ctx context.Context, sub string) (*Account, error) {
 	a, err := scanAccount(p.pool.QueryRow(ctx, `SELECT `+accountColumns+` FROM accounts WHERE kind = 'human' AND oidc_sub = $1`, sub))

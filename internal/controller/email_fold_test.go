@@ -8,6 +8,7 @@ import (
 
 	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/eirueimi/unified-cd/internal/authz"
+	"github.com/eirueimi/unified-cd/internal/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -144,4 +145,68 @@ func TestWebhookLogThrottle(t *testing.T) {
 	ok, n = th.allow("r1", "bad signature", t0.Add(webhookLogInterval+time.Second))
 	assert.False(t, ok)
 	assert.Zero(t, n)
+}
+
+// A userMap demotion or deny key written in another case than the IdP sends
+// must not loosen the outcome when folding is off: it is applied as a cap on
+// the session/PAT, explain and login paths alike.
+func TestUserMapCaseOnlyKeyIsACapWithoutVerifiedEmail(t *testing.T) {
+	s, pg := newAuthzTestServer(t, authz.Legacy{
+		RoleMap: map[string]string{"admins": "admin"},
+		UserMap: map[string]string{
+			"Demoted@Example.com": "viewer",
+			"Denied@Example.com":  "deny",
+			"Promo@Example.com":   "admin",
+		},
+		DefaultRole: "deny",
+	}, "")
+	makeRolePAT(t, s, pg, "tok-admin", "admin")
+	ctx := context.Background()
+	groups := []string{"admins"}
+
+	roleOf := func(acct *store.Account) (string, bool) {
+		role, _, msg := s.resolveAccount(ctx, acct)
+		return role, msg == ""
+	}
+	for _, tc := range []struct {
+		email      string
+		verifiedOK string // role with a verified e-mail ("" = refused)
+		unverified string // role without verification
+	}{
+		{"demoted@example.com", "viewer", "viewer"},
+		{"denied@example.com", "", ""},
+		{"promo@example.com", "admin", "admin"}, // roleMap admin anyway: min(admin, admin)
+	} {
+		v := addVerifiedHumanAccount(t, pg, "v-"+tc.email, tc.email, groups)
+		role, ok := roleOf(v)
+		assert.Equal(t, tc.verifiedOK != "", ok, "verified %s", tc.email)
+		assert.Equal(t, tc.verifiedOK, role, "verified %s", tc.email)
+
+		u := addHumanAccount(t, pg, "u-"+tc.email, tc.email, groups)
+		role, ok = roleOf(u)
+		assert.Equal(t, tc.unverified != "", ok, "unverified %s", tc.email)
+		assert.Equal(t, tc.unverified, role, "unverified %s", tc.email)
+
+		// explain for the same account gives the same answer.
+		resp, rec := explain(t, s, "tok-admin", api.AuthzExplainRequest{User: u.OIDCSub, Groups: &groups})
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, tc.unverified != "", resp.LoginAllowed, "explain unverified %s", tc.email)
+		resp, _ = explain(t, s, "tok-admin", api.AuthzExplainRequest{User: v.OIDCSub, Groups: &groups})
+		assert.Equal(t, tc.verifiedOK != "", resp.LoginAllowed, "explain verified %s", tc.email)
+
+		// login
+		for _, vv := range []any{true, nil} {
+			c := map[string]any{"sub": "l-" + tc.email, "email": tc.email, "groups": []any{"admins"}}
+			want := tc.verifiedOK
+			if vv == nil {
+				want = tc.unverified
+			} else {
+				c["email_verified"] = true
+			}
+			sub, email, fold, values := oidcIdentityQuiet(s, c)
+			role, _, admitted := s.identityGrants(values, email, sub, fold)
+			assert.Equal(t, want, role, "login %s verified=%v", tc.email, vv)
+			assert.Equal(t, want != "", admitted, "login %s verified=%v", tc.email, vv)
+		}
+	}
 }

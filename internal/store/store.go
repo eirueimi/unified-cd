@@ -635,6 +635,8 @@ type Store interface {
 	RefreshHumanAccountClaims(ctx context.Context, sub, email string, emailVerified bool, claims []string) (*Account, error)
 	GetAccount(ctx context.Context, id string) (*Account, error)
 	GetHumanAccountBySub(ctx context.Context, sub string) (*Account, error)
+	// GetHumanAccountByEmail prefers an enabled account, then the most recently seen.
+	GetHumanAccountByEmail(ctx context.Context, email string) (*Account, error)
 	SyncServiceAccounts(ctx context.Context, names []string) error
 	ListAccounts(ctx context.Context) ([]Account, error)
 	SetAccountDisabled(ctx context.Context, id string, disabled bool) error

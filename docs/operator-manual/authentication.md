@@ -342,8 +342,8 @@ environment:
 
 > **Development only.** The controller proxies `/dex/*` to Dex, and `dex-config.sso.yaml` defines a static user
 > (`admin@example.com` / `password`), so anyone who can reach the controller port can sign in with it. The overlay
-> therefore publishes the controller on `127.0.0.1:8080` only (`ports: !override`, which needs Docker Compose 2.24 or
-> newer); agents or CLIs on other hosts cannot reach this setup. Change the static password before you widen that.
+> therefore publishes the controller on `127.0.0.1:8080` only (`ports: !override`, which needs Docker Compose v2.24.4 or
+> newer, not verified here; check with `docker compose -f docker-compose.yaml -f docker-compose.sso.yml config | grep host_ip`); agents or CLIs on other hosts cannot reach this setup. Change the static password before you widen that.
 
 > **Important**: After changing `dex-config.sso.yaml`, restart Dex explicitly.
 > Dex only reads its config at startup and does not detect bind-mounted file changes automatically.

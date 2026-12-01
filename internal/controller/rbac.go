@@ -32,7 +32,41 @@ func resolveRole(values []string, email, sub string, foldEmail bool, m RoleMappi
 // resolveRoleSource is resolveRole plus a description of the config entry that
 // decided the outcome: userMap["<email>"], userMap["<sub>"], roleMap["<value>"]
 // or defaultRole. The source is empty when the outcome is a denial.
+//
+// When foldEmail is false, a userMap e-mail key that differs from the e-mail
+// only by case does not match, but it must never loosen the outcome: a
+// demotion or deny written in another case than the IdP sends would otherwise
+// fall through to roleMap or defaultRole and give a higher role than before.
+// Such a key is applied as a cap: the result is the lower of that entry's role
+// and the role the person would otherwise get, and a deny entry denies.
 func resolveRoleSource(values []string, email, sub string, foldEmail bool, m RoleMapping) (role, source string, ok bool) {
+	role, source, ok = resolveRoleExact(values, email, sub, foldEmail, m)
+	if foldEmail || email == "" {
+		return role, source, ok
+	}
+	if _, exact := m.UserMap[email]; exact {
+		return role, source, ok
+	}
+	key, found := authz.MatchEmailKey(m.UserMap, email, sub, true)
+	if !found {
+		return role, source, ok
+	}
+	capRole, capOK := normalizeRole(m.UserMap[key])
+	capSource := fmt.Sprintf("userMap[%q] (matches the unverified e-mail only by case; applied as a cap)", key)
+	switch {
+	case !capOK:
+		return "", "", false
+	case !ok:
+		return "", "", false
+	case roleRank(capRole) < roleRank(role):
+		return capRole, capSource, true
+	}
+	return role, source, ok
+}
+
+// resolveRoleExact is the resolution without the case-only cap of
+// resolveRoleSource.
+func resolveRoleExact(values []string, email, sub string, foldEmail bool, m RoleMapping) (role, source string, ok bool) {
 	if email != "" {
 		if key, found := authz.MatchEmailKey(m.UserMap, email, sub, foldEmail); found {
 			role, ok = normalizeRole(m.UserMap[key])

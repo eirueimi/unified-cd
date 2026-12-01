@@ -44,16 +44,7 @@ func (s *Server) explainAccount(ctx context.Context, user string) (*store.Accoun
 	if a, err := s.store.GetHumanAccountBySub(ctx, user); err != nil || a != nil {
 		return a, err
 	}
-	all, err := s.store.ListAccounts(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for i := range all {
-		if all[i].Kind == store.AccountKindHuman && all[i].Email == user {
-			return &all[i], nil
-		}
-	}
-	return nil, nil
+	return s.store.GetHumanAccountByEmail(ctx, user)
 }
 
 // handleAuthzExplain answers what an identity may do at a scope, and which

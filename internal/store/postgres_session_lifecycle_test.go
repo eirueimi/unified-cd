@@ -301,3 +301,52 @@ func TestMigration040SessionHostCookie(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, has())
 }
+
+func TestMigration041AccountEmailVerifiedUpDown(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	a, err := pg.UpsertHumanAccount(ctx, "s41", "", "e@example.com", true, nil)
+	require.NoError(t, err)
+	require.True(t, a.EmailVerified)
+
+	up, err := migrationsFS.ReadFile("migrations/041_account_email_verified.up.sql")
+	require.NoError(t, err)
+	down, err := migrationsFS.ReadFile("migrations/041_account_email_verified.down.sql")
+	require.NoError(t, err)
+	has := func() (n int) {
+		require.NoError(t, pg.pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
+			WHERE table_name = 'accounts' AND column_name = 'email_verified'`).Scan(&n))
+		return
+	}
+	require.Equal(t, 1, has())
+	_, err = pg.pool.Exec(ctx, string(down))
+	require.NoError(t, err)
+	require.Equal(t, 0, has())
+	_, err = pg.pool.Exec(ctx, string(up))
+	require.NoError(t, err)
+	require.Equal(t, 1, has())
+	var v bool
+	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT email_verified FROM accounts WHERE oidc_sub = 's41'`).Scan(&v))
+	require.False(t, v, "existing rows are unverified after a down/up cycle")
+}
+
+func TestGetHumanAccountByEmailPrefersEnabledThenRecent(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	old, err := pg.UpsertHumanAccount(ctx, "old", "", "same@example.com", false, nil)
+	require.NoError(t, err)
+	_, err = pg.UpsertHumanAccount(ctx, "new", "", "same@example.com", true, nil)
+	require.NoError(t, err)
+	got, err := pg.GetHumanAccountByEmail(ctx, "same@example.com")
+	require.NoError(t, err)
+	require.Equal(t, "new", got.OIDCSub, "most recently seen")
+	require.NoError(t, pg.SetAccountDisabled(ctx, old.ID, true))
+	_, err = pg.UpsertHumanAccount(ctx, "old", "", "same@example.com", false, nil) // seen last, but disabled
+	require.NoError(t, err)
+	got, err = pg.GetHumanAccountByEmail(ctx, "same@example.com")
+	require.NoError(t, err)
+	require.Equal(t, "new", got.OIDCSub, "enabled before disabled")
+	none, err := pg.GetHumanAccountByEmail(ctx, "Same@example.com")
+	require.NoError(t, err)
+	require.Nil(t, none, "exact match only")
+}
