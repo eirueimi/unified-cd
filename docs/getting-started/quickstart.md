@@ -447,7 +447,7 @@ button to retry. The controller's response codes:
 | `400 invalid JSON payload` | body is not JSON — usually the wrong **Content type** (see note above) |
 | `400 missing required param` | `paramsMapping` did not produce a required job input |
 | `401 signature verification failed` | wrong **Secret**, or signature sent in an unexpected header (the controller log says which) |
-| `429 too many failed attempts` | too many failed verifications from this address; fix the 401 and retry in a few seconds |
+| `429 too many failed attempts` | too many failed verifications from this address on this receiver (a correct signature is still accepted); fix the 401 |
 
 See the [WebhookReceiver reference](../user-guide/resources/webhook-receiver.md#webhookreceiver) and
 [Troubleshooting](../troubleshooting/webhooks.md#webhook-returns-401) for the full field

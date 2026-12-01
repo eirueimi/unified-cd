@@ -4,16 +4,18 @@
 
 **Symptom** — `429 too many failed attempts` with a `Retry-After` header.
 
-**Cause** — the sender's address failed verification too often. Each client address may fail
-verification 20 times in a burst, refilling at 10 per minute. While the budget is empty the
-address is refused with 429 without checking the secret, even for a correct signature, until a
-token refills (about 6 seconds). Only failures count: valid deliveries do not use the budget, and
-other addresses are not affected. The address is the TCP peer, or the forwarded address when the peer
-is in `trustedProxies`.
+**Cause** — a client address failed verification on this receiver too often. Each address may
+fail 20 times in a burst on one receiver, refilling at 10 per minute. Once the budget is empty,
+a further **failed** delivery is answered `429` instead of `401` until a token refills (about
+6 seconds). A delivery with a correct signature or token is **always accepted**, whatever the
+budget, so a legitimate sender is never locked out by someone else's failures. Only failures
+count, and the budget is kept per receiver and per address, so other receivers and other addresses
+are unaffected. The address is the TCP peer, or the forwarded address when the peer is in
+`trustedProxies`.
 
 **Fix** — fix the cause of the 401s first (see below). Behind a reverse proxy or load balancer,
 configure `trustedProxies` so each sender is counted by its own address; otherwise all senders
-share the proxy's address and one misconfigured sender can block the rest.
+share the proxy's address (and one budget per receiver).
 
 ## Webhook returns 401
 
