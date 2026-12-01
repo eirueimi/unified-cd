@@ -187,11 +187,25 @@ An SSO login ends in `403 forbidden: no role assigned`, or a CLI bearer token, P
 
 **Cause**
 
-For SSO: nothing in `userMap` / `roleMap` / `defaultRole` produced a role **and** no `oidc.permissions` entry matched the identity. For a PAT, a session or a bearer token the account holds nothing: a person who is no longer admitted, or a service account declared without `permissions`. (`forbidden: account disabled` is a different refusal; see [Accounts and the initial admin token](#accounts-and-the-initial-admin-token).)
+For SSO: nothing in `userMap` / `roleMap` / `defaultRole` produced a role **and** no `oidc.permissions` entry matched the identity. For a PAT, a session or a bearer token the account holds nothing: a person who is no longer admitted, or a service account declared without `permissions`. (`forbidden: account disabled` is a different refusal; see [Accounts and the initial admin token](#accounts-and-the-initial-admin-token).) A refused SSO login or bearer id_token still refreshes the stored email and groups of an existing account, so the person's PATs lose grants that came from groups they no longer have.
 
 **Fix**
 
 Map the user's group or email to a role or a grant, or set `defaultRole`; give a service account `permissions` in `serviceAccounts`; then restart the controller.
+
+## Web SSO login ends in `sign-in was not started in this browser`
+
+**Symptom**
+
+The browser shows `403 sign-in was not started in this browser: open the web UI and sign in again in the same browser` after the IdP login (from `/api/v1/auth/oidc-callback`). Nothing is signed in.
+
+**Cause**
+
+The web login is bound to the browser that started it: `/api/v1/auth/oidc-login` sets the `__Host-ucd_login` cookie (`ucd_login` with `--insecure-cookies`) and the callback requires it. It is missing or does not match when the login was opened in one browser or profile and finished in another, when the link was opened from another program, when the login is older than 10 minutes, when cookies are blocked, on plain HTTP without `--insecure-cookies` (the cookie is `Secure`), or when the host in the address bar is not the host of `oidc.externalUrl` (the cookie is host-only). It can also be someone else's login link being finished in your browser, which is exactly what the check refuses. During a rolling upgrade from a version without this check, a login started on an old replica has no stored binding and is refused the same way.
+
+**Fix**
+
+Open the web UI on the `oidc.externalUrl` host, click "Login with SSO" and finish the IdP login in the same browser tab. Retry once the rollout has finished. See [Authentication: Web UI login](../operator-manual/authentication.md#web-ui-login-browser-sso).
 
 ## CLI login and token refresh problems
 
