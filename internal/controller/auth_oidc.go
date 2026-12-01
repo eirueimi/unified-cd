@@ -281,21 +281,46 @@ func (s *Server) relayProvider(ctx context.Context, host string) (context.Contex
 
 // verifierProvider returns the lazily initialised, cached provider used to
 // verify id_tokens outside the login redirect flow (JWKS is cached by go-oidc).
+//
+// Only a successful discovery is cached. A failure is returned to the caller
+// and retried by a later call, but no more often than oidcVerifierRetryInterval,
+// so an IdP outage is neither cached forever nor hit on every request.
 func (s *Server) verifierProvider() (*oidc.Provider, error) {
-	s.oidcVerifyOnce.Do(func() {
-		pctx := context.Background()
-		if s.oidcCfg.IssuerInternal != "" {
-			pctx = context.WithValue(pctx, oauth2.HTTPClient, &http.Client{
-				Transport: &hostRewriteTransport{
-					from: s.oidcCfg.Issuer,
-					to:   s.oidcCfg.IssuerInternal,
-				},
-			})
+	s.oidcVerifyMu.Lock()
+	defer s.oidcVerifyMu.Unlock()
+	if s.oidcProviderV != nil {
+		return s.oidcProviderV, nil
+	}
+	now := s.now()
+	if s.oidcProviderVErr != nil && now.Sub(s.oidcProviderVAt) < oidcVerifierRetryInterval {
+		return nil, s.oidcProviderVErr
+	}
+	// The context outlives this call (go-oidc reuses it for JWKS fetches), so
+	// bound the discovery with a client timeout, not a context deadline: the
+	// lock is held while it runs.
+	client := &http.Client{Timeout: relayDiscoveryTimeout}
+	if s.oidcCfg.IssuerInternal != "" {
+		client.Transport = &hostRewriteTransport{
+			from: s.oidcCfg.Issuer,
+			to:   s.oidcCfg.IssuerInternal,
 		}
-		s.oidcProviderV, s.oidcProviderVErr = oidc.NewProvider(pctx, s.oidcCfg.Issuer)
-	})
-	return s.oidcProviderV, s.oidcProviderVErr
+	}
+	pctx := context.WithValue(context.Background(), oauth2.HTTPClient, client)
+	provider, err := oidc.NewProvider(pctx, s.oidcCfg.Issuer)
+	if err != nil {
+		slog.Warn("OIDC discovery for token verification failed; will retry",
+			"issuer", s.oidcCfg.Issuer, "retryAfter", oidcVerifierRetryInterval, "error", err)
+		s.oidcProviderVErr = err
+		s.oidcProviderVAt = now
+		return nil, err
+	}
+	s.oidcProviderV, s.oidcProviderVErr = provider, nil
+	return provider, nil
 }
+
+// oidcVerifierRetryInterval is the minimum time between failed discovery
+// attempts made for token verification. A variable so tests can shorten it.
+var oidcVerifierRetryInterval = 15 * time.Second
 
 // verifyOIDCBearer verifies a Bearer token as an IdP-issued id_token.
 // Used to accept id_tokens obtained via the CLI login flows for API authentication.
