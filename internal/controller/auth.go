@@ -132,6 +132,7 @@ func ServerAuth(st store.Store, srv *Server) func(http.Handler) http.Handler {
 				if srv != nil && srv.oidcCfg != nil {
 					if claims, err := srv.verifyBearerClaims(r.Context(), token); err == nil {
 						email := verifiedEmail(claims)
+						fold := emailFolds(claims)
 						sub, _ := claims["sub"].(string)
 						name := email
 						if name == "" {
@@ -141,7 +142,7 @@ func ServerAuth(st store.Store, srv *Server) func(http.Handler) http.Handler {
 						// Bearer requests evaluate claims every time, so the
 						// overage warning is rate-limited per subject.
 						srv.warnGroupsOverage(claims, values, true)
-						role, grants, admitted := srv.identityGrants(values, email, sub)
+						role, grants, admitted := srv.identityGrants(values, email, sub, fold)
 						if !admitted {
 							// Keep the stored groups of an existing account in
 							// step with the IdP (at most once a minute per sub).
@@ -149,14 +150,14 @@ func ServerAuth(st store.Store, srv *Server) func(http.Handler) http.Handler {
 							// group-based grants depend on: that is "unknown",
 							// not "no groups" (same rule as ClaimsKnown below).
 							if values != nil || !(srv.oidcCfg.Policy.HasGroupKeyedGrants() || len(srv.oidcCfg.RoleMap) > 0) {
-								srv.refreshRefusedHumanThrottled(r.Context(), sub, email, values)
+								srv.refreshRefusedHumanThrottled(r.Context(), sub, email, fold, values)
 							}
 							http.Error(w, msgNoRole, http.StatusForbidden)
 							return
 						}
 						// Admitted: record the human account (at most once a
 						// minute per sub) and refuse a disabled one.
-						acct, aerr := srv.idTokenAccount(r.Context(), sub, email, nonNilClaims(values))
+						acct, aerr := srv.idTokenAccount(r.Context(), sub, email, fold, nonNilClaims(values))
 						if aerr != nil {
 							slog.Error("upsert human account failed", "error", aerr)
 							http.Error(w, "account store error", http.StatusInternalServerError)

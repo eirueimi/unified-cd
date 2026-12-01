@@ -1,13 +1,14 @@
 package controller
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"strings"
 
 	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/eirueimi/unified-cd/internal/authz"
+	"github.com/eirueimi/unified-cd/internal/store"
 )
 
 const (
@@ -32,6 +33,18 @@ func (s *Server) handleAuthzPolicy(w http.ResponseWriter, r *http.Request) {
 		UserMap:     s.oidcCfg.UserMap,
 		DefaultRole: s.oidcCfg.DefaultRole,
 	}))
+}
+
+// explainAccount returns the human account that user names exactly, by sub or
+// by stored e-mail, or nil when there is none (or user is empty).
+func (s *Server) explainAccount(ctx context.Context, user string) (*store.Account, error) {
+	if user == "" {
+		return nil, nil
+	}
+	if a, err := s.store.GetHumanAccountBySub(ctx, user); err != nil || a != nil {
+		return a, err
+	}
+	return s.store.GetHumanAccountByEmail(ctx, user)
 }
 
 // handleAuthzExplain answers what an identity may do at a scope, and which
@@ -86,14 +99,27 @@ func (s *Server) handleAuthzExplain(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// user is matched as both email and sub, as userMap and users keys are at login.
-	// An address-like user is matched as an e-mail (case-insensitively, like the
-	// login does); anything else is matched exactly as a sub.
-	explainSub := req.User
-	if strings.Contains(req.User, "@") {
-		explainSub = ""
+	// user is matched as both email and sub, as userMap and users keys are at
+	// login. When user names a known human account (its sub or its stored
+	// e-mail, exactly), the explanation uses that account's stored identity and
+	// its email_verified flag, so it applies the same matching rule as a
+	// session or PAT of that account (accountIdentityGrantsFor). For a user
+	// without an account nothing vouches for the e-mail, so it is matched
+	// exactly, as a login whose IdP sends no email_verified would.
+	var role string
+	var grants authz.Grants
+	var admitted bool
+	acct, err := s.explainAccount(r.Context(), req.User)
+	if err != nil {
+		slog.Error("authz explain: account lookup failed", "error", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
 	}
-	role, grants, admitted := s.identityGrants(groups, req.User, explainSub)
+	if acct != nil {
+		role, grants, admitted = s.accountIdentityGrantsFor(acct, groups)
+	} else {
+		role, grants, admitted = s.identityGrants(groups, req.User, req.User, false)
+	}
 
 	resp := api.AuthzExplainResponse{
 		Identity:     api.AuthzExplainIdentity{User: req.User, Groups: groups, GroupsSource: source},

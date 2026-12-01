@@ -92,7 +92,7 @@ func TestOIDCIdentity_EmailVerified(t *testing.T) {
 			for k, v := range tc.extra {
 				claims[k] = v
 			}
-			sub, email, _ := oidcIdentity(s, claims)
+			sub, email, _, _ := oidcIdentity(s, claims)
 			assert.Equal(t, "sub-1", sub)
 			assert.Equal(t, tc.wantEmail, email)
 		})
@@ -168,7 +168,7 @@ func TestOIDCIdentity_GroupsOverage(t *testing.T) {
 		t.Run(marker, func(t *testing.T) {
 			buf := captureLogs(t)
 			s := newClaimsServer("groups")
-			sub, _, values := oidcIdentity(s, overageClaims(marker))
+			sub, _, _, values := oidcIdentity(s, overageClaims(marker))
 			assert.Equal(t, "sub-ov", sub)
 			assert.Empty(t, values)
 			out := buf.String()
@@ -188,17 +188,17 @@ func TestOIDCIdentity_OverageMarkerWithGroupsPresentNoWarning(t *testing.T) {
 	s := newClaimsServer("groups")
 	claims := overageClaims("names")
 	claims["groups"] = []any{"g1"}
-	_, _, values := oidcIdentity(s, claims)
+	_, _, _, values := oidcIdentity(s, claims)
 	assert.Equal(t, []string{"g1"}, values)
 	assert.Empty(t, buf.String())
 
 	// No marker, no groups: nothing to report either.
-	_, _, values = oidcIdentity(s, map[string]any{"sub": "s"})
+	_, _, _, values = oidcIdentity(s, map[string]any{"sub": "s"})
 	assert.Empty(t, values)
 	assert.Empty(t, buf.String())
 
 	// An unrelated _claim_names entry is not an overage marker.
-	_, _, _ = oidcIdentity(s, map[string]any{"sub": "s", "_claim_names": map[string]any{"other": "src1"}})
+	_, _, _, _ = oidcIdentity(s, map[string]any{"sub": "s", "_claim_names": map[string]any{"other": "src1"}})
 	assert.Empty(t, buf.String())
 }
 

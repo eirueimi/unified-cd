@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1068,4 +1070,31 @@ func TestWebhookIngress_UnknownReceiverStays404(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s.Router().ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
+// A flood of failed deliveries logs one "verification failed" line per
+// receiver and reason per interval, with the number of dropped lines on the
+// next one; every failure is still counted in the metric and answered.
+func TestWebhookIngress_VerificationFailureLogIsRateLimited(t *testing.T) {
+	s := webhookFailFixture(t)
+	now := time.Unix(2_000_000, 0)
+	s.clock = func() time.Time { return now }
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	payload := []byte(`{"event":"push"}`)
+
+	const flood = 50
+	for i := 0; i < flood; i++ {
+		webhookDeliver(s, "203.0.113.7:1111", "sha256=bad", payload)
+	}
+	assert.Equal(t, 1, strings.Count(buf.String(), "webhook ingress: verification failed"), buf.String())
+	assert.NotContains(t, buf.String(), "suppressed")
+
+	now = now.Add(webhookLogInterval)
+	buf.Reset()
+	webhookDeliver(s, "203.0.113.7:1111", "sha256=bad", payload)
+	assert.Equal(t, 1, strings.Count(buf.String(), "webhook ingress: verification failed"), buf.String())
+	assert.Contains(t, buf.String(), "suppressed="+strconv.Itoa(flood-1))
 }

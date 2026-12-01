@@ -116,7 +116,7 @@ func (s *Server) resolveAccount(ctx context.Context, a *store.Account) (role str
 	}
 	switch a.Kind {
 	case store.AccountKindHuman:
-		role, g, admitted := s.identityGrants(a.Claims, a.Email, a.OIDCSub)
+		role, g, admitted := s.accountIdentityGrants(a)
 		if !admitted || g.IsEmpty() {
 			return "", authz.Grants{}, msgNoRole
 		}
@@ -148,10 +148,25 @@ func (s *Server) issuerForAccounts() string {
 	return ""
 }
 
+// accountIdentityGrants resolves the grants of a human account from the
+// identity stored at its last login. It is the one place that turns a stored
+// account into an identityGrants call, so a session, a PAT and `authz explain`
+// apply the same matching rule as login (the e-mail folds only when the IdP
+// reported it verified).
+func (s *Server) accountIdentityGrants(a *store.Account) (role string, g authz.Grants, admitted bool) {
+	return s.accountIdentityGrantsFor(a, a.Claims)
+}
+
+// accountIdentityGrantsFor is accountIdentityGrants with the claim values
+// supplied by the caller instead of the stored snapshot.
+func (s *Server) accountIdentityGrantsFor(a *store.Account, claims []string) (role string, g authz.Grants, admitted bool) {
+	return s.identityGrants(claims, a.Email, a.OIDCSub, a.EmailVerified)
+}
+
 // upsertHuman writes (or refreshes) the human account of an admitted OIDC
 // identity.
-func (s *Server) upsertHuman(ctx context.Context, sub, email string, claims []string) (*store.Account, error) {
-	return s.store.UpsertHumanAccount(ctx, sub, s.issuerForAccounts(), email, claims)
+func (s *Server) upsertHuman(ctx context.Context, sub, email string, emailVerified bool, claims []string) (*store.Account, error) {
+	return s.store.UpsertHumanAccount(ctx, sub, s.issuerForAccounts(), email, emailVerified, claims)
 }
 
 // refreshRefusedHuman updates the email and claims snapshot of the existing
@@ -159,11 +174,11 @@ func (s *Server) upsertHuman(ctx context.Context, sub, email string, claims []st
 // no role any more), so the grants of its PATs follow the IdP. It never creates
 // an account, never touches disabled_at, and a failure is logged only: the
 // caller still answers 403.
-func (s *Server) refreshRefusedHuman(ctx context.Context, sub, email string, claims []string) {
+func (s *Server) refreshRefusedHuman(ctx context.Context, sub, email string, emailVerified bool, claims []string) {
 	if sub == "" {
 		return
 	}
-	if _, err := s.store.RefreshHumanAccountClaims(ctx, sub, email, nonNilClaims(claims)); err != nil {
+	if _, err := s.store.RefreshHumanAccountClaims(ctx, sub, email, emailVerified, nonNilClaims(claims)); err != nil {
 		slog.Error("refresh claims of refused human account failed", "error", err)
 	}
 }
@@ -171,7 +186,7 @@ func (s *Server) refreshRefusedHuman(ctx context.Context, sub, email string, cla
 // refreshRefusedHumanThrottled is refreshRefusedHuman for the bearer id_token
 // path, which sees the identity on every request: at most once per
 // idTokenAccountTTL per sub.
-func (s *Server) refreshRefusedHumanThrottled(ctx context.Context, sub, email string, claims []string) {
+func (s *Server) refreshRefusedHumanThrottled(ctx context.Context, sub, email string, emailVerified bool, claims []string) {
 	now := s.now()
 	c := &s.idAccounts
 	c.mu.Lock()
@@ -184,14 +199,14 @@ func (s *Server) refreshRefusedHumanThrottled(ctx context.Context, sub, email st
 	}
 	c.refused[sub] = now
 	c.mu.Unlock()
-	s.refreshRefusedHuman(ctx, sub, email, claims)
+	s.refreshRefusedHuman(ctx, sub, email, emailVerified, claims)
 }
 
 // idTokenAccount returns the human account of a bearer id_token identity that
 // has already been admitted. The account is upserted at most once per
 // idTokenAccountTTL per sub; in between the cached row (and so its disabled
 // flag) is used.
-func (s *Server) idTokenAccount(ctx context.Context, sub, email string, claims []string) (*store.Account, error) {
+func (s *Server) idTokenAccount(ctx context.Context, sub, email string, emailVerified bool, claims []string) (*store.Account, error) {
 	now := s.now()
 	c := &s.idAccounts
 	c.mu.Lock()
@@ -200,7 +215,7 @@ func (s *Server) idTokenAccount(ctx context.Context, sub, email string, claims [
 		return e.acct, nil
 	}
 	c.mu.Unlock()
-	acct, err := s.upsertHuman(ctx, sub, email, claims)
+	acct, err := s.upsertHuman(ctx, sub, email, emailVerified, claims)
 	if err != nil {
 		return nil, err
 	}

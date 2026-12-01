@@ -188,7 +188,9 @@ func newAuthzExplainCmd(resolve func() (Config, error), httpClient *http.Client)
 		Use:   "explain",
 		Short: "Explain the effective permissions of a user and/or groups",
 		Long: "Explain which permissions an identity holds at a scope and which grants give them.\n" +
-			"--user is matched as both email and sub. --group is repeatable; when given it is used\n" +
+			"--user is matched as both email and sub, exactly; for a known account (its sub or its\n" +
+			"stored email) the login rule applies, so an email key matches case-insensitively only\n" +
+			"when the IdP reported that email as verified. --group is repeatable; when given it is used\n" +
 			"as the group list, otherwise the groups of the user's latest browser login are used.\n" +
 			"A PAT's ceiling is not applied: this explains an identity, not a token.",
 		Args: cobra.NoArgs,

@@ -21,6 +21,12 @@
 #   in docker-compose.yaml. Without this, http://localhost:8080/ui/ would 404
 #   after the OIDC login redirect, which targets the controller's own origin.
 
+# Warning: the controller proxies /dex/* to Dex, and dex-config.sso.yaml
+# defines a static user (admin@example.com / password). Anyone who can reach the
+# controller port can sign in with it, so this overlay publishes the controller
+# on 127.0.0.1 only. Do not widen that on a shared network without changing the
+# static password first.
+
 services:
 
   dex:
@@ -28,6 +34,12 @@ services:
       - ./dex-config.sso.yaml:/etc/dex/config.yaml:ro
 
   controller:
+    # !override replaces the base file's "8080:8080" instead of adding to it
+    # (needs Docker Compose v2.24.4 or newer, not verified here; an older Compose
+    # may reject the tag or merge the lists and publish 8080 on all interfaces,
+    # so check with: docker compose -f docker-compose.yaml -f docker-compose.sso.yml config | grep host_ip).
+    ports: !override
+      - "127.0.0.1:8080:8080"
     depends_on:
       postgres:
         condition: service_healthy

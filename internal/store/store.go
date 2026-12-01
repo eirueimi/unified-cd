@@ -628,13 +628,15 @@ type Store interface {
 	// UpsertHumanAccount never clears disabled_at. SyncServiceAccounts ensures
 	// a row per name plus "admin", re-enables listed names and disables the
 	// other service rows except "admin".
-	UpsertHumanAccount(ctx context.Context, sub, issuer, email string, claims []string) (*Account, error)
+	UpsertHumanAccount(ctx context.Context, sub, issuer, email string, emailVerified bool, claims []string) (*Account, error)
 	// RefreshHumanAccountClaims updates only the email and claims snapshot of
 	// the existing human account for sub (no insert, no last_seen_at change,
 	// disabled_at untouched). It returns nil, nil when there is no such account.
-	RefreshHumanAccountClaims(ctx context.Context, sub, email string, claims []string) (*Account, error)
+	RefreshHumanAccountClaims(ctx context.Context, sub, email string, emailVerified bool, claims []string) (*Account, error)
 	GetAccount(ctx context.Context, id string) (*Account, error)
 	GetHumanAccountBySub(ctx context.Context, sub string) (*Account, error)
+	// GetHumanAccountByEmail prefers an enabled account, then the most recently seen.
+	GetHumanAccountByEmail(ctx context.Context, email string) (*Account, error)
 	SyncServiceAccounts(ctx context.Context, names []string) error
 	ListAccounts(ctx context.Context) ([]Account, error)
 	SetAccountDisabled(ctx context.Context, id string, disabled bool) error

@@ -733,6 +733,26 @@ func verifiedEmail(claims map[string]any) string {
 	return email
 }
 
+// emailFolds reports whether the id_token e-mail may be matched
+// case-insensitively against userMap and permissions users keys: the IdP must
+// have reported email_verified as present and true (the JSON boolean true or
+// the string "true"). An absent claim, or any other value, leaves the e-mail
+// usable (see verifiedEmail) but matched exactly: an IdP that never says the
+// address is verified gives no basis for treating a case variant as the same
+// person.
+func emailFolds(claims map[string]any) bool {
+	if verifiedEmail(claims) == "" {
+		return false
+	}
+	switch v := claims["email_verified"].(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(v, "true")
+	}
+	return false
+}
+
 // hasGroupsOverage reports whether the claims carry an Entra ID overage marker
 // for the configured roles claim: its name (default "groups") as a key of
 // _claim_names, or, only when the roles claim is "groups", hasgroups set to true.
@@ -814,21 +834,22 @@ func (l *overageLimiter) allow(key string, now time.Time) bool {
 // roles-claim values from verified id_token claims. An e-mail the IdP reports as
 // unverified is treated as empty, so matching falls back to the subject. A
 // groups overage is logged here (once per call).
-func oidcIdentity(s *Server, claims map[string]any) (sub, email string, values []string) {
-	sub, email, values = oidcIdentityQuiet(s, claims)
+func oidcIdentity(s *Server, claims map[string]any) (sub, email string, fold bool, values []string) {
+	sub, email, fold, values = oidcIdentityQuiet(s, claims)
 	s.warnGroupsOverage(claims, values, false)
-	return sub, email, values
+	return sub, email, fold, values
 }
 
 // oidcIdentityQuiet is oidcIdentity without the overage warning, for callers
 // that already evaluated the same claims.
-func oidcIdentityQuiet(s *Server, claims map[string]any) (sub, email string, values []string) {
+func oidcIdentityQuiet(s *Server, claims map[string]any) (sub, email string, fold bool, values []string) {
 	sub, _ = claims["sub"].(string)
 	email = verifiedEmail(claims)
+	fold = emailFolds(claims)
 	if email == "" {
 		email = sub
 	}
-	return sub, email, nonNilClaims(extractRoleValues(claims, s.oidcCfg.RolesClaim))
+	return sub, email, fold, nonNilClaims(extractRoleValues(claims, s.oidcCfg.RolesClaim))
 }
 
 // admitOIDCClaims decides whether verified id_token claims may log in, for both
@@ -845,15 +866,15 @@ func (s *Server) admitOIDCClaims(ctx context.Context, claims map[string]any) (st
 // admitOIDCAccount is admitOIDCClaims that also returns the human account of
 // an admitted login.
 func (s *Server) admitOIDCAccount(ctx context.Context, claims map[string]any) (acct *store.Account, status int, msg string) {
-	sub, email, values := oidcIdentity(s, claims)
-	if _, _, admitted := s.identityGrants(values, email, sub); !admitted {
+	sub, email, fold, values := oidcIdentity(s, claims)
+	if _, _, admitted := s.identityGrants(values, email, sub, fold); !admitted {
 		// Refused, but the person may already have an account (and PATs) whose
 		// grants come from the stored groups: refresh that snapshot so they
 		// lose what the IdP no longer gives them. Never creates an account.
-		s.refreshRefusedHuman(ctx, sub, email, values)
+		s.refreshRefusedHuman(ctx, sub, email, fold, values)
 		return nil, http.StatusForbidden, "forbidden: no role assigned"
 	}
-	acct, err := s.upsertHuman(ctx, sub, email, values)
+	acct, err := s.upsertHuman(ctx, sub, email, fold, values)
 	if err != nil {
 		return nil, http.StatusInternalServerError, "session store error"
 	}
@@ -876,8 +897,8 @@ func (s *Server) completeOIDCLogin(ctx context.Context, claims map[string]any, r
 		return "", time.Time{}, status, msg
 	}
 	// admitOIDCClaims already evaluated (and warned about) these claims.
-	sub, email, values := oidcIdentityQuiet(s, claims)
-	role, _, _ := s.identityGrants(values, email, sub)
+	sub, email, fold, values := oidcIdentityQuiet(s, claims)
+	role, _, _ := s.identityGrants(values, email, sub, fold)
 
 	if s.km == nil {
 		return "", time.Time{}, http.StatusInternalServerError, "key manager not configured"

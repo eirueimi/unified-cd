@@ -189,25 +189,40 @@ func TestMatchUsersEmailIsCaseInsensitiveButSubAndGroupsAreExact(t *testing.T) {
 	pol, err := compileYAML(t, "permissions:\n  global:\n    users:\n      Alice@Example.com: [job.read]\n      SubKey: [run.trigger]\n    groups:\n      Admins: [job.read]\n", "https://idp.example.com")
 	require.NoError(t, err)
 
-	g, ok := pol.Match(Identity{Email: "alice@example.com", Sub: "s1"})
-	require.True(t, ok, "e-mail keys match case-insensitively")
+	g, ok := pol.Match(Identity{Email: "alice@example.com", Sub: "s1", FoldEmail: true})
+	require.True(t, ok, "e-mail keys match case-insensitively when the e-mail is verified")
 	require.True(t, g.Can(JobRead, "x"))
+
+	_, ok = pol.Match(Identity{Email: "alice@example.com", Sub: "s1"})
+	require.False(t, ok, "without a verified e-mail the key must match exactly")
+	_, ok = pol.Match(Identity{Email: "Alice@Example.com", Sub: "s1"})
+	require.True(t, ok, "an exact-case e-mail matches without folding")
 
 	_, ok = pol.Match(Identity{Email: "subkey", Sub: "subkey"})
 	require.False(t, ok, "a sub standing in for the e-mail is matched exactly")
-	_, ok = pol.Match(Identity{Email: "x@example.com", Sub: "subkey"})
+	_, ok = pol.Match(Identity{Email: "x@example.com", Sub: "subkey", FoldEmail: true})
 	require.False(t, ok, "sub keys are case sensitive")
-	_, ok = pol.Match(Identity{Email: "x@example.com", Sub: "s", Values: []string{"admins"}})
+	_, ok = pol.Match(Identity{Email: "x@example.com", Sub: "s", FoldEmail: true, Values: []string{"admins"}})
 	require.False(t, ok, "group values are case sensitive")
-	_, ok = pol.Match(Identity{Email: "x@example.com", Sub: "s", Values: []string{"Admins"}})
+	_, ok = pol.Match(Identity{Email: "x@example.com", Sub: "s", FoldEmail: true, Values: []string{"Admins"}})
 	require.True(t, ok)
 }
 
 func TestEmailKeyFoldingIsASCIIOnly(t *testing.T) {
-	require.True(t, emailKeyMatches("Kate@x.com", "kate@x.com", "s"))
-	require.False(t, emailKeyMatches("kate@x.com", "Kate@x.com", "s"), "the Kelvin sign is not a k")
-	require.False(t, emailKeyMatches("maſ@x.com", "mas@x.com", "s"), "long s is not an s")
-	require.True(t, emailKeyMatches("é@x.com", "é@x.com", "s"), "identical non-ASCII still matches exactly")
+	require.True(t, emailKeyMatches("Kate@x.com", "kate@x.com", "s", true))
+	require.False(t, emailKeyMatches("kate@x.com", "Kate@x.com", "s", true), "the Kelvin sign is not a k")
+	require.False(t, emailKeyMatches("maſ@x.com", "mas@x.com", "s", true), "long s is not an s")
+	require.True(t, emailKeyMatches("é@x.com", "é@x.com", "s", true), "identical non-ASCII still matches exactly")
+}
+
+func TestEmailKeyFoldingNeedsVerifiedEmail(t *testing.T) {
+	require.False(t, emailKeyMatches("Kate@x.com", "kate@x.com", "s", false), "no folding without a verified e-mail")
+	require.True(t, emailKeyMatches("kate@x.com", "kate@x.com", "s", false), "an exact match needs no folding")
+	key, ok := MatchEmailKey(map[string]int{"Kate@x.com": 1}, "kate@x.com", "s", false)
+	require.False(t, ok, key)
+	key, ok = MatchEmailKey(map[string]int{"Kate@x.com": 1}, "kate@x.com", "s", true)
+	require.True(t, ok)
+	require.Equal(t, "Kate@x.com", key)
 }
 
 func TestCompileWarnsOnCaseDuplicateEmailKeys(t *testing.T) {

@@ -24,17 +24,51 @@ type RoleMapping struct {
 // resolveRole determines a role from claim values and identity.
 // Order: userMap(email, then sub) -> roleMap(highest rank) -> defaultRole.
 // Returns ("", false) when the outcome is a denial.
-func resolveRole(values []string, email, sub string, m RoleMapping) (string, bool) {
-	role, _, ok := resolveRoleSource(values, email, sub, m)
+func resolveRole(values []string, email, sub string, foldEmail bool, m RoleMapping) (string, bool) {
+	role, _, ok := resolveRoleSource(values, email, sub, foldEmail, m)
 	return role, ok
 }
 
 // resolveRoleSource is resolveRole plus a description of the config entry that
 // decided the outcome: userMap["<email>"], userMap["<sub>"], roleMap["<value>"]
 // or defaultRole. The source is empty when the outcome is a denial.
-func resolveRoleSource(values []string, email, sub string, m RoleMapping) (role, source string, ok bool) {
+//
+// When foldEmail is false, a userMap e-mail key that differs from the e-mail
+// only by case does not match, but it must never loosen the outcome: a
+// demotion or deny written in another case than the IdP sends would otherwise
+// fall through to roleMap or defaultRole and give a higher role than before.
+// Such a key is applied as a cap: the result is the lower of that entry's role
+// and the role the person would otherwise get, and a deny entry denies.
+func resolveRoleSource(values []string, email, sub string, foldEmail bool, m RoleMapping) (role, source string, ok bool) {
+	role, source, ok = resolveRoleExact(values, email, sub, foldEmail, m)
+	if foldEmail || email == "" {
+		return role, source, ok
+	}
+	if _, exact := m.UserMap[email]; exact {
+		return role, source, ok
+	}
+	key, found := authz.MatchEmailKey(m.UserMap, email, sub, true)
+	if !found {
+		return role, source, ok
+	}
+	capRole, capOK := normalizeRole(m.UserMap[key])
+	capSource := fmt.Sprintf("userMap[%q] (matches the unverified e-mail only by case; applied as a cap)", key)
+	switch {
+	case !capOK:
+		return "", "", false
+	case !ok:
+		return "", "", false
+	case roleRank(capRole) < roleRank(role):
+		return capRole, capSource, true
+	}
+	return role, source, ok
+}
+
+// resolveRoleExact is the resolution without the case-only cap of
+// resolveRoleSource.
+func resolveRoleExact(values []string, email, sub string, foldEmail bool, m RoleMapping) (role, source string, ok bool) {
 	if email != "" {
-		if key, found := authz.MatchEmailKey(m.UserMap, email, sub); found {
+		if key, found := authz.MatchEmailKey(m.UserMap, email, sub, foldEmail); found {
 			role, ok = normalizeRole(m.UserMap[key])
 			return role, sourceIf(ok, fmt.Sprintf("userMap[%q]", key)), ok
 		}
@@ -158,11 +192,11 @@ func extractRoleValues(claims map[string]any, rolesClaim string) []string {
 // resolution succeeded or at least one permissions entry matched; role is ""
 // when only permissions matched. A userMap demotion never suppresses matching
 // permissions entries.
-func (s *Server) identityGrants(values []string, email, sub string) (role string, g authz.Grants, admitted bool) {
+func (s *Server) identityGrants(values []string, email, sub string, foldEmail bool) (role string, g authz.Grants, admitted bool) {
 	if s == nil {
 		return "", authz.Grants{}, false
 	}
-	role, source, legacyOK := resolveRoleSource(values, email, sub, s.roleMapping())
+	role, source, legacyOK := resolveRoleSource(values, email, sub, foldEmail, s.roleMapping())
 	if legacyOK {
 		g = authz.RoleGrants(role, fmt.Sprintf("role:%s (%s)", role, source))
 	}
@@ -170,7 +204,7 @@ func (s *Server) identityGrants(values []string, email, sub string) (role string
 	if s.oidcCfg != nil {
 		policy = s.oidcCfg.Policy
 	}
-	pg, matched := policy.Match(authz.Identity{Values: values, Email: email, Sub: sub})
+	pg, matched := policy.Match(authz.Identity{Values: values, Email: email, Sub: sub, FoldEmail: foldEmail})
 	return role, g.Union(pg), legacyOK || matched
 }
 
