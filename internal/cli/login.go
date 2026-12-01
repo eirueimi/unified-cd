@@ -145,6 +145,10 @@ func newLoginCmd() *cobra.Command {
 				}
 			}
 
+			if endpoint.DeviceAuthURL == "" {
+				return errNoDeviceEndpoint
+			}
+
 			oauth2cfg := &oauth2.Config{
 				ClientID: clientID,
 				Endpoint: endpoint,
@@ -341,7 +345,7 @@ func discoverOIDCEndpoint(issuer string) (oauth2.Endpoint, error) {
 
 // discoverOIDCEndpointCtx is discoverOIDCEndpoint bound to ctx.
 func discoverOIDCEndpointCtx(ctx context.Context, issuer string) (oauth2.Endpoint, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, issuer+"/.well-known/openid-configuration", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(issuer, "/")+"/.well-known/openid-configuration", nil)
 	if err != nil {
 		return oauth2.Endpoint{}, err
 	}
@@ -387,6 +391,9 @@ func printDevicePrompt(w io.Writer, verificationURI, verificationURIComplete, us
 func relayDeviceLogin(ctx context.Context, cmd *cobra.Command, serverURL, configPath string) error {
 	var start api.CLIDeviceStartResponse
 	if err := postRelay(ctx, serverURL, "/api/v1/auth/cli/device/start", nil, &start); err != nil {
+		if err.Error() == api.CLIErrDeviceFlowUnsupported {
+			return errNoDeviceEndpoint
+		}
 		return fmt.Errorf("device authentication error: %w", err)
 	}
 	printDevicePrompt(cmd.OutOrStdout(), start.VerificationURI, start.VerificationURIComplete, start.UserCode)
@@ -423,6 +430,11 @@ func relayDeviceLogin(ctx context.Context, cmd *cobra.Command, serverURL, config
 		}
 	}
 }
+
+// errNoDeviceEndpoint is returned when the identity provider's discovery has no
+// device_authorization_endpoint (direct path) or the controller reports that
+// (relay path). It is not an outage, so it must not read like one.
+var errNoDeviceEndpoint = errors.New("this identity provider does not advertise a device authorization endpoint, so the device login is not available; use \"unified-cli login --browser\" instead")
 
 // errNoIDToken is returned when an IdP completes a login without an id_token.
 var errNoIDToken = errors.New("login failed: the identity provider returned no id_token. unified-cd authenticates with the id_token, not the access token; check that the openid scope is requested and allowed for this client (oidc.scopes) and that the issuer is an OpenID Connect provider")

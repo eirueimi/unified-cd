@@ -605,7 +605,7 @@ type Store interface {
 	// CreateCLIOIDCState saves the state of a CLI browser login: the loopback
 	// redirect and PKCE challenge travel with it to the callback, and
 	// confirmHash (SHA-256 of the browser-bound nonce) gates the continue step.
-	CreateCLIOIDCState(ctx context.Context, state, cliRedirect, cliChallenge, confirmHash string, expiresAt time.Time) (*OIDCState, error)
+	CreateCLIOIDCState(ctx context.Context, state, cliRedirect, cliChallenge, confirmHash, pkceVerifier string, expiresAt time.Time) (*OIDCState, error)
 	// GetCLIOIDCState reads a CLI state by value without consuming it. It
 	// returns nil, nil when the state is unknown, expired or not a CLI state.
 	GetCLIOIDCState(ctx context.Context, state string) (*OIDCState, error)

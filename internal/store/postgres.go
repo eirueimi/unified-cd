@@ -2988,8 +2988,10 @@ func (p *Postgres) CreateOIDCState(ctx context.Context, state, redirectTo, bindi
 // validated loopback URL the callback hands the one-time code to; the challenge
 // is the S256 PKCE challenge the code is bound to, and confirmHash is the
 // SHA-256 of the nonce that binds the continue step to the starting browser.
-func (p *Postgres) CreateCLIOIDCState(ctx context.Context, state, cliRedirect, cliChallenge, confirmHash string, expiresAt time.Time) (*OIDCState, error) {
-	return p.createOIDCState(ctx, state, "/ui/", cliRedirect, cliChallenge, confirmHash, "", "", expiresAt)
+// pkceVerifier is the PKCE code verifier whose S256 challenge goes to the IdP at
+// the continue step; it may be empty (no PKCE on the IdP leg).
+func (p *Postgres) CreateCLIOIDCState(ctx context.Context, state, cliRedirect, cliChallenge, confirmHash, pkceVerifier string, expiresAt time.Time) (*OIDCState, error) {
+	return p.createOIDCState(ctx, state, "/ui/", cliRedirect, cliChallenge, confirmHash, "", pkceVerifier, expiresAt)
 }
 
 // GetCLIOIDCState reads a CLI state without deleting it. It returns nil, nil

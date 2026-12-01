@@ -19,6 +19,7 @@ import (
 	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/eirueimi/unified-cd/internal/secrets"
 	"github.com/eirueimi/unified-cd/internal/store"
+	"golang.org/x/oauth2"
 )
 
 // Browser login for the CLI. The CLI opens /api/v1/auth/cli/browser/start in a
@@ -236,7 +237,11 @@ func (s *Server) handleCLIBrowserStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	nonceStr := base64.RawURLEncoding.EncodeToString(nonce)
-	if _, err := s.store.CreateCLIOIDCState(r.Context(), state, redirect, challenge, hashCLICode(nonceStr), time.Now().Add(stateTTL)); err != nil {
+	// A fresh verifier per login for the controller-to-IdP leg. It stays server
+	// side with the state; only its S256 challenge goes to the IdP. This is
+	// independent of the CLI-to-controller PKCE pair above.
+	idpVerifier := oauth2.GenerateVerifier()
+	if _, err := s.store.CreateCLIOIDCState(r.Context(), state, redirect, challenge, hashCLICode(nonceStr), idpVerifier, time.Now().Add(stateTTL)); err != nil {
 		http.Error(w, "store error", http.StatusInternalServerError)
 		return
 	}
@@ -305,7 +310,13 @@ func (s *Server) handleCLIBrowserContinue(w http.ResponseWriter, r *http.Request
 	http.SetCookie(w, s.cliCallbackCookieFor(cbNonceStr, int(stateTTL.Seconds())))
 	http.SetCookie(w, s.cliConfirmCookieFor("", -1))
 	setCLIPageHeaders(w)
-	http.Redirect(w, r, oauth2Cfg.AuthCodeURL(st.State, s.authCodeOptions()...), http.StatusFound)
+	opts := s.authCodeOptions()
+	// A state created before PKCE was added has no verifier: it completes
+	// without a challenge, and the callback then sends no verifier either.
+	if st.PKCEVerifier != "" {
+		opts = append(opts, oauth2.S256ChallengeOption(st.PKCEVerifier))
+	}
+	http.Redirect(w, r, oauth2Cfg.AuthCodeURL(st.State, opts...), http.StatusFound)
 }
 
 var cliErrorCodeRE = regexp.MustCompile(`^[a-z_]{1,64}$`)
