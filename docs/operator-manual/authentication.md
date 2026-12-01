@@ -178,7 +178,7 @@ PAT's optional ceiling*:
   (a person who lost their last group and is refused with `forbidden: no role assigned` still has their
   stored groups cleared, so their PATs lose the group grants). A refused identity that has no account yet
   is not given one. Silent session refresh does not refresh the account. The CLI id_token path refreshes it at most
-  once a minute per person, also when the request is refused. This only happens when the person logs in or sends
+  once a minute per person per controller replica, also when the request is refused (unless the token carries no roles claim at all, which says nothing about groups). This only happens when the person logs in or sends
   an id_token again, so for offboarding do not wait for it: disable the account with
   `unified-cli account disable <id>`, which refuses its PATs and sessions at once.
 - **If OIDC is removed from the config**, a human's PATs fail closed (`forbidden: no role`). Service-account
@@ -327,9 +327,10 @@ environment:
 
 **The login is bound to the browser that started it.** `/api/v1/auth/oidc-login` stores the login state in
 PostgreSQL together with the SHA-256 of a random nonce and the PKCE code verifier, and sets the nonce in a
-`HttpOnly`, `SameSite=Lax` cookie valid for 10 minutes (`__Host-ucd_login` with `Path=/` when cookies are
-`Secure`; `ucd_login` scoped to `/api/v1/auth/oidc-callback` with `--insecure-cookies`; `Lax` because the IdP's
-redirect back is a cross-site top-level navigation). The callback refuses with `403` and
+`HttpOnly`, `SameSite=Lax` cookie valid for 10 minutes (`__Host-ucd_login_<suffix>` with `Path=/` when cookies are
+`Secure`; `ucd_login_<suffix>` scoped to `/api/v1/auth/oidc-callback` with `--insecure-cookies`; `Lax` because the IdP's
+redirect back is a cross-site top-level navigation). The suffix derives from the login's state, so several tabs
+that start a login together each keep a working cookie, and the callback clears only its own. The callback refuses with `403` and
 `sign-in was not started in this browser: open the web UI and sign in again in the same browser`
 unless that cookie is present and matches, before it reads an IdP error or exchanges the code, and it clears the
 cookie. This stops login CSRF: a link that finishes an attacker's login in your browser no longer signs you in
@@ -431,7 +432,7 @@ The confirmation step exists because a loopback redirect cannot prove who is lis
 | `Secure` (default) | `__Host-ucd_cli_login`, `Path=/` | `__Host-ucd_cli_cb`, `Path=/` |
 | `--insecure-cookies` | `ucd_cli_login`, `Path=/api/v1/auth/cli/browser/` | `ucd_cli_cb`, `Path=/api/v1/auth/oidc-callback` |
 
-The `__Host-` prefix makes a browser refuse the cookie unless it is `Secure`, has `Path=/` and carries no `Domain`. A sibling subdomain, or a plain-http page on the same host, therefore cannot plant a cookie that the controller would accept. The prefix requires `Secure`, so a deployment on plain HTTP with `--insecure-cookies` keeps the plain names and narrow paths. Both cookies are only ever read by the CLI login endpoints; the web login ignores them. The web login has its own cookie, `ucd_login`, with the same naming rule (`__Host-ucd_login`, `Path=/` when `Secure`; `ucd_login`, `Path=/api/v1/auth/oidc-callback` with `--insecure-cookies`, `SameSite=Lax`, 10 minutes), which only the web callback reads. With the `__Host-` prefix they have `Path=/`, so the browser sends them with every request to the same host for up to 10 minutes; this matters if a proxy or load balancer logs `Cookie` headers.
+The `__Host-` prefix makes a browser refuse the cookie unless it is `Secure`, has `Path=/` and carries no `Domain`. A sibling subdomain, or a plain-http page on the same host, therefore cannot plant a cookie that the controller would accept. The prefix requires `Secure`, so a deployment on plain HTTP with `--insecure-cookies` keeps the plain names and narrow paths. Both cookies are only ever read by the CLI login endpoints; the web login ignores them. The web login has its own cookies, `ucd_login_<suffix>`, one per login, with the same naming rule (`__Host-ucd_login_<suffix>`, `Path=/` when `Secure`; `ucd_login_<suffix>`, `Path=/api/v1/auth/oidc-callback` with `--insecure-cookies`, `SameSite=Lax`, 10 minutes), which only the web callback reads. With the `__Host-` prefix they have `Path=/`, so the browser sends them with every request to the same host for up to 10 minutes; this matters if a proxy or load balancer logs `Cookie` headers.
 
 Because the cookies are host-only, the browser must open the start link on the same host that the IdP later returns to: the host of `oidc.externalUrl` (`UNIFIED_OIDC_EXTERNAL_URL`), which is the host in the redirect URI. Without `externalUrl`, the callback host is the host you opened, so the two cannot differ. Run `unified-cli login --browser --server <url>` with a `--server` whose host matches `externalUrl`, for example `https://unified-cd.example.com` and not a second hostname, an IP address or an internal service name that reaches the same controller. Otherwise the confirmation cookie is set for one host and the IdP callback arrives at another, and the login ends with 403 `confirmation required: ...` (see [Troubleshooting](../troubleshooting/controller-and-database.md)).
 

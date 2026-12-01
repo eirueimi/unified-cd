@@ -167,7 +167,12 @@ func ServerAuth(st store.Store, srv *Server) func(http.Handler) http.Handler {
 						if !admitted {
 							// Keep the stored groups of an existing account in
 							// step with the IdP (at most once a minute per sub).
-							srv.refreshRefusedHumanThrottled(r.Context(), sub, email, values)
+							// Skipped when the token lacks the roles claim that
+							// group-based grants depend on: that is "unknown",
+							// not "no groups" (same rule as ClaimsKnown below).
+							if values != nil || !(srv.oidcCfg.Policy.HasGroupKeyedGrants() || len(srv.oidcCfg.RoleMap) > 0) {
+								srv.refreshRefusedHumanThrottled(r.Context(), sub, email, values)
+							}
 							http.Error(w, msgNoRole, http.StatusForbidden)
 							return
 						}

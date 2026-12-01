@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
@@ -461,16 +462,26 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	opts := append(s.authCodeOptions(), oauth2.S256ChallengeOption(verifier))
-	http.SetCookie(w, s.webLoginCookieFor(nonceStr, int(stateTTL.Seconds())))
+	http.SetCookie(w, s.webLoginCookieFor(state, nonceStr, int(stateTTL.Seconds())))
 	http.Redirect(w, r, oauth2Cfg.AuthCodeURL(state, opts...), http.StatusFound)
 }
 
-// webLoginCookieFor builds the cookie that binds a web login to the browser
-// that started it. It is SameSite=Lax because the IdP-to-callback hop is a
-// cross-site top-level GET, which Strict would not carry. maxAge < 0 deletes it.
-func (s *Server) webLoginCookieFor(value string, maxAge int) *http.Cookie {
+// webLoginCookieName is the cookie name of one login: the base name plus a
+// short suffix derived from the state, so several logins started in one browser
+// (two tabs sent to the login together) each keep their own cookie. The cookies
+// expire with the state (stateTTL) and the matching one is cleared on use.
+func (s *Server) webLoginCookieName(state string) string {
+	sum := sha256.Sum256([]byte(state))
+	return s.cliCookieName(webLoginCookie + "_" + hex.EncodeToString(sum[:4]))
+}
+
+// webLoginCookieFor builds the cookie that binds the web login of state to the
+// browser that started it. It is SameSite=Lax because the IdP-to-callback hop
+// is a cross-site top-level GET, which Strict would not carry. maxAge < 0
+// deletes it.
+func (s *Server) webLoginCookieFor(state, value string, maxAge int) *http.Cookie {
 	return &http.Cookie{
-		Name:     s.cliCookieName(webLoginCookie),
+		Name:     s.webLoginCookieName(state),
 		Value:    value,
 		Path:     s.cliCookiePath(webLoginPath),
 		MaxAge:   maxAge,
@@ -520,10 +531,11 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	// state written without a hash (by a controller that predates this check)
 	// is refused as well.
 	if savedState.CLIRedirect == "" {
-		c, cerr := r.Cookie(s.cliCookieName(webLoginCookie))
-		http.SetCookie(w, s.webLoginCookieFor("", -1))
+		c, cerr := r.Cookie(s.webLoginCookieName(stateParam))
+		http.SetCookie(w, s.webLoginCookieFor(stateParam, "", -1))
 		if cerr != nil || c.Value == "" || savedState.WebBindingHash == "" ||
 			subtle.ConstantTimeCompare([]byte(hashCLICode(c.Value)), []byte(savedState.WebBindingHash)) != 1 {
+			reportAuthFailure(s.store, r, "oidc-callback", "login_binding_mismatch")
 			http.Error(w, errWebLoginBrowserMismatch, http.StatusForbidden)
 			return
 		}

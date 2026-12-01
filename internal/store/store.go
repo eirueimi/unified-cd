@@ -758,7 +758,7 @@ type OIDCState struct {
 	// code is exchanged. Empty for a CLI login.
 	PKCEVerifier string
 	CreatedAt    time.Time
-	ExpiresAt       time.Time
+	ExpiresAt    time.Time
 }
 
 // CLILoginCode is a redeemed one-time CLI login code: the PKCE challenge it is

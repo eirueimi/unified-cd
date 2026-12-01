@@ -126,3 +126,21 @@ func TestRefusedRefreshKeepsDisabledFlag(t *testing.T) {
 	assert.NotNil(t, acct.DisabledAt)
 	assert.NotContains(t, acct.Claims, "admins")
 }
+
+// A refused bearer id_token that simply lacks the roles claim says nothing about
+// the person's groups: it must not wipe the stored snapshot.
+func TestRefusedBearerWithoutRolesClaimKeepsSnapshot(t *testing.T) {
+	f := newBrowserFixture(t, true)
+	pat := f.seedAdmittedWithPAT(t)
+	before, err := f.st.GetHumanAccountBySub(t.Context(), "u1")
+	require.NoError(t, err)
+	require.NotNil(t, before)
+
+	rec := f.getAs(f.idToken(nil), "/api/v1/jobs")
+	require.Equal(t, http.StatusForbidden, rec.Code)
+
+	after, err := f.st.GetHumanAccountBySub(t.Context(), "u1")
+	require.NoError(t, err)
+	assert.Equal(t, before.Claims, after.Claims)
+	assert.Equal(t, http.StatusOK, f.getAs(pat, "/api/v1/jobs").Code, "the PAT keeps its grants")
+}

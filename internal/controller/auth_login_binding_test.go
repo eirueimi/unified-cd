@@ -4,7 +4,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,7 +24,7 @@ func (f *browserFixture) webLoginStart(t *testing.T, s *Server) (loc *url.URL, c
 	loc, err := url.Parse(rec.Header().Get("Location"))
 	require.NoError(t, err)
 	for _, c := range rec.Result().Cookies() {
-		if c.Name == s.cliCookieName(webLoginCookie) {
+		if strings.Contains(c.Name, webLoginCookie) {
 			cookie = c
 		}
 	}
@@ -54,7 +56,7 @@ func TestWebLogin_SetsBindingCookieAndPKCEChallenge(t *testing.T) {
 	loc, cookie := f.webLoginStart(t, f.s)
 
 	require.NotNil(t, cookie, "login must set the browser-binding cookie")
-	assert.Equal(t, "__Host-ucd_login", cookie.Name)
+	assert.True(t, strings.HasPrefix(cookie.Name, "__Host-ucd_login"), cookie.Name)
 	assert.NotEmpty(t, cookie.Value)
 	assert.True(t, cookie.HttpOnly)
 	assert.True(t, cookie.Secure)
@@ -72,7 +74,7 @@ func TestWebLogin_InsecureCookiesUsePlainNameAndNarrowPath(t *testing.T) {
 	f.s.cfg.InsecureCookies = true
 	_, cookie := f.webLoginStart(t, f.s)
 	require.NotNil(t, cookie)
-	assert.Equal(t, "ucd_login", cookie.Name)
+	assert.True(t, strings.HasPrefix(cookie.Name, "ucd_login"), cookie.Name)
 	assert.False(t, cookie.Secure)
 	assert.Equal(t, "/api/v1/auth/oidc-callback", cookie.Path)
 }
@@ -85,7 +87,7 @@ func TestWebLogin_CallbackRefusedWithoutOrWithWrongCookie(t *testing.T) {
 		},
 		"empty": func(c *http.Cookie) *http.Cookie { return &http.Cookie{Name: c.Name, Value: ""} },
 		"plain name when Secure": func(c *http.Cookie) *http.Cookie {
-			return &http.Cookie{Name: webLoginCookie, Value: c.Value}
+			return &http.Cookie{Name: strings.TrimPrefix(c.Name, "__Host-"), Value: c.Value}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -181,5 +183,79 @@ func TestWebLogin_StateFromAnotherBrowserIsRefused(t *testing.T) {
 	_, victimCookie := f.webLoginStart(t, f.s)
 	rec := f.webCallback(f.s, attackerLoc.Query().Get("state"), victimCookie, "&code=attacker-code")
 	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, 0, f.idpTokenCalls())
+}
+
+// browserJar models the cookies one browser holds: a cookie set under a name
+// replaces the earlier one of the same name.
+type browserJar map[string]string
+
+func (j browserJar) store(c *http.Cookie) {
+	if c != nil {
+		j[c.Name] = c.Value
+	}
+}
+
+func (f *browserFixture) jarCallback(s *Server, state string, jar browserJar) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/auth/oidc-callback?state="+url.QueryEscape(state)+"&code=idp-code", nil)
+	req.RemoteAddr = "192.0.2.10:4444"
+	for n, v := range jar {
+		req.AddCookie(&http.Cookie{Name: n, Value: v})
+	}
+	rec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, req)
+	for _, c := range rec.Result().Cookies() {
+		if c.MaxAge < 0 {
+			delete(jar, c.Name)
+		}
+	}
+	return rec
+}
+
+// Two tabs sent to the login together (the UI redirects every tab on a 401)
+// both complete, whichever callback arrives first.
+func TestWebLogin_ConcurrentLoginsInOneBrowserBothSucceed(t *testing.T) {
+	for name, order := range map[string][2]int{"A then B": {0, 1}, "B then A": {1, 0}} {
+		t.Run(name, func(t *testing.T) {
+			f := newBrowserFixture(t, true)
+			jar := browserJar{}
+			var states [2]string
+			for i := range states {
+				loc, c := f.webLoginStart(t, f.s)
+				require.NotNil(t, c)
+				jar.store(c)
+				states[i] = loc.Query().Get("state")
+			}
+			for _, i := range order {
+				rec := f.jarCallback(f.s, states[i], jar)
+				require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
+				assert.True(t, hasSessionCookie(rec))
+			}
+		})
+	}
+}
+
+// A cookie that belongs to another login does not satisfy this one.
+func TestWebLogin_CookieOfAnotherLoginIsNotAccepted(t *testing.T) {
+	f := newBrowserFixture(t, true)
+	locA, _ := f.webLoginStart(t, f.s)
+	_, cookieB := f.webLoginStart(t, f.s)
+	jar := browserJar{}
+	jar.store(cookieB)
+	rec := f.jarCallback(f.s, locA.Query().Get("state"), jar)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, 0, f.idpTokenCalls())
+}
+
+// A state row without a binding hash (written by a replica that predates the
+// check) is refused even when a cookie for it is present.
+func TestWebLogin_StateWithoutBindingHashIsRefused(t *testing.T) {
+	f := newBrowserFixture(t, true)
+	_, err := f.st.CreateOIDCState(t.Context(), "legacy-state", "/ui/", "", "", time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	cookie := &http.Cookie{Name: f.s.webLoginCookieName("legacy-state"), Value: "anything"}
+	rec := f.webCallback(f.s, "legacy-state", cookie, "&code=idp-code")
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, rec.Body.String(), errWebLoginBrowserMismatch)
 	assert.Equal(t, 0, f.idpTokenCalls())
 }

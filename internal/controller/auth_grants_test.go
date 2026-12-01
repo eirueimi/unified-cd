@@ -439,8 +439,8 @@ func TestCreateToken_ReservedNamesRefused(t *testing.T) {
 	}
 }
 
-// A login the policy refuses writes no account row and leaves the accounts of
-// other people (and their PATs' claims) untouched.
+// A login the policy refuses writes no account row, but refreshes the claims
+// snapshot of the person's existing account so their PATs lose stale grants.
 func TestCompleteOIDCLogin_DeniedLoginRefreshesTheSnapshot(t *testing.T) {
 	s, pg := newAuthzTestServer(t, authz.Legacy{RoleMap: map[string]string{"g1": "developer"}}, "")
 	ctx := context.Background()

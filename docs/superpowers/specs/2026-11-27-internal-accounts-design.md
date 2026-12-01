@@ -257,9 +257,12 @@ controller logs an error that names the migration guide and keeps starting
   with different subjects creates new human accounts on first sign-in; the old
   ones keep their PATs until an admin disables them. Documented in the
   migration guide and in authentication.
-- **When a human account is written.** Only after the existing admission
-  check succeeds; a person who is refused ("forbidden: no role") leaves no
-  row. On the bearer id_token path the account is upserted at most once per
+- **When a human account is written.** Created only after the existing
+  admission check succeeds; a person who is refused ("forbidden: no role")
+  leaves no row. A refused login or id_token still refreshes the email and
+  claims of an account that already exists (never inserting), so its PATs lose
+  grants the IdP no longer gives; the bearer path skips this when the token
+  lacks the roles claim. On the bearer id_token path the account is upserted at most once per
   minute per `sub` (an in-memory cache), so `last_seen_at` and `claims` do not
   add a write to every request.
 - **PAT-from-PAT.** A PAT may create PATs only for its own account, within its

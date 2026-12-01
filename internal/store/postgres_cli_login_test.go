@@ -187,3 +187,24 @@ func TestOIDCState_WebBindingAndPKCERoundTrip(t *testing.T) {
 	assert.Empty(t, cli.WebBindingHash)
 	assert.Empty(t, cli.PKCEVerifier)
 }
+
+func TestMigration038WebLoginBindingUpDown(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	down, err := migrationsFS.ReadFile("migrations/038_web_login_binding.down.sql")
+	require.NoError(t, err)
+	up, err := migrationsFS.ReadFile("migrations/038_web_login_binding.up.sql")
+	require.NoError(t, err)
+	cols := func() (n int) {
+		require.NoError(t, pg.pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
+			WHERE table_name = 'oidc_states' AND column_name IN ('web_binding_hash','pkce_verifier')`).Scan(&n))
+		return
+	}
+	require.Equal(t, 2, cols())
+	_, err = pg.pool.Exec(ctx, string(down))
+	require.NoError(t, err)
+	require.Equal(t, 0, cols())
+	_, err = pg.pool.Exec(ctx, string(up))
+	require.NoError(t, err)
+	require.Equal(t, 2, cols())
+}
