@@ -8,5 +8,8 @@ ALTER TABLE public.sessions
 
 UPDATE public.sessions SET absolute_expires_at = created_at + interval '7 days';
 
+-- The default keeps a replica that predates this migration (its INSERT names no
+-- absolute_expires_at) able to create sessions during a rolling upgrade.
 ALTER TABLE public.sessions
+    ALTER COLUMN absolute_expires_at SET DEFAULT now() + interval '7 days',
     ALTER COLUMN absolute_expires_at SET NOT NULL;

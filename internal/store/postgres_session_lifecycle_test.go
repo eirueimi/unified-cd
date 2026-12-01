@@ -152,9 +152,17 @@ func TestMigration039SessionLifecycle(t *testing.T) {
 	var abs time.Time
 	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT absolute_expires_at FROM sessions WHERE token_hash = 't-old'`).Scan(&abs))
 	assert.True(t, abs.Equal(time.Date(2026, 1, 8, 0, 0, 0, 0, time.UTC)), "backfilled to created_at + 7 days, got %s", abs)
+	// A replica that predates the migration inserts no absolute_expires_at: the default applies.
 	_, err = pg.pool.Exec(ctx, `INSERT INTO sessions(token_hash, sub, email, role, refresh_token_dek, refresh_token_ct, expires_at, account_id)
-		VALUES ('t-null', 's', 'e@example.com', '', ''::bytea, ''::bytea, now(), $1::uuid)`, acct)
+		VALUES ('t-oldrepl', 's', 'e@example.com', '', ''::bytea, ''::bytea, now(), $1::uuid)`, acct)
+	require.NoError(t, err)
+	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT absolute_expires_at FROM sessions WHERE token_hash = 't-oldrepl'`).Scan(&abs))
+	assert.WithinDuration(t, time.Now().Add(7*24*time.Hour), abs, time.Minute)
+	_, err = pg.pool.Exec(ctx, `INSERT INTO sessions(token_hash, sub, email, role, refresh_token_dek, refresh_token_ct, expires_at, absolute_expires_at, account_id)
+		VALUES ('t-null', 's', 'e@example.com', '', ''::bytea, ''::bytea, now(), NULL, $1::uuid)`, acct)
 	require.Error(t, err, "absolute_expires_at is NOT NULL")
+	_, err = pg.pool.Exec(ctx, `DELETE FROM sessions WHERE token_hash = 't-oldrepl'`)
+	require.NoError(t, err)
 
 	_, err = pg.pool.Exec(ctx, string(down))
 	require.NoError(t, err)
