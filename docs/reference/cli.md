@@ -1095,7 +1095,15 @@ login is refused (no role, or the IdP reports an error), the CLI stops with
 `oidc.deviceClientSecret`, the device flow goes through the controller's relay, so
 no secret is needed on the CLI, and `--issuer` / `--client-id` are then rejected
 (`--issuer and --client-id cannot be used when the server relays the device flow`).
-A login with `--issuer` or `--client-id` stores no refresh token.
+A login with `--issuer` or `--client-id` stores no refresh token. If the identity
+provider's discovery has no device authorization endpoint (the direct path, or the
+controller's relay), the device flow stops with `this identity provider does not
+advertise a device authorization endpoint, so the device login is not available; use
+"unified-cli login --browser" instead`; a provider that is merely unreachable still
+reports `identity provider unavailable`. For `--browser`, the controller also sends
+a PKCE S256 challenge to the identity provider and redeems the IdP code with the
+matching verifier, so IdP clients that require PKCE work. A `--issuer` ending in `/`
+(Auth0) is accepted: the slash is dropped when the discovery URL is built.
 
 ```bash
 unified-cli login --server http://unified-cd.example.com
