@@ -1100,7 +1100,8 @@ provider's discovery has no device authorization endpoint (the direct path, or t
 controller's relay), the device flow stops with `this identity provider does not
 advertise a device authorization endpoint, so the device login is not available; use
 "unified-cli login --browser" instead`; a provider that is merely unreachable still
-reports `identity provider unavailable`. For `--browser`, the controller also sends
+fails as before (`device authentication error: server returned 502` via the relay,
+`OIDC provider discovery error: ...` on the direct path). For `--browser`, the controller also sends
 a PKCE S256 challenge to the identity provider and redeems the IdP code with the
 matching verifier, so IdP clients that require PKCE work. A `--issuer` ending in `/`
 (Auth0) is accepted: the slash is dropped when the discovery URL is built.
