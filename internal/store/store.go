@@ -759,8 +759,9 @@ type OIDCState struct {
 	// cookie in the starting browser; the callback must present it. Empty for a
 	// CLI login (and for a state written by a controller that predates it).
 	WebBindingHash string
-	// PKCEVerifier is the code verifier of a web login, sent to the IdP when the
-	// code is exchanged. Empty for a CLI login.
+	// PKCEVerifier is the PKCE code verifier for the controller-to-IdP leg (web
+	// and CLI browser login), sent to the IdP when the code is exchanged. Empty
+	// for a state written before PKCE was added.
 	PKCEVerifier string
 	CreatedAt    time.Time
 	ExpiresAt    time.Time

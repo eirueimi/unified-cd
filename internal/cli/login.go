@@ -391,7 +391,8 @@ func printDevicePrompt(w io.Writer, verificationURI, verificationURIComplete, us
 func relayDeviceLogin(ctx context.Context, cmd *cobra.Command, serverURL, configPath string) error {
 	var start api.CLIDeviceStartResponse
 	if err := postRelay(ctx, serverURL, "/api/v1/auth/cli/device/start", nil, &start); err != nil {
-		if err.Error() == api.CLIErrDeviceFlowUnsupported {
+		var re *refreshError
+		if errors.As(err, &re) && re.Reason == api.CLIErrDeviceFlowUnsupported {
 			return errNoDeviceEndpoint
 		}
 		return fmt.Errorf("device authentication error: %w", err)
