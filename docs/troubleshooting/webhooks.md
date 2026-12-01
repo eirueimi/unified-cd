@@ -17,12 +17,20 @@ are unaffected. The address is the TCP peer, or the forwarded address when the p
 configure `trustedProxies` so each sender is counted by its own address; otherwise all senders
 share the proxy's address (and one budget per receiver).
 
+This limiter shapes the answer to failed deliveries; it is **not brute-force protection**.
+Verification runs first and a correct signature or token is always accepted, so the `429` neither
+slows a guesser down nor tells them anything. What protects a receiver is a high-entropy secret:
+use a long random value (for example `openssl rand -hex 32`) for `hmac-sha256`, `github` and
+`token` receivers, never a short or guessable one.
+
 ## Webhook returns 401
 
 **Symptom** — the response is `401` with the fixed body `signature verification failed`.
 The response never says why (it would tell an attacker which part was wrong); the reason is in
 the controller log, as a `webhook ingress: verification failed` warning with `receiver`,
-`remoteAddr` and `reason` attributes. `reason` is one of:
+`remoteAddr` and `reason` attributes. The warning is rate limited to one line per receiver and
+reason per minute; a `suppressed` attribute gives the number of identical failures dropped since the
+previous line (every failure is still counted in the webhook metric). `reason` is one of:
 
 ```
 secret "<name>" not found — create it with ...

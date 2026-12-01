@@ -166,6 +166,7 @@ type Server struct {
 	cliRelay                      *cliRelayLimiters  // Per-IP limiters for the CLI relay routes.
 	bootstrapLimiter              *enrollmentLimiter // POST /api/v1/bootstrap budget (per client address).
 	webhookFailLimiter            *enrollmentLimiter // Failed /webhook/{name} verifications (per receiver and client address).
+	webhookFailLog                webhookLogThrottle // Rate limit of the "verification failed" log line (per receiver and reason).
 	credentialTouches             *credentialTouchLimiter
 	kubernetesEnrollmentVerifiers map[string]KubernetesEnrollmentVerifier
 	cloudEnrollmentVerifiers      map[string]CloudEnrollmentVerifier

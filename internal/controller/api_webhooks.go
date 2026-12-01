@@ -181,7 +181,17 @@ func (s *Server) handleWebhookIngress(w http.ResponseWriter, r *http.Request) {
 		}
 		if verr != nil {
 			s.countWebhookEvent(name, "rejected")
-			slog.Warn("webhook ingress: verification failed", "receiver", name, "remoteAddr", r.RemoteAddr, "reason", verr.Error())
+			// One line per receiver and reason per webhookLogInterval, with the
+			// number of failures dropped in between, so a flood of failed
+			// deliveries cannot flood the log. The metric above still counts
+			// every one.
+			if ok, suppressed := s.webhookFailLog.allow(name, verr.Error(), s.now()); ok {
+				attrs := []any{"receiver", name, "remoteAddr", r.RemoteAddr, "reason", verr.Error()}
+				if suppressed > 0 {
+					attrs = append(attrs, "suppressed", suppressed)
+				}
+				slog.Warn("webhook ingress: verification failed", attrs...)
+			}
 			// The delivery is verified first: a correct signature or token is
 			// always accepted. Only the answer to a failure changes once this
 			// address has failed too often on this receiver: 429 instead of 401.
