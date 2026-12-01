@@ -3,6 +3,7 @@ package controller
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/eirueimi/unified-cd/internal/authz"
@@ -217,4 +218,22 @@ func TestHandleLogout_ClearsBothCookieNames(t *testing.T) {
 	require.NoError(t, err)
 	defer resp2.Body.Close()
 	assert.Equal(t, http.StatusUnauthorized, resp2.StatusCode)
+}
+
+func TestSetOIDCConfig_WarnsWhenExternalURLUnsetForBrowserSSO(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cfg  *OIDCConfig
+		warn bool
+	}{
+		"browser SSO without externalUrl": {&OIDCConfig{Issuer: "http://idp", ClientID: "c", ClientSecret: "s"}, true},
+		"browser SSO with externalUrl":    {&OIDCConfig{Issuer: "http://idp", ClientID: "c", ClientSecret: "s", ExternalURL: "https://ucd.example.com"}, false},
+		"bearer-only (no client secret)":  {&OIDCConfig{Issuer: "http://idp", ClientID: "c"}, false},
+		"nil":                             {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			buf := captureSlog(t)
+			NewServer(Config{}, nil).SetOIDCConfig(tc.cfg)
+			assert.Equal(t, tc.warn, strings.Contains(buf.String(), "oidc.externalUrl is not set"), buf.String())
+		})
+	}
 }

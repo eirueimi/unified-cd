@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"log/slog"
@@ -84,26 +83,6 @@ func withPrincipal(r *http.Request, p Principal) *http.Request {
 func principalFromContext(ctx context.Context) (Principal, bool) {
 	p, ok := ctx.Value(principalCtxKey).(Principal)
 	return p, ok
-}
-
-// BearerAuth returns the existing static-token authentication middleware (for agent auth).
-func BearerAuth(expected string) func(http.Handler) http.Handler {
-	expectedBytes := []byte(expected)
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h := r.Header.Get("Authorization")
-			if !strings.HasPrefix(h, bearerPrefix) {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			got := []byte(strings.TrimPrefix(h, bearerPrefix))
-			if len(expectedBytes) == 0 || subtle.ConstantTimeCompare(got, expectedBytes) != 1 {
-				http.Error(w, "unauthorized", http.StatusUnauthorized)
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
 }
 
 // msgBrowserPATRefused is the 401 body for a PAT presented by a browser while
@@ -363,27 +342,6 @@ func (srv *Server) sessionPrincipal(ctx context.Context, sess *store.Session, ac
 		AccountID: acct.ID, AccountKind: acct.Kind, AccountName: name,
 		Claims: nonNilClaims(view.Claims), ClaimsKnown: true, Grants: grants,
 	}, ""
-}
-
-// AgentOrServerAuth allows the agent static token (constant-time compare) OR,
-// failing that, any identity ServerAuth accepts (PAT / OIDC / session). Used for
-// artifact download + list, which both agents and humans need.
-func AgentOrServerAuth(agentToken string, st store.Store, srv *Server) func(http.Handler) http.Handler {
-	server := ServerAuth(st, srv)
-	expected := []byte(agentToken)
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			h := r.Header.Get("Authorization")
-			if strings.HasPrefix(h, bearerPrefix) {
-				got := []byte(strings.TrimPrefix(h, bearerPrefix))
-				if len(expected) != 0 && subtle.ConstantTimeCompare(got, expected) == 1 {
-					next.ServeHTTP(w, r)
-					return
-				}
-			}
-			server(next).ServeHTTP(w, r)
-		})
-	}
 }
 
 // HashToken returns the SHA-256 hash of a token string as a hex string.

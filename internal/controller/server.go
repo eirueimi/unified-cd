@@ -312,10 +312,17 @@ func (s *Server) SetKeyManager(km secrets.KeyManager) {
 // SetMetrics enables the /metrics endpoint and HTTP request instrumentation.
 func (s *Server) SetMetrics(m *metrics.Metrics) { s.metrics = m }
 
+// oidcRedirectFromHostWarning is logged once at startup when browser SSO is
+// configured without oidc.externalUrl. Operators grep for it; the docs quote it.
+const oidcRedirectFromHostWarning = "oidc: oidc.externalUrl is not set, so the browser sign-in redirect URI is built from the request Host over http; set oidc.externalUrl (UNIFIED_OIDC_EXTERNAL_URL) to the controller's public https URL in production"
+
 // SetOIDCConfig configures the OIDC provider settings. OIDC endpoints return 404 when nil.
 // When IssuerInternal is set, initializes a reverse proxy that forwards /dex/* to IssuerInternal.
 func (s *Server) SetOIDCConfig(cfg *OIDCConfig) {
 	s.oidcCfg = cfg
+	if cfg != nil && cfg.ClientSecret != "" && cfg.ExternalURL == "" {
+		slog.Warn(oidcRedirectFromHostWarning)
+	}
 	if cfg == nil || cfg.IssuerInternal == "" {
 		return
 	}
