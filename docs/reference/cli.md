@@ -1082,6 +1082,8 @@ unified-cli login --server <url> [--browser]
   --client-id  string   OIDC device flow client ID (auto-discovered if omitted)
 ```
 
+`--browser` needs a browser on the same machine as the CLI: the IdP's redirect goes to a listener on the CLI's `127.0.0.1` port. Over SSH, or from WSL when the browser is on the Windows side and WSL does not forward localhost, the redirect never arrives and the CLI ends with `timed out after 5m0s waiting for the browser login`; use the default device flow there (see [Authentication](../operator-manual/authentication.md#cli-login-with-the-browser-browser)).
+
 `--browser` cannot be combined with `--issuer` or `--client-id`. It requires a
 controller with browser SSO enabled (`oidc.clientSecret` set); otherwise it fails with
 `browser login is not configured on this server`, and a controller that predates this

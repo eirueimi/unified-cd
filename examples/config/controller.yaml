@@ -80,7 +80,8 @@ agentAuth:
 #   clientSecret: your-client-secret
 #   # Optional: replaces the requested scopes (default: openid email profile plus
 #   # oidc.rolesClaim, or groups when unset, when it is a bare word). Use it when the IdP rejects that
-#   # extra scope. For Dex use [openid, email, profile, groups, offline_access]:
+#   # extra scope (Entra ID with rolesClaim roles, GitLab with groups_direct: use [openid, email, profile]).
+#   # For Dex use [openid, email, profile, groups, offline_access]:
 #   # Dex issues a refresh token only for offline_access. openid is added if missing. Env: UNIFIED_OIDC_SCOPES (comma-separated).
 #   # scopes: [openid, email, profile]
 #   # Optional: absolute lifetime of a web session (default 168h = 7 days, minimum 1h). A session
