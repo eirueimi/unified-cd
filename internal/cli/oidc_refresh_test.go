@@ -594,3 +594,43 @@ func TestRefresh_HungServer_BoundedByTimeout(t *testing.T) {
 	_, statErr := os.Stat(path + ".lock")
 	assert.True(t, os.IsNotExist(statErr), "lock must be released")
 }
+
+func relayLoginOutput(t *testing.T, start func(srvURL string) api.CLIDeviceStartResponse) string {
+	t.Helper()
+	setHome(t)
+	exp := time.Now().Add(time.Hour).Truncate(time.Second)
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/auth/oidc-config":
+			_, _ = w.Write([]byte(`{"issuer":"` + srv.URL + `","deviceClientId":"cli","deviceRelay":true}`))
+		case "/api/v1/auth/cli/device/start":
+			_ = json.NewEncoder(w).Encode(start(srv.URL))
+		case "/api/v1/auth/cli/device/token":
+			_ = json.NewEncoder(w).Encode(api.CLITokenResponse{IDToken: testJWT(exp), RefreshToken: "rt", Expiry: exp})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	stdout, stderr, err := runLogin(t, srv.URL)
+	require.NoError(t, err, stderr)
+	return stdout
+}
+
+func TestLogin_Relay_PrintsCompleteURIWhenPresent(t *testing.T) {
+	out := relayLoginOutput(t, func(u string) api.CLIDeviceStartResponse {
+		return api.CLIDeviceStartResponse{DeviceCode: "dc", UserCode: "AB-CD", VerificationURI: u + "/v", VerificationURIComplete: u + "/v?user_code=AB-CD", ExpiresIn: 60, Interval: 1}
+	})
+	assert.Contains(t, out, "/v?user_code=AB-CD")
+	assert.Contains(t, out, "AB-CD")
+}
+
+func TestLogin_Relay_NoCompleteURI_PrintsVerificationURIAndCode(t *testing.T) {
+	out := relayLoginOutput(t, func(u string) api.CLIDeviceStartResponse {
+		return api.CLIDeviceStartResponse{DeviceCode: "dc", UserCode: "AB-CD", VerificationURI: u + "/v", ExpiresIn: 60, Interval: 1}
+	})
+	assert.Contains(t, out, "/v\n")
+	assert.Contains(t, out, "enter the code AB-CD")
+}

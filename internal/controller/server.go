@@ -176,9 +176,11 @@ type Server struct {
 
 	// Cached provider for OIDC Bearer token verification (lazily initialized).
 	// Used to verify id_tokens obtained via the CLI device flow for API authentication.
-	oidcVerifyOnce   sync.Once
+	// Only a successful discovery is cached (see verifierProvider).
+	oidcVerifyMu     sync.Mutex
 	oidcProviderV    *oidc.Provider
 	oidcProviderVErr error
+	oidcProviderVAt  time.Time // when the last failed discovery was attempted
 
 	// relayDisc caches the IdP discovery used by the CLI relay and the CLI
 	// browser-login endpoints (see relayProvider).

@@ -79,8 +79,9 @@ agentAuth:
 #   clientId: your-client-id
 #   clientSecret: your-client-secret
 #   # Optional: replaces the requested scopes (default: openid email profile plus
-#   # oidc.rolesClaim when it is a bare word). Use it when the IdP rejects that
-#   # extra scope. openid is added if missing. Env: UNIFIED_OIDC_SCOPES (comma-separated).
+#   # oidc.rolesClaim, or groups when unset, when it is a bare word). Use it when the IdP rejects that
+#   # extra scope. For Dex use [openid, email, profile, groups, offline_access]:
+#   # Dex issues a refresh token only for offline_access. openid is added if missing. Env: UNIFIED_OIDC_SCOPES (comma-separated).
 #   # scopes: [openid, email, profile]
 #   # Optional, additive: grants on top of the roleMap/userMap/defaultRole role.
 #   # Values are a role name, a permission name, or a list mixing both.

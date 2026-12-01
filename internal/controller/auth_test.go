@@ -209,7 +209,8 @@ func TestServer_Root_Redirects_To_UI(t *testing.T) {
 func TestOIDCScopes(t *testing.T) {
 	base := []string{"openid", "email", "profile"}
 	assert.Equal(t, append(append([]string{}, base...), "groups"), oidcScopes("groups", nil))
-	assert.Equal(t, base, oidcScopes("", nil))
+	// unset rolesClaim means "groups" (lookupClaim default), so the scope is requested
+	assert.Equal(t, append(append([]string{}, base...), "groups"), oidcScopes("", nil))
 	assert.Equal(t, base, oidcScopes("https://unified-cd.example.com/roles", nil))
 	assert.Equal(t, base, oidcScopes("urn:roles", nil))
 	assert.Equal(t, base, oidcScopes("realm_access.roles", nil))

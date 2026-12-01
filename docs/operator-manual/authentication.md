@@ -341,8 +341,8 @@ containing only folders where a grant matched the caller) and, when known, `sub`
 unified-cli login --server http://localhost:8080
 ```
 
-1. CLI fetches issuer, `deviceClientId`, and endpoints from `/api/v1/auth/oidc-config` and the scopes to request (`openid`, `email`, `profile` plus the bare `oidc.rolesClaim`, so the IdP emits groups, unless `oidc.scopes` overrides the list; an older CLI requests only the first three)
-2. Starts device authorization and displays the URL to open in a browser
+1. CLI fetches issuer, `deviceClientId`, and endpoints from `/api/v1/auth/oidc-config` and the scopes to request (`openid`, `email`, `profile` plus the bare `oidc.rolesClaim` (`groups` when unset), so the IdP emits groups, unless `oidc.scopes` overrides the list; an older CLI requests only the first three)
+2. Starts device authorization and displays the URL to open in a browser. When the IdP returns a ready-made link that includes the user code (`verification_uri_complete`), that link is shown. Some IdPs, notably Microsoft Entra ID, return only the plain verification page; the CLI then shows that URL and asks you to enter the printed user code there (`Open the following URL in your browser and enter the code XXXX-XXXX:`)
 3. Authenticate with `admin@example.com` / `password` and approve
 4. CLI receives the **id_token (JWT)** and saves it to `~/.config/unified-cd/config.yaml`
 5. Subsequent `apply` etc. authenticate using the stored id_token (method 2)
@@ -362,6 +362,7 @@ The saved id_token expires on the IdP's schedule (Dex default about 24 hours; Go
 - Refresh is **skipped** when the token comes from `--token` or the CLI's `UNIFIED_TOKEN` variable, and when the effective server (`--server` / `UNIFIED_SERVER`) differs from the `server` stored in the config file. The stored refresh token belongs to the stored server and is never sent anywhere else.
 - If a refresh fails, the CLI keeps the old token, prints `token refresh failed: <reason>; run "unified-cli login" again` to stderr once, and still runs the command. The server's `401` is the final word.
 - If the IdP issued no refresh token, `login` prints `the identity provider issued no refresh token; you will need to log in again when the token expires` and the behavior is the old one: run `login` again after expiry. See [Identity providers](identity-providers.md) for the settings that are expected to make each IdP issue one (`offline_access`, Google `authParams`); the vendor behavior is [unverified](identity-providers.md#unverified-idp-behavior).
+- If the IdP completes a device login without an id_token, `login` fails with `login failed: the identity provider returned no id_token` and saves nothing: the controller accepts only an id_token as the Bearer credential, never the access token. Check that `openid` is in the requested scopes and that the issuer is an OpenID Connect provider.
 
 The controller keeps no refresh tokens. It only relays them, and it does not re-check admission on refresh: each request is still checked against the claims of the id_token it carries.
 

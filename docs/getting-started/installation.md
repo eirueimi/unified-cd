@@ -218,6 +218,7 @@ UNIFIED_OIDC_ISSUER_INTERNAL='http://dex.unified-cd.svc.cluster.local:5556/dex'
 UNIFIED_OIDC_CLIENT_ID='unified-cd'
 UNIFIED_OIDC_CLIENT_SECRET='your-client-secret'
 UNIFIED_OIDC_DEVICE_CLIENT_ID='unified-cd-cli'
+UNIFIED_OIDC_SCOPES='openid,email,profile,groups,offline_access'
 ```
 
 A minimal Dex `ConfigMap` for this setup:

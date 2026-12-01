@@ -16,17 +16,17 @@ These points come from the controller implementation and decide what a working I
 - **Claims come from the ID token only.** The controller reads the roles claim from the verified ID token. It does not call the `userinfo` endpoint and does not read the access token. A claim that the IdP only exposes through `userinfo` or the access token is invisible to unified-cd.
 - **Claim name lookup.** `rolesClaim` is first looked up as an exact top-level key of the ID token, so namespaced URL claims (Auth0) such as `https://example.com/roles` work even though they contain dots. Only when no such key exists is the name read as a `.`-separated path into nested objects: `realm_access.roles` reads the `roles` member of the `realm_access` object (Keycloak's default realm roles). The exact key always wins when both exist. A missing segment, or a leaf that is an object, yields no values. The default is `groups`.
 - **Accepted value shapes.** A JSON array of strings, or a single string, which is treated as one value. A comma- or space-separated string is **not** split: `"a b"` is the one value `a b`. Non-string array elements are dropped.
-- **Scopes requested.** `openid`, `email`, `profile`, plus `rolesClaim` itself as an extra scope when the claim name contains none of `/`, `:` and `.` (so `groups` adds the scope `groups`, `roles` adds the scope `roles`; a namespaced Auth0 claim or a nested path such as `realm_access.roles` adds nothing). The CLI reads the same list from `GET /api/v1/auth/oidc-config` (`scopes`). To change this, set `oidc.scopes` (YAML list, or `UNIFIED_OIDC_SCOPES` comma-separated): when non-empty it is requested exactly, in order, with `openid` prepended if missing and duplicates dropped, and the automatic `rolesClaim` scope is **not** added. Use it when the IdP rejects the extra scope, or when you need a scope the default list lacks. Each entry is one scope; an entry containing whitespace (for example `"openid email profile"`) is a startup error. The CLI device flow uses the same override through `/api/v1/auth/oidc-config`. When the roles claim only appears if its scope is requested (Dex `groups`, Okta `groups`), keep that scope in the list yourself.
+- **Scopes requested.** `openid`, `email`, `profile`, plus the roles claim itself as an extra scope when the claim name contains none of `/`, `:` and `.` (`rolesClaim` unset means `groups`, so an unset claim also requests the scope `groups`; `groups` adds the scope `groups`, `roles` adds the scope `roles`; a namespaced Auth0 claim or a nested path such as `realm_access.roles` adds nothing). The CLI reads the same list from `GET /api/v1/auth/oidc-config` (`scopes`). To change this, set `oidc.scopes` (YAML list, or `UNIFIED_OIDC_SCOPES` comma-separated): when non-empty it is requested exactly, in order, with `openid` prepended if missing and duplicates dropped, and the automatic `rolesClaim` scope is **not** added. Use it when the IdP rejects the extra scope, or when you need a scope the default list lacks. Each entry is one scope; an entry containing whitespace (for example `"openid email profile"`) is a startup error. The CLI device flow uses the same override through `/api/v1/auth/oidc-config`. When the roles claim only appears if its scope is requested (Dex `groups`, Okta `groups`), keep that scope in the list yourself.
 - **Identity matching.** `userMap` and `permissions.*.users` match the token's `email` and its `sub`. If the token has no `email`, the controller uses `sub` in its place. **`email_verified`:** when the token carries `email_verified` and it is `false` (the JSON boolean `false` or the string `"false"`), the email is not used for matching at all: the identity falls back to `sub`, so a `userMap` or `permissions.*.users` entry keyed by that email does not apply (an entry keyed by `sub` still does). A `true` value, an absent claim, or a value of any other type (for example a number) leaves matching unchanged. This applies to browser login, CLI login and OIDC bearer tokens alike. **Upgrading:** sessions and personal access tokens created before this check keep the email they stored at login, and it is not re-evaluated. If you use email-keyed `userMap` or `permissions.*.users` entries with an IdP that sends `email_verified: false`, delete the existing PATs after upgrading (`unified-cli token list`, then `unified-cli token delete`; a caller with `token.manage` sees every user's tokens) so owners create them again from a fresh login. There is no bulk session revocation: a browser session ends when its user logs out or its 24-hour lifetime runs out, and a silent refresh can extend that, so ask affected users to log out and back in. An IdP that never sends `email_verified` is not protected by this check, so only use such an IdP where users cannot choose an unverified email address of their own.
 - **Group changes** reach unified-cd at the next browser login (the ID token is re-issued then) and on silent session refresh when the refreshed ID token still carries the claim. CLI id_tokens carry the groups from login time until they expire; a CLI that refreshes its token gets the IdP's new id_token, so group changes reach it at the next refresh. The controller does not re-check admission on refresh.
-- **Refresh tokens (CLI).** The CLI refreshes its id_token automatically only when the IdP issued a refresh token at login. IdPs are generally expected to issue one only when asked: the per-IdP sections below add `offline_access` to `oidc.scopes` for Okta, Entra ID and Keycloak, and `access_type=offline` to `oidc.authParams` for Google (see [Unverified IdP behavior](#unverified-idp-behavior)). Without a refresh token `unified-cli login` still succeeds but warns `the identity provider issued no refresh token; you will need to log in again when the token expires`.
+- **Refresh tokens (CLI).** The CLI refreshes its id_token automatically only when the IdP issued a refresh token at login. IdPs are generally expected to issue one only when asked: the per-IdP sections below add `offline_access` to `oidc.scopes` for Okta, Entra ID, Keycloak and Dex (GitHub, GitLab and Google through Dex), and `access_type=offline` to `oidc.authParams` for Google (see [Unverified IdP behavior](#unverified-idp-behavior)). Without a refresh token `unified-cli login` still succeeds but warns `the identity provider issued no refresh token; you will need to log in again when the token expires`.
 - **`authParams`.** `oidc.authParams` (config file only) adds extra query parameters to the authorization request of the web login and of `unified-cli login --browser`. The names `client_id`, `redirect_uri`, `response_type`, `scope`, `state`, `code_challenge`, `code_challenge_method` and `nonce` are reserved; setting one is a startup error.
 
 ### Unverified IdP behavior
 
 unified-cd's own behavior on this page (which scopes and query parameters it sends, what it does with the tokens it gets back) follows from the code. What each **identity provider** does with them has **not been tested against a real tenant**; it comes from general knowledge of the vendors' documentation. Steps marked *(unverified)* depend on it:
 
-- Okta, Entra ID and Keycloak issue a refresh token only when the `offline_access` scope is requested, and the vendor-side switches named in the steps (Okta **Refresh Token** grant type, Keycloak `offline_access` role) are what is needed to allow it.
+- Okta, Entra ID, Keycloak and Dex issue a refresh token only when the `offline_access` scope is requested, and the vendor-side switches named in the steps (Okta **Refresh Token** grant type, Keycloak `offline_access` role) are what is needed to allow it.
 - Google returns a refresh token to a web client only with `access_type=offline` (and `prompt=consent` on repeat logins), and issues one for the TV client's device flow.
 - Google's TV client accepts only a small scope set, and rejects the extra `groups` scope the default list adds.
 - Google's id_token lifetime is about 1 hour.
@@ -75,11 +75,13 @@ oidc:
   clientSecret: <web-client-secret>
   deviceClientId: unified-cd-cli
   rolesClaim: groups
+  scopes: [openid, email, profile, groups, offline_access]
 ```
 
 Notes:
 
-- Dex only emits `groups` when the client requests the `groups` scope. unified-cd does that automatically while `rolesClaim` is `groups`.
+- Dex only emits `groups` when the client requests the `groups` scope. unified-cd does that automatically while `rolesClaim` is `groups` or unset, but only when `oidc.scopes` is not set.
+- Dex issues a refresh token only when the client requests `offline_access` (documented Dex behaviour). The default scope list does not include it, so set `oidc.scopes` as in the example above. `scopes` replaces the default list, so it keeps `groups` too. Without `offline_access` the CLI warns that no refresh token was issued and you must log in again each time the id_token expires, and a web session cannot be refreshed once its id_token is about to expire. Dex's `offline_access` is also what the `oidc.scopes` examples in the GitHub, GitLab and Google-through-Dex sections below use.
 - Dex's device-flow callback is `/device/callback` on the Dex host (in the bundled development setup the controller proxies `/dex/*` and `/device/callback`). Keep the public client's `redirectURIs` in line with the Dex version you run.
 - Dex reads its configuration at startup; restart it after editing.
 - Group value shape depends on the connector. The sections below give the shape per connector.
@@ -97,7 +99,7 @@ IdP side (menu names vary by version):
 1. In the Entra admin center, **App registrations > New registration**. Platform **Web**. Redirect URI: `https://unified-cd.example.com/api/v1/auth/oidc-callback`. Create a client secret under **Certificates & secrets**.
 2. Under **App roles**, create roles for users and groups (for example values `admin`, `team-a`, `team-b`).
 3. In **Enterprise applications > (your app) > Users and groups**, assign users or groups to those roles. Assigned app roles appear in the ID token's `roles` claim.
-4. For the CLI, create a second registration (or enable **Allow public client flows** on a registration) and use its application ID as `deviceClientId`. Entra's device code flow needs a public client.
+4. For the CLI, create a second registration (or enable **Allow public client flows** on a registration) and use its application ID as `deviceClientId`. Entra's device code flow needs a public client. Entra returns no `verification_uri_complete`, so `unified-cli login` prints the plain verification URL (for example `https://microsoft.com/devicelogin`) and the user code; open the page and type the code there.
 5. *(Unverified)* For CLI token refresh, add `offline_access` to `oidc.scopes` (see the scope gotcha below). Entra is expected to issue no refresh token without it, in which case the CLI asks for a new login when the id_token expires.
 
 unified-cd config:
@@ -229,7 +231,7 @@ Gotchas:
 
 - `/team-a` and `team-a` are different values. Changing the mapper's **Full group path** switch changes every group key; re-check with a decoded token.
 - Keycloak lists the member's own group path (for example `/teams/team-a`); do not assume parent groups are included.
-- unified-cd requests a scope named `groups` when `rolesClaim` is `groups`. The mapper does not depend on it, but verify that your Keycloak version does not reject a scope it does not know; if it does, set `oidc.scopes` (for example `[openid, email, profile]`) to drop it.
+- unified-cd requests a scope named `groups` when `rolesClaim` is `groups` or unset. The mapper does not depend on it, but verify that your Keycloak version does not reject a scope it does not know; if it does, set `oidc.scopes` (for example `[openid, email, profile]`) to drop it.
 - Use the realm's issuer URL exactly as shown by its discovery document.
 
 ## Google Workspace
@@ -296,6 +298,7 @@ connectors:
 # unified-cd (issuer is Dex; see "Dex as broker")
 oidc:
   rolesClaim: groups
+  scopes: [openid, email, profile, groups, offline_access]
   permissions:
     folders:
       team-a:
@@ -339,6 +342,7 @@ oidc:
   clientSecret: <web-client-secret>
   deviceClientId: unified-cd-cli
   rolesClaim: groups
+  scopes: [openid, email, profile, groups, offline_access]
   roleMap:
     "my-org:platform": admin
   defaultRole: deny
@@ -393,7 +397,7 @@ Gotchas:
 - **Direct members only.** A user in `mycompany/team-a/sub` is not reported as a member of `mycompany/team-a` through `groups_direct`. Grant the exact groups users belong to, or use Dex.
 - **Scope.** By default unified-cd adds `rolesClaim` (`groups_direct`) as a scope, which GitLab's documented OIDC scopes do not include. Set `scopes: [openid, email, profile]` under `oidc`: according to GitLab's documentation `groups_direct` is in the ID token with the `openid` scope, so no extra scope is needed (not verified here against every GitLab version).
 - **Device flow (verify).** Device-flow support for GitLab OIDC applications depends on the GitLab version and was not verified here. If it is a problem, use the Dex `gitlab` connector instead.
-- **Via Dex:** the `gitlab` connector emits the user's group paths as `groups`; set `rolesClaim: groups` in unified-cd.
+- **Via Dex:** the `gitlab` connector emits the user's group paths as `groups`; set `rolesClaim: groups` and `scopes: [openid, email, profile, groups, offline_access]` in unified-cd (Dex issues refresh tokens only for `offline_access`; see [Dex as broker](#dex-as-broker)).
 
 ```yaml
 # dex connector

@@ -201,6 +201,7 @@ One of these appears with `unified-cli login`, `login --browser`, or any command
 
 - `token refresh failed: <reason>; run "unified-cli login" again` (stderr; the command still runs with the old token and then usually gets `server: unauthorized`)
 - `the identity provider issued no refresh token; you will need to log in again when the token expires` (stderr after `login`)
+- `login failed: the identity provider returned no id_token. ...` (`login`, device flow): the IdP completed the login but sent only an access token. unified-cd authenticates with the id_token and never accepts an access token, so the login fails instead of saving a credential that would be rejected with 401. Check that the `openid` scope is requested (do not drop it from `oidc.scopes`) and that the issuer is an OpenID Connect provider, not a plain OAuth 2.0 one (GitHub, for example, needs Dex in front)
 - `this server does not support browser login for the CLI; upgrade the controller or use the device flow`
 - `browser login is not configured on this server`
 - `browser login failed: server returned 503: browser login requires the controller key manager`
@@ -220,7 +221,7 @@ One of these appears with `unified-cli login`, `login --browser`, or any command
 **Cause**
 
 - `token refresh failed: invalid_grant`: the refresh token was revoked, expired, or already rotated (for example by another machine, or after `logout`); a user whose IdP session ended also gets this. Other reasons are an unreachable IdP or controller.
-- No refresh token was issued: the IdP issues one only on request. Okta, Entra ID and Keycloak are expected to need `offline_access` in `oidc.scopes`; Google is expected to need `access_type: offline` (and `prompt: consent`) in `oidc.authParams`, or the TV client for the device flow. These vendor behaviors are [unverified](../operator-manual/identity-providers.md#unverified-idp-behavior); see [Identity providers](../operator-manual/identity-providers.md).
+- No refresh token was issued: the IdP issues one only on request. Okta, Entra ID and Keycloak are expected to need `offline_access`, and Dex (GitHub, GitLab, Google through Dex) needs it (documented Dex behaviour), in `oidc.scopes`; Google is expected to need `access_type: offline` (and `prompt: consent`) in `oidc.authParams`, or the TV client for the device flow. These vendor behaviors are [unverified](../operator-manual/identity-providers.md#unverified-idp-behavior); see [Identity providers](../operator-manual/identity-providers.md).
 - The old-controller message: the controller predates browser login (it answers 401 or 404 to `/api/v1/auth/cli/browser/start`).
 - `browser login is not configured`: `oidc.clientSecret` is not set, so browser SSO is off.
 - 503 `browser login requires the controller key manager`: the one-time codes are encrypted, so the controller needs its key manager (`UNIFIED_CONTROLLER_KEY_FILE`, or Vault/OpenBao Transit; see [Secrets](../user-guide/secrets.md#setting-unified_controller_key_file-required)).
