@@ -202,7 +202,7 @@ PAT's optional ceiling*:
 
 A human account is looked up by the token's `sub` and nothing else. The issuer is stored on the account but is never
 compared: a login whose `sub` matches an existing account is that account, whatever IdP issued the token, and the stored
-issuer is overwritten. Two things follow when you point `oidc.issuer` at a different IdP, or change what an IdP uses
+issuer is overwritten with the new issuer. Two things follow when you point `oidc.issuer` at a different IdP, or change what an IdP uses
 as `sub`:
 
 - **Different `sub` values for the same people** (a new IdP, or a Dex connector that was renamed, replaced or given a
