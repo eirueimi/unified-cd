@@ -104,10 +104,10 @@ func validateEnrollLabels(creator Principal, req api.CreatePATRequest) (int, str
 
 // rolesClaimName is the configured oidc.rolesClaim, defaulting to "groups".
 func (s *Server) rolesClaimName() string {
-	if s.oidcCfg != nil && s.oidcCfg.RolesClaim != "" {
-		return s.oidcCfg.RolesClaim
+	if s.oidcCfg == nil {
+		return effectiveRolesClaim("")
 	}
-	return "groups"
+	return effectiveRolesClaim(s.oidcCfg.RolesClaim)
 }
 
 // handleCreateToken generates a PAT, saves it to the database, and returns the token once.

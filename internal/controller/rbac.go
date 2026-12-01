@@ -86,6 +86,16 @@ func (s *Server) roleMapping() RoleMapping {
 	}
 }
 
+// effectiveRolesClaim returns the roles-claim name in effect: the configured
+// oidc.rolesClaim, or "groups" when it is unset. It is the single source for
+// claim lookup and for the scope requested from the IdP.
+func effectiveRolesClaim(name string) string {
+	if name == "" {
+		return "groups"
+	}
+	return name
+}
+
 // lookupClaim resolves a roles-claim name against decoded claims. An empty name
 // means "groups". The name is first tried as an exact top-level key, so
 // namespaced claims such as "https://example.com/roles" keep working; only when

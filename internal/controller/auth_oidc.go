@@ -85,7 +85,7 @@ func generateState() (string, error) {
 // oidcScopes returns the scopes both the browser login and the CLI device flow
 // request. When override (oidc.scopes) is non-empty it is used as-is, with
 // openid prepended if missing and duplicates dropped; the rolesClaim scope is
-// then not added. Otherwise, when the roles claim is a bare scope-like token
+// then not added. Otherwise, when the roles claim (default "groups" when unset) is a bare scope-like token
 // (e.g. "groups" for Dex) it is requested as a scope too, so the IdP emits it.
 // Namespaced or `:`-bearing claim names (Auth0/Entra app-roles) are emitted
 // without an extra scope and are skipped.
@@ -102,7 +102,8 @@ func oidcScopes(rolesClaim string, override []string) []string {
 		return scopes
 	}
 	scopes := []string{oidc.ScopeOpenID, "email", "profile"}
-	if rolesClaim != "" && !strings.ContainsAny(rolesClaim, "/:.") {
+	rolesClaim = effectiveRolesClaim(rolesClaim)
+	if !strings.ContainsAny(rolesClaim, "/:.") {
 		scopes = append(scopes, rolesClaim)
 	}
 	return scopes
