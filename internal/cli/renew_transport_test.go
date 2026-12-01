@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -329,4 +330,84 @@ func TestRenew_Root_InstallsTransportForOIDCLogin(t *testing.T) {
 	assert.NotEqual(t, c.Token, saved.Token)
 	seen := ctl.bearers()
 	assert.Equal(t, saved.Token, seen[len(seen)-1])
+}
+
+// A token whose lifetime is within the 60s skew is "stale" the moment it is
+// issued. Proactive refresh must not run before every request then.
+func TestRenew_ShortLivedToken_BoundedRefreshes(t *testing.T) {
+	f, ctl, path, c := renewFixture(t, time.Now().Add(-time.Minute), nil)
+	f.mu.Lock()
+	f.newExp = time.Now().Add(30 * time.Second)
+	f.mu.Unlock()
+	cl, _ := renewClient(path, c, &bytes.Buffer{})
+
+	for i := 0; i < 20; i++ {
+		resp := doGet(t, cl, f.srv.URL+"/api/v1/runs/r1/logs", c.Token)
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+	}
+	assert.Equal(t, int32(1), f.idpCalls.Load(), "one refresh, then the minimum interval holds")
+	assert.Len(t, ctl.bearers(), 20)
+}
+
+func TestRenew_ProactiveRefreshResumesAfterInterval(t *testing.T) {
+	f, _, path, c := renewFixture(t, time.Now().Add(-time.Minute), nil)
+	f.mu.Lock()
+	f.newExp = time.Now().Add(30 * time.Second)
+	f.mu.Unlock()
+	cl, rt := renewClient(path, c, &bytes.Buffer{})
+	base := time.Now()
+	rt.now = func() time.Time { return base }
+
+	doGet(t, cl, f.srv.URL+"/api/v1/runs/r1/logs", c.Token)
+	doGet(t, cl, f.srv.URL+"/api/v1/runs/r1/logs", c.Token)
+	assert.Equal(t, int32(1), f.idpCalls.Load())
+	rt.now = func() time.Time { return base.Add(minProactiveInterval + time.Second) }
+	doGet(t, cl, f.srv.URL+"/api/v1/runs/r1/logs", c.Token)
+	assert.Equal(t, int32(2), f.idpCalls.Load())
+}
+
+// A cancelled request must not discard a refresh token the IdP already rotated.
+func TestRenew_CancelledDuringRefresh_StillSavesRotatedToken(t *testing.T) {
+	f, _, path, c := renewFixture(t, time.Now().Add(-time.Minute), nil)
+	f.mu.Lock()
+	f.delay = 300 * time.Millisecond
+	f.mu.Unlock()
+	cl, _ := renewClient(path, c, &bytes.Buffer{})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.srv.URL+"/api/v1/runs/r1/logs", nil)
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	resp, err := cl.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
+	require.Error(t, err, "the request itself is cancelled")
+
+	saved, err := LoadConfig(path)
+	require.NoError(t, err)
+	assert.NotEqual(t, c.Token, saved.Token, "rotated tokens were saved")
+	assert.NotEqual(t, c.RefreshToken, saved.RefreshToken)
+	assert.Equal(t, int32(1), f.idpCalls.Load()+f.relayCalls.Load())
+}
+
+// Waiting for another goroutine's refresh must respect the request's context.
+func TestRenew_WaiterRespectsContext(t *testing.T) {
+	f, _, path, c := renewFixture(t, time.Now().Add(-time.Minute), nil)
+	cl, rt := renewClient(path, c, &bytes.Buffer{})
+	rt.sem <- struct{}{} // a refresh is "in flight"
+	t.Cleanup(func() { <-rt.sem })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, f.srv.URL+"/api/v1/runs/r1/logs", nil)
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	start := time.Now()
+	resp, err := cl.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 2*time.Second)
+	assert.Zero(t, f.idpCalls.Load()+f.relayCalls.Load())
 }
