@@ -59,7 +59,7 @@ cp .env.example .env
 docker compose up -d
 ```
 
-This brings up PostgreSQL at `localhost:5432` (database/user/password: `unified`) along with
+This brings up PostgreSQL at `localhost:5432` (database/user/password: `unified`; published on `127.0.0.1` only) along with
 everything else needed to run the controller. If you'd rather build and run the controller and
 agent from source manually (steps 3-4 below), you only need PostgreSQL from this stack —
 run `docker compose up -d postgres` instead.
@@ -446,7 +446,8 @@ button to retry. The controller's response codes:
 | `204` | signature OK but a `filters` expression did not match — no run (e.g. a push to a non-`main` branch) |
 | `400 invalid JSON payload` | body is not JSON — usually the wrong **Content type** (see note above) |
 | `400 missing required param` | `paramsMapping` did not produce a required job input |
-| `401 signature verification failed` | wrong **Secret**, or signature sent in an unexpected header |
+| `401 signature verification failed` | wrong **Secret**, or signature sent in an unexpected header (the controller log says which) |
+| `429 too many failed attempts` | too many failed verifications from this address; fix the 401 and retry in a few seconds |
 
 See the [WebhookReceiver reference](../user-guide/resources/webhook-receiver.md#webhookreceiver) and
 [Troubleshooting](../troubleshooting/webhooks.md#webhook-returns-401) for the full field
