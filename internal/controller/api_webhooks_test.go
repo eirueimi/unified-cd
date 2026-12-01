@@ -86,6 +86,7 @@ func TestAPI_ListWebhooks(t *testing.T) {
 // the store read path here never re-parses, so the flag must also be checked
 // on the ingress path itself.
 func TestWebhookIngress_NoAuth_RejectsLegacyRowWithoutFlag(t *testing.T) {
+	logs := captureSlog(t)
 	s, pg := newTestServer(t)
 	_, _ = pg.UpsertJob(t.Context(), "build", "unified-cd/v1",
 		[]byte(`{"steps":[{"name":"s","run":"echo x"}]}`), store.JobMeta{})
@@ -104,7 +105,8 @@ func TestWebhookIngress_NoAuth_RejectsLegacyRowWithoutFlag(t *testing.T) {
 	rec := httptest.NewRecorder()
 	s.Router().ServeHTTP(rec, req)
 	require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
-	assert.Contains(t, rec.Body.String(), "allowUnauthenticated")
+	assert.Equal(t, webhookVerifyFailedBody+"\n", rec.Body.String())
+	assert.Contains(t, logs.String(), "allowUnauthenticated")
 
 	runs, err := pg.ListRunsByJob(t.Context(), "build", 10)
 	require.NoError(t, err)
@@ -1004,7 +1006,7 @@ func webhookDeliver(s *Server, remoteAddr, sig string, payload []byte) *httptest
 	return rec
 }
 
-func TestWebhookIngress_FailedVerificationsAreRateLimitedPerIP(t *testing.T) {
+func TestWebhookIngress_FailedVerificationsAreRateLimitedPerIPAndReceiver(t *testing.T) {
 	s := webhookFailFixture(t)
 	payload := []byte(`{"event":"push"}`)
 	mac := hmac.New(sha256.New, []byte("mysecret"))
@@ -1019,10 +1021,33 @@ func TestWebhookIngress_FailedVerificationsAreRateLimitedPerIP(t *testing.T) {
 	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
 	assert.NotEmpty(t, rec.Header().Get("Retry-After"))
 
-	// The limited address is refused even with a correct signature, which
-	// bounds guessing; a different address is not throttled.
-	assert.Equal(t, http.StatusTooManyRequests, webhookDeliver(s, "203.0.113.7:3333", good, payload).Code)
+	// A correctly signed delivery is always accepted, even from the exhausted
+	// address; another address is unaffected too.
+	assert.Equal(t, http.StatusOK, webhookDeliver(s, "203.0.113.7:3333", good, payload).Code)
 	assert.Equal(t, http.StatusOK, webhookDeliver(s, "198.51.100.9:4444", good, payload).Code)
+	assert.Equal(t, http.StatusUnauthorized, webhookDeliver(s, "198.51.100.9:4444", "sha256=bad", payload).Code)
+}
+
+func TestWebhookIngress_FailureBudgetIsPerReceiver(t *testing.T) {
+	s := webhookFailFixture(t)
+	spec, _ := json.Marshal(map[string]any{
+		"trigger": map[string]any{"job": "build"},
+		"auth":    map[string]any{"type": "hmac-sha256", "secretRef": "webhook-secret"},
+	})
+	_, err := s.store.UpsertWebhookReceiver(t.Context(), "other-hook", spec)
+	require.NoError(t, err)
+	payload := []byte(`{"event":"push"}`)
+	for i := 0; i <= webhookFailBurst; i++ {
+		webhookDeliver(s, "203.0.113.7:1111", "sha256=bad", payload)
+	}
+	require.Equal(t, http.StatusTooManyRequests, webhookDeliver(s, "203.0.113.7:1111", "sha256=bad", payload).Code)
+
+	req := httptest.NewRequest(http.MethodPost, "/webhook/other-hook", bytes.NewReader(payload))
+	req.RemoteAddr = "203.0.113.7:1111"
+	req.Header.Set("X-Signature", "sha256=bad")
+	rec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code, "another receiver from the same address is not throttled")
 }
 
 func TestWebhookIngress_ValidDeliveriesDoNotSpendTheFailureBudget(t *testing.T) {
@@ -1034,6 +1059,7 @@ func TestWebhookIngress_ValidDeliveriesDoNotSpendTheFailureBudget(t *testing.T) 
 	for i := 0; i < webhookFailBurst*2; i++ {
 		require.Equal(t, http.StatusOK, webhookDeliver(s, "203.0.113.7:1111", good, payload).Code)
 	}
+	assert.Equal(t, http.StatusUnauthorized, webhookDeliver(s, "203.0.113.7:1111", "sha256=bad", payload).Code)
 }
 
 func TestWebhookIngress_UnknownReceiverStays404(t *testing.T) {

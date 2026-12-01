@@ -76,6 +76,17 @@ func (s *Server) sessionCookieName() string {
 	return hostSessionCookieName
 }
 
+// legacySessionAccepted reports whether a session found under the legacy
+// cookie name may be used. With Secure cookies the controller only ever issues
+// __Host-ucd_session, so a legacy-named cookie is genuine only for a session
+// created before this process started (before the upgrade). Anything newer
+// under that name was planted (a sibling subdomain can set ucd_session, never
+// __Host-ucd_session) and is ignored. With insecureCookies the legacy name is
+// the primary name. Remove together with the legacy read after v0.24.
+func (s *Server) legacySessionAccepted(sess *store.Session) bool {
+	return s.cfg.InsecureCookies || sess.CreatedAt.Before(s.startedAt)
+}
+
 // requestSessionCookie returns the session cookie of a request: the prefixed
 // name first, then the legacy name (remove the legacy read after v0.24).
 func requestSessionCookie(r *http.Request) (*http.Cookie, error) {

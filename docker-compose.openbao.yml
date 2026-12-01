@@ -41,7 +41,7 @@ services:
       # serves plain HTTP, so without this every healthcheck attempt fails.
       BAO_ADDR: http://127.0.0.1:8200
     ports:
-      - "8200:8200"
+      - "127.0.0.1:8200:8200"
     healthcheck:
       test: [ "CMD", "bao", "status" ]
       interval: 5s

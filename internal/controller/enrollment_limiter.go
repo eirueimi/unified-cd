@@ -65,19 +65,6 @@ func (l *enrollmentLimiter) allowKey(key string) bool {
 	return entry.limiter.AllowN(now, 1)
 }
 
-// exhaustedKey reports whether the bucket for key has no token left, without
-// consuming one. An unknown key is not exhausted.
-func (l *enrollmentLimiter) exhaustedKey(key string) bool {
-	now := l.now()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	element, ok := l.entries[key]
-	if !ok {
-		return false
-	}
-	return element.Value.(*enrollmentLimiterEntry).limiter.TokensAt(now) < 1
-}
-
 func (l *enrollmentLimiter) len() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()

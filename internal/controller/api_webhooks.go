@@ -90,8 +90,7 @@ func (s *Server) countWebhookEvent(name, outcome string) {
 	}
 }
 
-// handleWebhookIngress receives a webhook payload, performs signature verification, filter evaluation, and parameter mapping, then creates a Run.
-// Failed-verification budget of one client address on /webhook/{name}: one
+// Failed-verification budget of one client address on one receiver: one
 // token refills every 6s (10 per minute) up to a burst of 20. The client
 // address is r.RemoteAddr, which trustedProxyRealIP already replaced with the
 // forwarded address when the peer is a configured trusted proxy.
@@ -108,10 +107,11 @@ func newWebhookFailLimiter() *enrollmentLimiter {
 	return newRateLimiter(nil, webhookFailEvery, webhookFailBurst)
 }
 
-func webhookFailKey(r *http.Request) string {
-	return "webhook:" + normalizedRemoteIP(r.RemoteAddr)
+func webhookFailKey(receiver string, r *http.Request) string {
+	return "webhook:" + receiver + ":" + normalizedRemoteIP(r.RemoteAddr)
 }
 
+// handleWebhookIngress receives a webhook payload, performs signature verification, filter evaluation, and parameter mapping, then creates a Run.
 func (s *Server) handleWebhookIngress(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 
@@ -166,24 +166,12 @@ func (s *Server) handleWebhookIngress(w http.ResponseWriter, r *http.Request) {
 	// the explicit opt-in.
 	if spec.Auth.Type == "none" && !spec.Auth.AllowUnauthenticated {
 		s.countWebhookEvent(name, "rejected")
-		slog.Warn("webhook ingress: rejecting unauthenticated receiver — auth.type \"none\" requires allowUnauthenticated: true",
+		slog.Warn("webhook ingress: rejecting unauthenticated receiver — auth.type \"none\" requires allowUnauthenticated: true; declare allowUnauthenticated: true to accept unauthenticated requests, or adopt a real auth type (hmac-sha256, github, token)",
 			"receiver", name)
-		http.Error(w, fmt.Sprintf(
-			"webhook receiver %q has auth.type \"none\" without allowUnauthenticated: true — declare allowUnauthenticated: true to accept unauthenticated requests, or adopt a real auth type (hmac-sha256, github, token)",
-			name), http.StatusUnauthorized)
+		http.Error(w, webhookVerifyFailedBody, http.StatusUnauthorized)
 		return
 	}
 	if spec.Auth.Type != "none" {
-		// A client address that keeps failing verification is refused before the
-		// secret is checked again, so the limit also bounds guessing. Only
-		// failures spend the budget: valid deliveries (from any address) never do.
-		failKey := webhookFailKey(r)
-		if s.webhookFailLimiter != nil && s.webhookFailLimiter.exhaustedKey(failKey) {
-			s.countWebhookEvent(name, "rejected")
-			w.Header().Set("Retry-After", "6")
-			http.Error(w, "too many failed attempts", http.StatusTooManyRequests)
-			return
-		}
 		var verr error
 		switch spec.Auth.Type {
 		case "token":
@@ -193,10 +181,15 @@ func (s *Server) handleWebhookIngress(w http.ResponseWriter, r *http.Request) {
 		}
 		if verr != nil {
 			s.countWebhookEvent(name, "rejected")
-			if s.webhookFailLimiter != nil {
-				s.webhookFailLimiter.allowKey(failKey)
-			}
 			slog.Warn("webhook ingress: verification failed", "receiver", name, "remoteAddr", r.RemoteAddr, "reason", verr.Error())
+			// The delivery is verified first: a correct signature or token is
+			// always accepted. Only the answer to a failure changes once this
+			// address has failed too often on this receiver: 429 instead of 401.
+			if s.webhookFailLimiter != nil && !s.webhookFailLimiter.allowKey(webhookFailKey(name, r)) {
+				w.Header().Set("Retry-After", "6")
+				http.Error(w, "too many failed attempts", http.StatusTooManyRequests)
+				return
+			}
 			http.Error(w, webhookVerifyFailedBody, http.StatusUnauthorized)
 			return
 		}

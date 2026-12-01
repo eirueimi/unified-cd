@@ -183,6 +183,11 @@ func ServerAuth(st store.Store, srv *Server) func(http.Handler) http.Handler {
 				if cookie, err := requestSessionCookie(r); err == nil {
 					hash := HashToken(cookie.Value)
 					sess, err := st.GetSessionByHash(r.Context(), hash)
+					if err == nil && sess != nil && cookie.Name == legacySessionCookieName && !srv.legacySessionAccepted(sess) {
+						// A legacy-named cookie for a post-upgrade session is not
+						// one this controller issued: treat it as absent.
+						sess = nil
+					}
 					if err == nil && sess != nil {
 						now := srv.now()
 						if sessionExpired(sess, now) {

@@ -202,3 +202,25 @@ func TestMatchUsersEmailIsCaseInsensitiveButSubAndGroupsAreExact(t *testing.T) {
 	_, ok = pol.Match(Identity{Email: "x@example.com", Sub: "s", Values: []string{"Admins"}})
 	require.True(t, ok)
 }
+
+func TestEmailKeyFoldingIsASCIIOnly(t *testing.T) {
+	require.True(t, emailKeyMatches("Kate@x.com", "kate@x.com", "s"))
+	require.False(t, emailKeyMatches("kate@x.com", "Kate@x.com", "s"), "the Kelvin sign is not a k")
+	require.False(t, emailKeyMatches("maſ@x.com", "mas@x.com", "s"), "long s is not an s")
+	require.True(t, emailKeyMatches("é@x.com", "é@x.com", "s"), "identical non-ASCII still matches exactly")
+}
+
+func TestCompileWarnsOnCaseDuplicateEmailKeys(t *testing.T) {
+	pol, warnings, err := Compile(nil, Legacy{UserMap: map[string]string{"ALICE@x.com": "viewer", "alice@x.com": "admin", "Sub": "admin", "sub": "viewer"}}, "https://idp")
+	require.NoError(t, err)
+	require.NotNil(t, pol)
+	require.Len(t, warnings, 1, "sub keys without @ are exact and never warned about")
+	require.Contains(t, warnings[0], "oidc.userMap")
+	require.Contains(t, warnings[0], "ALICE@x.com")
+
+	cfg := &PolicyConfig{Global: PolicyEntry{Users: []GrantEntry{{Key: "A@x.com", Grants: []string{"viewer"}}, {Key: "a@x.com", Grants: []string{"viewer"}}}}}
+	_, warnings, err = Compile(cfg, Legacy{}, "https://idp")
+	require.NoError(t, err)
+	require.Len(t, warnings, 1)
+	require.Contains(t, warnings[0], "permissions")
+}
