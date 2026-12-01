@@ -210,3 +210,33 @@ func TestUserMapCaseOnlyKeyIsACapWithoutVerifiedEmail(t *testing.T) {
 		}
 	}
 }
+
+// A userMap promotion that matches the unverified e-mail only by case does not
+// raise the role: the person keeps what roleMap gives (viewer), on the
+// session/PAT path and in explain. With a verified e-mail the key folds and
+// grants admin.
+func TestUserMapCaseOnlyPromotionDoesNotRaiseUnverifiedRole(t *testing.T) {
+	s, pg := newAuthzTestServer(t, authz.Legacy{
+		RoleMap:     map[string]string{"readers": "viewer"},
+		UserMap:     map[string]string{"Boost@Example.com": "admin"},
+		DefaultRole: "deny",
+	}, "")
+	makeRolePAT(t, s, pg, "tok-admin", "admin")
+	groups := []string{"readers"}
+
+	u := addHumanAccount(t, pg, "u-boost", "boost@example.com", groups)
+	role, _, msg := s.resolveAccount(context.Background(), u)
+	assert.Empty(t, msg)
+	assert.Equal(t, "viewer", role)
+	resp, rec := explain(t, s, "tok-admin", api.AuthzExplainRequest{User: u.OIDCSub, Groups: &groups})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.True(t, resp.LoginAllowed)
+	assert.Equal(t, "viewer", resp.GlobalRole)
+
+	v := addVerifiedHumanAccount(t, pg, "v-boost", "boost@example.com", groups)
+	role, _, msg = s.resolveAccount(context.Background(), v)
+	assert.Empty(t, msg)
+	assert.Equal(t, "admin", role)
+	resp, _ = explain(t, s, "tok-admin", api.AuthzExplainRequest{User: v.OIDCSub, Groups: &groups})
+	assert.Equal(t, "admin", resp.GlobalRole)
+}
