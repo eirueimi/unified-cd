@@ -81,6 +81,8 @@ var schemaSentinels = []sentinel{
 	{version: 39, migration: "039_session_lifecycle", table: "sessions", column: "absolute_expires_at"},
 	// New sessions record whether they were issued under the __Host- cookie name.
 	{version: 40, migration: "040_session_host_cookie", table: "sessions", column: "host_cookie"},
+	// Records whether the IdP verified the stored e-mail (case-insensitive matching only applies then).
+	{version: 41, migration: "041_account_email_verified", table: "accounts", column: "email_verified"},
 }
 
 // verifySchema cross-checks schema_migrations.version against the sentinel

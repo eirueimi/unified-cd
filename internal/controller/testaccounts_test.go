@@ -80,7 +80,17 @@ func newServerWithAdminPAT(t testing.TB, pg store.Store, cfg Config) *Server {
 // addHumanAccount upserts the human account for sub.
 func addHumanAccount(t testing.TB, st store.Store, sub, email string, claims []string) *store.Account {
 	t.Helper()
-	acct, err := st.UpsertHumanAccount(context.Background(), sub, authzTestIssuer, email, claims)
+	acct, err := st.UpsertHumanAccount(context.Background(), sub, authzTestIssuer, email, false, claims)
+	require.NoError(t, err)
+	return acct
+}
+
+// addVerifiedHumanAccount is addHumanAccount for a person whose IdP reported
+// the e-mail as verified (email_verified true), so e-mail keys match it
+// case-insensitively.
+func addVerifiedHumanAccount(t testing.TB, st store.Store, sub, email string, claims []string) *store.Account {
+	t.Helper()
+	acct, err := st.UpsertHumanAccount(context.Background(), sub, authzTestIssuer, email, true, claims)
 	require.NoError(t, err)
 	return acct
 }

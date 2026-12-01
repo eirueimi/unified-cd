@@ -42,9 +42,11 @@ func TestMigration036Backfill(t *testing.T) {
 	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT count(*) FROM accounts WHERE kind = 'human'`).Scan(&humans))
 	assert.Equal(t, 1, humans)
 
-	acc, err := pg.GetHumanAccountBySub(ctx, "s1")
-	require.NoError(t, err)
-	require.NotNil(t, acc)
+	// Read the columns directly: this database is at schema 36, so the
+	// current account column list (accountColumns) does not apply.
+	var acc Account
+	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT id::text, email, claims FROM accounts WHERE kind = 'human' AND oidc_sub = 's1'`).
+		Scan(&acc.ID, &acc.Email, &acc.Claims))
 	assert.Equal(t, "new@example.com", acc.Email)
 	assert.Equal(t, []string{"g1", "g2"}, acc.Claims)
 
@@ -67,9 +69,9 @@ func TestMigration036Backfill(t *testing.T) {
 	var s2 int
 	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE sub = 's2'`).Scan(&s2))
 	assert.Equal(t, 0, s2)
-	s2acc, err := pg.GetHumanAccountBySub(ctx, "s2")
-	require.NoError(t, err)
-	assert.Nil(t, s2acc)
+	var s2acc int
+	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT count(*) FROM accounts WHERE kind = 'human' AND oidc_sub = 's2'`).Scan(&s2acc))
+	assert.Equal(t, 0, s2acc)
 
 	var admin int
 	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT count(*) FROM accounts WHERE kind = 'service' AND name = 'admin' AND disabled_at IS NULL`).Scan(&admin))

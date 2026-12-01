@@ -21,6 +21,9 @@ const (
 // (keyed by name).
 type Account struct {
 	ID, Kind, Name, OIDCSub, OIDCIssuer, Email string
+	// EmailVerified is true when the IdP reported Email as verified at the last
+	// login (email_verified present and true).
+	EmailVerified bool
 	// Claims is the latest OIDC claim snapshot; nil when none was recorded.
 	Claims     []string
 	DisabledAt *time.Time
@@ -47,25 +50,25 @@ type BootstrapState struct {
 	AdminEnabledUntil *time.Time
 }
 
-const accountColumns = `id::text, kind, name, oidc_sub, oidc_issuer, email, claims, disabled_at, created_at, last_seen_at`
+const accountColumns = `id::text, kind, name, oidc_sub, oidc_issuer, email, email_verified, claims, disabled_at, created_at, last_seen_at`
 
 func scanAccount(row rowScanner) (Account, error) {
 	var a Account
-	err := row.Scan(&a.ID, &a.Kind, &a.Name, &a.OIDCSub, &a.OIDCIssuer, &a.Email, &a.Claims, &a.DisabledAt, &a.CreatedAt, &a.LastSeenAt)
+	err := row.Scan(&a.ID, &a.Kind, &a.Name, &a.OIDCSub, &a.OIDCIssuer, &a.Email, &a.EmailVerified, &a.Claims, &a.DisabledAt, &a.CreatedAt, &a.LastSeenAt)
 	return a, err
 }
 
 // UpsertHumanAccount inserts the human account for sub, or updates its email,
 // claims and last_seen_at. It never clears disabled_at. An empty issuer does
 // not overwrite a stored one.
-func (p *Postgres) UpsertHumanAccount(ctx context.Context, sub, issuer, email string, claims []string) (*Account, error) {
-	const q = `INSERT INTO accounts (kind, oidc_sub, oidc_issuer, email, claims, last_seen_at)
-		VALUES ('human', $1, $2, $3, $4, now())
+func (p *Postgres) UpsertHumanAccount(ctx context.Context, sub, issuer, email string, emailVerified bool, claims []string) (*Account, error) {
+	const q = `INSERT INTO accounts (kind, oidc_sub, oidc_issuer, email, email_verified, claims, last_seen_at)
+		VALUES ('human', $1, $2, $3, $4, $5, now())
 		ON CONFLICT (oidc_sub) WHERE kind = 'human' DO UPDATE SET
 			oidc_issuer = CASE WHEN EXCLUDED.oidc_issuer = '' THEN accounts.oidc_issuer ELSE EXCLUDED.oidc_issuer END,
-			email = EXCLUDED.email, claims = EXCLUDED.claims, last_seen_at = now()
+			email = EXCLUDED.email, email_verified = EXCLUDED.email_verified, claims = EXCLUDED.claims, last_seen_at = now()
 		RETURNING ` + accountColumns
-	a, err := scanAccount(p.pool.QueryRow(ctx, q, sub, issuer, email, claims))
+	a, err := scanAccount(p.pool.QueryRow(ctx, q, sub, issuer, email, emailVerified, claims))
 	if err != nil {
 		return nil, fmt.Errorf("upsert human account: %w", err)
 	}
@@ -75,11 +78,11 @@ func (p *Postgres) UpsertHumanAccount(ctx context.Context, sub, issuer, email st
 // RefreshHumanAccountClaims updates the email and claims of the human account
 // for sub and nothing else. It never inserts: an identity that was never
 // admitted leaves no row. It returns nil, nil when the account does not exist.
-func (p *Postgres) RefreshHumanAccountClaims(ctx context.Context, sub, email string, claims []string) (*Account, error) {
-	const q = `UPDATE accounts SET email = $2, claims = $3
+func (p *Postgres) RefreshHumanAccountClaims(ctx context.Context, sub, email string, emailVerified bool, claims []string) (*Account, error) {
+	const q = `UPDATE accounts SET email = $2, email_verified = $4, claims = $3
 		WHERE kind = 'human' AND oidc_sub = $1
 		RETURNING ` + accountColumns
-	a, err := scanAccount(p.pool.QueryRow(ctx, q, sub, email, claims))
+	a, err := scanAccount(p.pool.QueryRow(ctx, q, sub, email, claims, emailVerified))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

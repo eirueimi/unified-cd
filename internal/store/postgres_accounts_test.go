@@ -116,12 +116,12 @@ func TestUpsertHumanAccountKeepsDisabled(t *testing.T) {
 	pg := NewTestPostgres(t)
 	ctx := context.Background()
 
-	a, err := pg.UpsertHumanAccount(ctx, "sub1", "https://issuer.example.com", "a@example.com", []string{"g1"})
+	a, err := pg.UpsertHumanAccount(ctx, "sub1", "https://issuer.example.com", "a@example.com", false, []string{"g1"})
 	require.NoError(t, err)
 	assert.Equal(t, AccountKindHuman, a.Kind)
 	require.NoError(t, pg.SetAccountDisabled(ctx, a.ID, true))
 
-	b, err := pg.UpsertHumanAccount(ctx, "sub1", "https://issuer.example.com", "b@example.com", []string{"g2"})
+	b, err := pg.UpsertHumanAccount(ctx, "sub1", "https://issuer.example.com", "b@example.com", false, []string{"g2"})
 	require.NoError(t, err)
 	assert.Equal(t, a.ID, b.ID)
 	assert.NotNil(t, b.DisabledAt)
@@ -141,7 +141,7 @@ func TestUpsertHumanAccountKeepsDisabled(t *testing.T) {
 func TestAccountPATsAndSessions(t *testing.T) {
 	pg := NewTestPostgres(t)
 	ctx := context.Background()
-	acc, err := pg.UpsertHumanAccount(ctx, "sub1", "", "a@example.com", nil)
+	acc, err := pg.UpsertHumanAccount(ctx, "sub1", "", "a@example.com", false, nil)
 	require.NoError(t, err)
 
 	pat, err := pg.CreatePAT(ctx, NewPAT{Name: "p", TokenHash: "h", AccountID: acc.ID, Permissions: []string{"job.read"}, CreatedBy: "oidc:sub1"})
@@ -171,18 +171,18 @@ func TestRefreshHumanAccountClaims(t *testing.T) {
 	ctx := context.Background()
 
 	// An identity that was never admitted has no row, and none is created.
-	got, err := pg.RefreshHumanAccountClaims(ctx, "ghost", "ghost@example.com", []string{"g"})
+	got, err := pg.RefreshHumanAccountClaims(ctx, "ghost", "ghost@example.com", false, []string{"g"})
 	require.NoError(t, err)
 	assert.Nil(t, got)
 	none, err := pg.GetHumanAccountBySub(ctx, "ghost")
 	require.NoError(t, err)
 	assert.Nil(t, none)
 
-	acct, err := pg.UpsertHumanAccount(ctx, "u1", "https://issuer.example", "old@example.com", []string{"admins"})
+	acct, err := pg.UpsertHumanAccount(ctx, "u1", "https://issuer.example", "old@example.com", false, []string{"admins"})
 	require.NoError(t, err)
 	require.NoError(t, pg.SetAccountDisabled(ctx, acct.ID, true))
 
-	got, err = pg.RefreshHumanAccountClaims(ctx, "u1", "new@example.com", []string{})
+	got, err = pg.RefreshHumanAccountClaims(ctx, "u1", "new@example.com", false, []string{})
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	assert.Equal(t, "new@example.com", got.Email)
@@ -190,4 +190,26 @@ func TestRefreshHumanAccountClaims(t *testing.T) {
 	assert.NotNil(t, got.DisabledAt, "refresh must not clear disabled_at")
 	assert.Equal(t, "https://issuer.example", got.OIDCIssuer)
 	assert.True(t, got.LastSeenAt.Equal(*acct.LastSeenAt), "refresh must not touch last_seen_at")
+}
+
+func TestAccountEmailVerifiedIsStoredAndRefreshed(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+
+	a, err := pg.UpsertHumanAccount(ctx, "sub1", "https://issuer.example.com", "a@example.com", true, nil)
+	require.NoError(t, err)
+	assert.True(t, a.EmailVerified)
+
+	// The next login without a verified e-mail clears the flag.
+	b, err := pg.UpsertHumanAccount(ctx, "sub1", "https://issuer.example.com", "a@example.com", false, nil)
+	require.NoError(t, err)
+	assert.False(t, b.EmailVerified)
+
+	got, err := pg.RefreshHumanAccountClaims(ctx, "sub1", "a@example.com", true, []string{"g"})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.True(t, got.EmailVerified)
+	again, err := pg.GetHumanAccountBySub(ctx, "sub1")
+	require.NoError(t, err)
+	assert.True(t, again.EmailVerified)
 }

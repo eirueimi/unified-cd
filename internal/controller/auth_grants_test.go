@@ -232,7 +232,7 @@ folders:
     groups:
       "adm": developer
 `)
-	role, g, admitted := s.identityGrants([]string{"adm"}, "u@example.com", "u@example.com")
+	role, g, admitted := s.identityGrants([]string{"adm"}, "u@example.com", "u@example.com", false)
 	assert.True(t, admitted)
 	assert.Equal(t, "viewer", role)
 	assert.True(t, g.Can(authz.JobRead, "other/x"), "viewer bundle")
@@ -261,7 +261,7 @@ func TestResolveRoleSource(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			role, source, ok := resolveRoleSource(c.values, c.email, c.sub, m)
+			role, source, ok := resolveRoleSource(c.values, c.email, c.sub, false, m)
 			assert.Equal(t, c.role, role)
 			assert.Equal(t, c.source, source)
 			assert.Equal(t, c.ok, ok)

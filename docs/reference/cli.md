@@ -1036,7 +1036,10 @@ audit log. Without `--group`, the groups of the user's latest browser login are
 used (`groups (login)`); with none stored the group list is empty
 (`groups (none)`). `--job` and `--folder` are mutually exclusive; with neither
 the scope is global. `explain` describes an identity, not a token: a PAT's
-ceiling is not applied.
+ceiling is not applied. `--user` is matched exactly. When it is the `sub` or the stored email of a known
+account, the account's stored email and its verified flag are used, the same rule a login applies: an email
+key of `userMap` or `permissions.*.users` matches case-insensitively only when the IdP reported that email
+as verified (`email_verified` true). For a user without an account the email is matched exactly.
 
 ```bash
 unified-cli authz explain --user dev@example.com --group my-org:team-a --job team-a/build

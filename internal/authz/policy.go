@@ -197,6 +197,9 @@ type Legacy struct {
 type Identity struct {
 	Values     []string // values of the configured roles claim
 	Email, Sub string
+	// FoldEmail allows e-mail keys to match Email case-insensitively. Set it
+	// only when the IdP reported the e-mail as verified (email_verified true).
+	FoldEmail bool
 }
 
 type policyGrant struct {
@@ -340,16 +343,19 @@ func legacyRoleLines(l Legacy) []string {
 }
 
 // emailKeyMatches reports whether a users/userMap key names the e-mail. Keys
-// that look like an e-mail address (contain "@") match case-insensitively,
-// because e-mail addresses are not case sensitive in practice and IdPs differ in
-// the case they report. When the "e-mail" is only the subject standing in for a
+// that look like an e-mail address (contain "@") match case-insensitively when
+// fold is true, because e-mail addresses are not case sensitive in practice and
+// IdPs differ in the case they report. fold is true only when the IdP reported
+// the e-mail as verified (email_verified present and true): an IdP that does not
+// vouch for the address may let a user register a case variant of someone
+// else's address. When the "e-mail" is only the subject standing in for a
 // missing e-mail (email == sub), and for every key without "@", the match is
 // exact: subjects, groups and roles are case sensitive.
-func emailKeyMatches(key, email, sub string) bool {
+func emailKeyMatches(key, email, sub string, fold bool) bool {
 	if key == email {
 		return true
 	}
-	return email != sub && strings.Contains(key, "@") && asciiEqualFold(key, email)
+	return fold && email != sub && strings.Contains(key, "@") && asciiEqualFold(key, email)
 }
 
 // asciiEqualFold is case-insensitive equality for ASCII strings only. Unicode
@@ -413,14 +419,15 @@ func caseDuplicateWarnings(legacy Legacy, cfg *PolicyConfig) []string {
 
 // MatchEmailKey finds the key of m that names email: an exact match first,
 // otherwise the lexically smallest key that matches case-insensitively (see
-// emailKeyMatches), so the outcome does not depend on map iteration order.
-func MatchEmailKey[V any](m map[string]V, email, sub string) (string, bool) {
+// emailKeyMatches, only when fold is true), so the outcome does not depend on
+// map iteration order.
+func MatchEmailKey[V any](m map[string]V, email, sub string, fold bool) (string, bool) {
 	if _, ok := m[email]; ok {
 		return email, true
 	}
 	best, found := "", false
 	for k := range m {
-		if emailKeyMatches(k, email, sub) && (!found || k < best) {
+		if emailKeyMatches(k, email, sub, fold) && (!found || k < best) {
 			best, found = k, true
 		}
 	}
@@ -450,7 +457,7 @@ func (p *Policy) Match(id Identity) (Grants, bool) {
 			}
 		}
 		for _, e := range s.users {
-			if (id.Email != "" && emailKeyMatches(e.key, id.Email, id.Sub)) || (id.Sub != "" && id.Sub == e.key) {
+			if (id.Email != "" && emailKeyMatches(e.key, id.Email, id.Sub, id.FoldEmail)) || (id.Sub != "" && id.Sub == e.key) {
 				matched = true
 				g.Add(s.folder, e.set, fmt.Sprintf("%s (users[%q])", scope, e.key))
 			}
