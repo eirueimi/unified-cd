@@ -304,7 +304,7 @@ chart value `controller.ui.allowTokenEntry`).
 ## Behaviour changes to know about
 
 - **Disabling a person.** `unified-cli account disable <id>` (permission `account.manage`) refuses all of their PATs and sessions immediately, on every replica. Their CLI id_token is refused immediately on the replica that handled the disable and within 1 minute on the others. A disabled person who tries to sign in gets `forbidden: account disabled`. Service accounts are not toggled this way: remove them from `serviceAccounts` (`service accounts are enabled and disabled in serviceAccounts`).
-- **Changing the IdP.** Accounts are matched by `sub`. Switching to an IdP with different subjects creates new human accounts on first sign-in; the old ones keep their PATs until an admin disables them.
+- **Changing the IdP.** Accounts are matched by `sub`. Switching to an IdP with different subjects creates new human accounts on first sign-in; the old ones keep their PATs until an admin disables them. An IdP that reuses `sub` values for different people makes them share an account; see [Switching identity providers](../authentication.md#switching-identity-providers).
 - **Who gets an account.** A person gets a human account only after the normal admission check succeeds; someone refused with `forbidden: no role` leaves no row.
 - **Permissions.** The catalogue now has 30 permissions (it had 28): `account.manage` and `serviceaccount.token` are new and belong to the admin bundle.
 

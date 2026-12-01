@@ -196,8 +196,33 @@ PAT's optional ceiling*:
   [Troubleshooting](../troubleshooting/controller-and-database.md#token-creation-is-refused-cannot-create-a-token).
 - Each user lists and revokes only their own PATs (`token.create`); `serviceaccount.token` also lists and revokes
   the PATs of every service account except `admin`; `token.manage` (admin) sees and revokes everyone's.
-- **Changing the IdP.** Accounts are matched by `sub`. An IdP with different subjects creates new human accounts at first
-  sign-in; the old accounts keep their PATs until an admin disables them.
+- **Changing the IdP.** Accounts are matched by `sub` alone; see [Switching identity providers](#switching-identity-providers).
+
+### Switching identity providers
+
+A human account is looked up by the token's `sub` and nothing else. The issuer is stored on the account but is never
+compared: a login whose `sub` matches an existing account is that account, whatever IdP issued the token, and the stored
+issuer is overwritten with the new issuer. Two things follow when you point `oidc.issuer` at a different IdP, or change what an IdP uses
+as `sub`:
+
+- **Different `sub` values for the same people** (a new IdP, or a Dex connector that was renamed, replaced or given a
+  new `id`, because Dex builds `sub` from the connector ID; the Dex part is not verified here). Each person signs in as
+  a new human account. Their old account keeps its PATs and stays enabled until an admin disables it, so the person
+  now has two accounts, and the old PATs keep their old grants. `userMap` and `permissions.*.users` entries keyed by
+  email carry over; entries keyed by `sub` do not.
+- **The same `sub` value for different people.** Some IdPs use short numeric or sequential user IDs (GitLab uses
+  numeric user IDs, so moving from gitlab.com to a self-managed GitLab can reuse a value; local-directory style IdPs
+  often do too). Person B who signs in with the `sub` that used to be person A's inherits A's account: A's PATs
+  (they now act with B's grants, because a PAT's grants follow its account) and A's disabled flag (a disabled A locks
+  B out of SSO). Nothing warns you, because the issuer is not compared.
+
+Before you switch IdPs, list the accounts (`unified-cli account list`) and disable every old human account
+(`unified-cli account disable <id>`) so its PATs and sessions stop working, then let people sign in again through the
+new IdP and re-create their PATs. There is no command that deletes an account. If both IdPs can issue the same `sub`
+for different people, do not rely on the old accounts being left alone: disable them first. A disabled account that a
+new person's `sub` maps to refuses that person with `forbidden: account disabled`; check the account list for such
+collisions after the switch. Keycloak realm exports that keep `sub` across a changed issuer URL are the case where
+the sub-only match helps, because people keep their accounts.
 
 ### Web UI token form under SSO
 
@@ -406,7 +431,7 @@ containing only folders where a grant matched the caller) and, when known, `sub`
 unified-cli login --server http://localhost:8080
 ```
 
-1. CLI fetches issuer, `deviceClientId`, and endpoints from `/api/v1/auth/oidc-config` and the scopes to request (`openid`, `email`, `profile` plus the bare `oidc.rolesClaim` (`groups` when unset), so the IdP emits groups, unless `oidc.scopes` overrides the list; an older CLI requests only the first three)
+1. CLI fetches issuer, `deviceClientId`, and endpoints from `/api/v1/auth/oidc-config` and the scopes to request (`openid`, `email`, `profile`, plus `oidc.rolesClaim` (`groups` when unset) as one more scope when that name is a bare word without `/`, `:` or `.`, so that IdPs such as Dex emit groups; `oidc.scopes` replaces the whole list, which is how you drop a scope the IdP rejects; an older CLI requests only the first three)
 2. Starts device authorization and displays the URL to open in a browser. When the IdP returns a ready-made link that includes the user code (`verification_uri_complete`), that link is shown. Some IdPs, notably Microsoft Entra ID, return only the plain verification page; the CLI then shows that URL and asks you to enter the printed user code there (`Open the following URL in your browser and enter the code XXXX-XXXX:`)
 3. Authenticate with `admin@example.com` / `password` and approve
 4. CLI receives the **id_token (JWT)** and saves it to `~/.config/unified-cd/config.yaml`
@@ -430,7 +455,7 @@ The saved id_token expires on the IdP's schedule (Dex default about 24 hours; Go
 - If the IdP issued no refresh token, `login` prints `the identity provider issued no refresh token; you will need to log in again when the token expires` and the behavior is the old one: run `login` again after expiry. See [Identity providers](identity-providers.md) for the settings that are expected to make each IdP issue one (`offline_access`, Google `authParams`); the vendor behavior is [unverified](identity-providers.md#unverified-idp-behavior).
 - If the IdP completes a device login without an id_token, `login` fails with `login failed: the identity provider returned no id_token` and saves nothing: the controller accepts only an id_token as the Bearer credential, never the access token. Check that `openid` is in the requested scopes and that the issuer is an OpenID Connect provider.
 
-The controller keeps no refresh tokens. It only relays them, and it does not re-check admission on refresh: each request is still checked against the claims of the id_token it carries.
+For the CLI, the controller keeps no refresh tokens: the relay forwards them and stores nothing, and a refresh does not check admission by itself; each request is still checked against the claims of the id_token it carries. The controller does store refresh tokens for **web sessions** (encrypted and bound to the session; see [Web UI login](#web-ui-login-browser-sso)), and briefly for a `login --browser` in progress (encrypted, inside the one-time code, which lives 2 minutes).
 
 ### CLI login with a device client secret (relay)
 
@@ -484,7 +509,7 @@ Because the cookies are host-only, the browser must open the start link on the s
 
 The controller reuses the IdP discovery document for the CLI relay and browser-login endpoints for 10 minutes and never caches a failed discovery, so a changed IdP configuration reaches these endpoints within 10 minutes, or immediately after a controller restart. The web login always discovers anew.
 
-The CLI waits 5 minutes for the browser. `--browser` cannot be combined with `--issuer` or `--client-id`. The controller accepts id_tokens issued to either `deviceClientId` or `clientId` as bearer tokens, so browser-login tokens work for API calls. A controller older than this feature answers 401 or 404 to the start URL; the CLI then prints `this server does not support browser login for the CLI; upgrade the controller or use the device flow`.
+The CLI waits 5 minutes for the browser. The IdP's redirect travels through the browser to `http://127.0.0.1:<port>/callback`, a listener that the CLI opens on its own machine, so the browser must run on the **same machine as the CLI** (or reach that loopback port through forwarding). Two setups where it does not, and where the default device flow (plain `unified-cli login`, no `--browser`) is the right choice: over **SSH** (the browser is on your local machine, the listener on the remote host, so the redirect cannot arrive; there is no hint, the CLI just waits out the 5 minutes and ends with `timed out after 5m0s waiting for the browser login`), and from **WSL** when the URL is opened in a Windows browser (this works only while WSL forwards `localhost` to the Windows side, which is a WSL networking setting that depends on the WSL version and networking mode (not verified here); `xdg-open` is often missing in WSL, in which case the CLI prints `could not open the browser automatically; open the URL above manually`). `--browser` cannot be combined with `--issuer` or `--client-id`. The controller accepts id_tokens issued to either `deviceClientId` or `clientId` as bearer tokens, so browser-login tokens work for API calls. A controller older than this feature answers 401 or 404 to the start URL; the CLI then prints `this server does not support browser login for the CLI; upgrade the controller or use the device flow`.
 
 `oidc.authParams` adds extra parameters to this login's authorization request (and to the web login's), for example `access_type: offline` for Google.
 
