@@ -188,8 +188,63 @@ every artifact and cache step fails with `401`. The identity in the kubeconfig
 needs `tokenreviews` `create` cluster-wide and `pods` `get` in `unified-cd` and
 in each job namespace. See "Controller side of an agent-only install" in
 `docs/operator-manual/kubernetes-integration.md` for a complete snippet and the
-RBAC. The chart cannot mount a kubeconfig into a controller it installs, so this
-applies to controllers you run yourself.
+RBAC. If that controller is itself installed by this chart, see "Remote clusters
+for the controller" below for how to mount the kubeconfig.
+
+### Remote clusters for the controller
+
+`agentAuth.kubernetesClusters[].kubeconfig` is a file path inside the controller
+container. To let a chart-installed controller reach another cluster (for example
+to verify agents installed there with the agent-only mode above), put the
+kubeconfig in a Secret and mount it with `controller.extraVolumes` and
+`controller.extraVolumeMounts`:
+
+```bash
+kubectl -n unified-cd create secret generic edge-kubeconfig --from-file=kubeconfig=./edge.kubeconfig
+```
+
+```yaml
+controller:
+  extraVolumes:
+    - name: edge-kubeconfig
+      secret:
+        secretName: edge-kubeconfig
+        defaultMode: 256          # octal 0400
+  extraVolumeMounts:
+    - name: edge-kubeconfig
+      mountPath: /etc/unified-cd/kubeconfigs/edge
+      readOnly: true
+  config:
+    agentAuth:
+      kubernetesClusters:
+        - name: edge
+          kubeconfig: /etc/unified-cd/kubeconfigs/edge/kubeconfig
+      kubernetesEnrollmentPolicies:
+        - name: unified-cd-k8s-agents
+          cluster: edge
+          namespaces: [unified-cd]
+          serviceAccounts: [unified-cd-k8s-agent]
+          allowedLabels: ["kind:kubernetes"]
+          requiredLabels: ["kind:kubernetes"]
+          enabled: true
+      kubernetesStoreCredentialPolicies:
+        - cluster: edge
+          namespaces: [ci]
+          serviceAccounts: [default]
+```
+
+Replacing `kubernetesClusters` drops the default `in-cluster` entry, so the
+chart's computed policies follow the first entry without a `kubeconfig`. With no
+such entry the render fails unless you also supply both policy lists, as above.
+An entry named `in-cluster` must not have a `kubeconfig`. The remote cluster's
+RBAC for the kubeconfig's identity is yours to create (`tokenreviews` `create`
+and `pods` `get`; see the operator manual). Editing the Secret does not restart
+the controller, because only `controller.config` changes roll the Pods: restart
+it yourself after rotating the kubeconfig. `controller.extraEnv` and
+`controller.extraEnvFrom` add environment variables and sources (for example a
+proxy setting) next to the chart's own. The KEK Job and the agent Deployment
+take no extra volumes: the Job only runs `kubectl` in the release namespace, and
+the agent reaches its own cluster with its ServiceAccount.
 
 ## Behavior to know
 
@@ -299,6 +354,10 @@ applies to controllers you run yourself.
 | `controller.tolerations` | `[]` | Controller Pod tolerations. |
 | `controller.affinity` | `{}` | Controller Pod affinity. |
 | `controller.podAnnotations` | `{}` | Extra controller Pod annotations. |
+| `controller.extraVolumes` | `[]` | Extra Pod volumes, appended after the chart's own (for a remote-cluster kubeconfig Secret; see "Remote clusters for the controller"). |
+| `controller.extraVolumeMounts` | `[]` | Extra mounts for the controller container. |
+| `controller.extraEnv` | `[]` | Extra environment variables for the controller container. |
+| `controller.extraEnvFrom` | `[]` | Extra `envFrom` sources, after the chart's controller Secret. |
 | `agent.enabled` | `true` | Install the Kubernetes agent Deployment and RBAC. |
 | `agent.image.repository` | `ghcr.io/eirueimi/unified-cd-k8s-agent` | Agent image. |
 | `agent.image.tag` | `""` | Image tag; empty uses the chart `appVersion`. |

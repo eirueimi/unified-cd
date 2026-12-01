@@ -51,9 +51,15 @@ spec:
                   {{- if not (include "unified-cd.initialTokenGenerate" .) }}
                   optional: true
                   {{- end }}
+            {{- with .Values.controller.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           envFrom:
             - secretRef:
                 name: {{ include "unified-cd.controllerSecretName" . }}
+            {{- with .Values.controller.extraEnvFrom }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- /*
           No CPU limit by default: a CPU limit throttles the container even
           when the node is idle, whereas a memory limit is what actually
@@ -82,6 +88,9 @@ spec:
               mountPath: /etc/unified-cd/kek
               subPath: kek
               readOnly: true
+            {{- with .Values.controller.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       {{- with .Values.controller.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -105,4 +114,7 @@ spec:
               - key: kek
                 path: kek
             defaultMode: 256
+        {{- with .Values.controller.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
 {{- end }}

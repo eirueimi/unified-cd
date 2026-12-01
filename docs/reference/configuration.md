@@ -189,7 +189,9 @@ oidc:
 # Kubernetes workload enrollment for the default controller and k8s-agent (the Helm chart sets this up; override it with controller.config).
 # An omitted kubeconfig uses the controller Pod's ServiceAccount identity; set
 # kubeconfig (a file path) to reach another cluster, for example when the
-# controller runs outside the cluster of an agent-only install.
+# controller runs outside the cluster of an agent-only install. With the Helm
+# chart, mount the kubeconfig Secret using controller.extraVolumes and
+# controller.extraVolumeMounts.
 agentAuth:
   kubernetesClusters:
     - name: in-cluster
