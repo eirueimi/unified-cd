@@ -76,6 +76,7 @@ var schemaSentinels = []sentinel{
 	{version: 36, migration: "036_accounts", table: "accounts"},
 	// Drops pats.owner_sub, owner_email and owner_claims together with this index, and makes pats.account_id and sessions.account_id NOT NULL.
 	{version: 37, migration: "037_accounts_cleanup", table: "pats", indexAbsent: "pats_owner_sub_idx"},
+	{version: 38, migration: "038_web_login_binding", table: "oidc_states", column: "pkce_verifier"},
 }
 
 // verifySchema cross-checks schema_migrations.version against the sentinel

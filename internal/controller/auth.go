@@ -165,6 +165,9 @@ func ServerAuth(st store.Store, srv *Server) func(http.Handler) http.Handler {
 						srv.warnGroupsOverage(claims, values, true)
 						role, grants, admitted := srv.identityGrants(values, email, sub)
 						if !admitted {
+							// Keep the stored groups of an existing account in
+							// step with the IdP (at most once a minute per sub).
+							srv.refreshRefusedHumanThrottled(r.Context(), sub, email, values)
 							http.Error(w, msgNoRole, http.StatusForbidden)
 							return
 						}

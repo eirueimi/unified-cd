@@ -165,3 +165,29 @@ func TestAccountPATsAndSessions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, acc.ID, got.AccountID)
 }
+
+func TestRefreshHumanAccountClaims(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+
+	// An identity that was never admitted has no row, and none is created.
+	got, err := pg.RefreshHumanAccountClaims(ctx, "ghost", "ghost@example.com", []string{"g"})
+	require.NoError(t, err)
+	assert.Nil(t, got)
+	none, err := pg.GetHumanAccountBySub(ctx, "ghost")
+	require.NoError(t, err)
+	assert.Nil(t, none)
+
+	acct, err := pg.UpsertHumanAccount(ctx, "u1", "https://issuer.example", "old@example.com", []string{"admins"})
+	require.NoError(t, err)
+	require.NoError(t, pg.SetAccountDisabled(ctx, acct.ID, true))
+
+	got, err = pg.RefreshHumanAccountClaims(ctx, "u1", "new@example.com", []string{})
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "new@example.com", got.Email)
+	assert.Empty(t, got.Claims)
+	assert.NotNil(t, got.DisabledAt, "refresh must not clear disabled_at")
+	assert.Equal(t, "https://issuer.example", got.OIDCIssuer)
+	assert.True(t, got.LastSeenAt.Equal(*acct.LastSeenAt), "refresh must not touch last_seen_at")
+}
