@@ -893,13 +893,17 @@ func ControllerEffective(filePath string) (*ControllerConfig, error) {
 			eff.OIDC.Permissions = file.OIDC.Permissions
 		}
 		// Config file > env var > default.
-		eff.OIDC.SessionMaxLifetime = envSessionMax
 		if file.OIDC.SessionMaxLifetime != nil {
 			if err := validateSessionMaxLifetime(*file.OIDC.SessionMaxLifetime, "oidc.sessionMaxLifetime"); err != nil {
 				return nil, err
 			}
 			eff.OIDC.SessionMaxLifetime = file.OIDC.SessionMaxLifetime
 		}
+	}
+	// The env var applies whenever OIDC is configured, whether from the file,
+	// from env, or both; a file value (merged above) wins.
+	if eff.OIDC != nil && eff.OIDC.SessionMaxLifetime == nil {
+		eff.OIDC.SessionMaxLifetime = envSessionMax
 	}
 	// Compile only here: roleMap, userMap and permissions are config-file only,
 	// so the early return above for an empty config path has nothing to compile

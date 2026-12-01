@@ -60,10 +60,6 @@ const sessionCookieName = "ucd_session"
 const sessionDuration = 24 * time.Hour
 const stateTTL = 10 * time.Minute
 
-// refreshThreshold: a request that finds less than this much of the idle
-// window left refreshes the session at the IdP.
-const refreshThreshold = 12 * time.Hour
-
 const (
 	// webLoginCookie binds a web login to the browser that started it. It is
 	// named and scoped like the CLI login cookies (cliCookieName, cliCookiePath).
@@ -801,9 +797,10 @@ func (s *Server) completeOIDCLogin(ctx context.Context, claims map[string]any, r
 		return "", time.Time{}, http.StatusInternalServerError, "session token generation error"
 	}
 	tokenHash := HashToken(sessionToken)
-	idle, absolute := s.newSessionDeadlines(time.Now(), refreshToken != "")
+	now := s.now()
+	idle, absolute := s.newSessionDeadlines(now, refreshToken != "")
 
-	if _, err := s.createSessionWithRefreshToken(ctx, acct.ID, tokenHash, sub, email, role, values, refreshToken, idle, absolute); err != nil {
+	if _, err := s.createSessionWithRefreshToken(ctx, acct.ID, tokenHash, sub, email, role, values, refreshToken, idle, absolute, now); err != nil {
 		return "", time.Time{}, http.StatusInternalServerError, "session store error"
 	}
 	// The cookie lives as long as the session can: it is only a carrier, and
@@ -821,10 +818,10 @@ func (s *Server) completeOIDCLogin(ctx context.Context, claims map[string]any, r
 // With no refresh token (the IdP issued none) nothing is encrypted and both
 // refresh-token columns stay empty, which marks the session as one that is
 // never refreshed.
-func (s *Server) createSessionWithRefreshToken(ctx context.Context, accountID, tokenHash, sub, email, role string, claims []string, refreshToken string, expiresAt, absoluteExpiresAt time.Time) (*store.Session, error) {
+func (s *Server) createSessionWithRefreshToken(ctx context.Context, accountID, tokenHash, sub, email, role string, claims []string, refreshToken string, expiresAt, absoluteExpiresAt, lastVerifiedAt time.Time) (*store.Session, error) {
 	// Empty slices, not nil: pgx encodes a nil []byte as SQL NULL, and both
 	// refresh-token columns are NOT NULL. `''::bytea` is a valid non-null value.
-	sess, err := s.store.CreateSession(ctx, accountID, tokenHash, sub, email, role, claims, []byte{}, []byte{}, expiresAt, absoluteExpiresAt)
+	sess, err := s.store.CreateSession(ctx, accountID, tokenHash, sub, email, role, claims, []byte{}, []byte{}, expiresAt, absoluteExpiresAt, lastVerifiedAt)
 	if err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
 	}

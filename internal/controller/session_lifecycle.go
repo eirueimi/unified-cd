@@ -14,15 +14,28 @@ import (
 
 // Web session lifecycle.
 //
-// A session has two deadlines. expires_at is the idle window (sessionDuration,
-// 24h): it slides forward each time the controller refreshes the session at
-// the IdP, which it does on a request that arrives with less than
-// refreshThreshold of the window left. absolute_expires_at is login time plus
-// oidc.sessionMaxLifetime and no refresh moves it; the cookie expires then.
-// A session whose IdP issued no refresh token cannot be re-checked at the IdP,
-// so it is never extended: both deadlines are login time plus 24h.
+// A session has three clocks:
+//
+//   - expires_at, the idle expiry. It slides with activity: an accepted request
+//     sets it to min(now+24h, absolute_expires_at, last_verified_at+24h), written
+//     at most once a minute (TouchSession). A user who uses the web UI at least
+//     once every 24h is not signed out for being idle.
+//   - last_verified_at, when the IdP last vouched for the session (login or the
+//     last successful refresh). A request that finds it at least
+//     sessionRecheckInterval old re-checks the session at the IdP (a silent
+//     refresh; one replica at a time). A session is never valid past
+//     last_verified_at+24h, so an IdP outage longer than 24h ends active
+//     sessions too, and a transient refresh failure never extends trust.
+//   - absolute_expires_at, login time plus oidc.sessionMaxLifetime. Nothing
+//     moves it; the cookie expires then.
+//
+// A session whose IdP issued no refresh token cannot be re-checked, so it never
+// slides and never refreshes: it ends 24h after login.
 
 const (
+	// sessionRecheckInterval is how old last_verified_at may get before a
+	// request re-checks the session at the IdP.
+	sessionRecheckInterval = time.Hour
 	// sessionRefreshRetryAfter is how long a refresh claim blocks the next
 	// attempt. A successful refresh releases the claim at once; after a
 	// failure it stays, so a failing IdP is not called on every request.
@@ -63,17 +76,28 @@ func (s *Server) newSessionDeadlines(now time.Time, refreshable bool) (idle, abs
 	return idle, absolute
 }
 
-// sessionExpired reports whether the session is past either deadline.
+// sessionExpired reports whether the session is past its idle expiry, its
+// absolute deadline, or 24h after the IdP last vouched for it.
 func sessionExpired(sess *store.Session, now time.Time) bool {
-	return sess.ExpiresAt.Before(now) || !sess.AbsoluteExpiresAt.After(now)
+	return sess.ExpiresAt.Before(now) || !sess.AbsoluteExpiresAt.After(now) ||
+		!sess.LastVerifiedAt.Add(sessionDuration).After(now)
 }
 
-// sessionRefreshDue reports whether a request on sess should refresh it at the
-// IdP: it has a refresh token, less than refreshThreshold of its idle window
-// is left, and a refresh could extend it (it is not already at its deadline).
+// sessionRefreshDue reports whether a request on sess should re-check it at the
+// IdP: it has a refresh token and was last verified at least
+// sessionRecheckInterval ago.
 func (s *Server) sessionRefreshDue(sess *store.Session, now time.Time) bool {
 	return s.oidcCfg != nil && s.km != nil && len(sess.RefreshTokenCT) > 0 &&
-		sess.ExpiresAt.Sub(now) < refreshThreshold && sess.ExpiresAt.Before(sess.AbsoluteExpiresAt)
+		now.Sub(sess.LastVerifiedAt) >= sessionRecheckInterval
+}
+
+// isUndecryptable reports whether a decrypt error says the stored token itself
+// is bad (tampered, substituted, wrong format or wrapped by another key
+// provider), as opposed to the key manager being unreachable.
+func isUndecryptable(err error) bool {
+	return errors.Is(err, secrets.ErrBindingMismatch) ||
+		errors.Is(err, secrets.ErrUnsupportedVersion) ||
+		errors.Is(err, secrets.ErrProviderMismatch)
 }
 
 // refreshSession refreshes sess at the IdP.
@@ -84,16 +108,18 @@ func (s *Server) sessionRefreshDue(sess *store.Session, now time.Time) bool {
 // IdP rotating the refresh token and the new one being stored.
 //
 // drop is true when the session must end: the IdP no longer accepts its
-// refresh token, or the stored token cannot be decrypted. Any other failure
-// (network, timeout, 5xx, discovery, a rejected client, a database error)
-// keeps the session, because it is still within its idle expiry. When the
+// refresh token, or the stored token is corrupt (binding, version or key
+// provider mismatch). Any other failure (network, timeout, 5xx, discovery, a
+// rejected client, an unreachable KMS, a database error) keeps the session; it
+// still ends 24h after its last successful verification. When the
 // refreshed id_token verifies, claims holds the new roles-claim values and
 // claimsOK is true (see refreshedClaims).
 func (s *Server) refreshSession(ctx context.Context, sess *store.Session, host string) (claims []string, claimsOK, drop bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionRefreshTimeout)
 	defer cancel()
 
-	cur, claimed, err := s.store.ClaimSessionRefresh(ctx, sess.ID, s.now().Add(refreshThreshold), sessionRefreshRetryAfter)
+	now := s.now()
+	cur, claimed, err := s.store.ClaimSessionRefresh(ctx, sess.ID, now, sessionRecheckInterval, sessionDuration, sessionRefreshRetryAfter)
 	if err != nil {
 		slog.Warn(sessionRefreshTransientMessage, "session", sess.ID, "reason", "claim", "error", err)
 		return nil, false, false
@@ -106,7 +132,11 @@ func (s *Server) refreshSession(ctx context.Context, sess *store.Session, host s
 	rt, err := secrets.Decrypt(ctx, s.km, cur.RefreshTokenDEK, cur.RefreshTokenCT, secrets.SessionRefreshBinding(cur.ID))
 	if err != nil {
 		logSecretDecryptFailure("oidc-refresh", cur.ID, err)
-		return nil, false, true
+		if isUndecryptable(err) {
+			return nil, false, true
+		}
+		slog.Warn(sessionRefreshTransientMessage, "session", cur.ID, "reason", "decrypt", "error", err)
+		return nil, false, false
 	}
 	if len(rt) == 0 {
 		return nil, false, false // the IdP issued no refresh token (sessions created before this check)
@@ -129,11 +159,7 @@ func (s *Server) refreshSession(ctx context.Context, sess *store.Session, host s
 		slog.Error("oidc: could not encrypt the refreshed token of a web session; the session will end when the IdP rejects the old one", "session", cur.ID, "error", err)
 		return nil, false, false
 	}
-	idle := s.now().Add(sessionDuration)
-	if idle.After(cur.AbsoluteExpiresAt) {
-		idle = cur.AbsoluteExpiresAt
-	}
-	if err := s.store.CompleteSessionRefresh(ctx, cur.ID, dek, ct, idle); err != nil {
+	if err := s.store.CompleteSessionRefresh(ctx, cur.ID, dek, ct, now, sessionDuration); err != nil {
 		slog.Error("oidc: could not store the refreshed token of a web session; the session will end when the IdP rejects the old one", "session", cur.ID, "error", err)
 		return nil, false, false
 	}
@@ -189,7 +215,7 @@ func (s *Server) classifyRefreshError(sessionID string, err error) (drop bool) {
 // so no leader is needed.
 func RunSessionSweeper(ctx context.Context, st store.Store, interval time.Duration) {
 	sweep := func() {
-		n, err := st.DeleteExpiredSessions(ctx)
+		n, err := st.DeleteExpiredSessions(ctx, time.Now(), sessionDuration)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Warn("session sweep failed", "error", err)

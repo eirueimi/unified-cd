@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/eirueimi/unified-cd/internal/authz"
 	"github.com/eirueimi/unified-cd/internal/store"
@@ -206,9 +205,9 @@ func ServerAuth(st store.Store, srv *Server) func(http.Handler) http.Handler {
 					hash := HashToken(cookie.Value)
 					sess, err := st.GetSessionByHash(r.Context(), hash)
 					if err == nil && sess != nil {
-						now := time.Now()
+						now := srv.now()
 						if sessionExpired(sess, now) {
-							// Past its idle expiry or its absolute deadline: delete the session.
+							// Past its idle expiry, its absolute deadline, or 24h after the IdP last vouched for it: delete the session.
 							_ = st.DeleteSession(context.Background(), sess.ID)
 						} else if acct, msg := srv.sessionAccount(r.Context(), sess); msg != "" || acct.DisabledAt != nil {
 							// Checked before the refresh so a disabled account
@@ -220,8 +219,8 @@ func ServerAuth(st store.Store, srv *Server) func(http.Handler) http.Handler {
 							return
 						} else {
 							if srv.sessionRefreshDue(sess, now) {
-								// Less than refreshThreshold of the idle window
-								// remains: silent refresh. Only a refused refresh
+								// The IdP last vouched for the session an hour or
+								// more ago: silent refresh. Only a refused refresh
 								// token ends the session; see refreshSession.
 								claims, ok, drop := srv.refreshSession(r.Context(), sess, r.Host)
 								if drop {
@@ -234,7 +233,7 @@ func ServerAuth(st store.Store, srv *Server) func(http.Handler) http.Handler {
 									sess.Claims = claims
 								}
 							}
-							go func() { _ = st.TouchSession(context.Background(), sess.ID) }()
+							go func() { _ = st.TouchSession(context.Background(), sess.ID, now, sessionDuration) }()
 							p, msg := srv.sessionPrincipal(r.Context(), sess, acct)
 							if msg != "" {
 								http.Error(w, msg, refusalStatus(msg))
