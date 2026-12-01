@@ -3,7 +3,9 @@ package controller
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
@@ -56,6 +58,18 @@ const sessionCookieName = "ucd_session"
 const sessionDuration = 24 * time.Hour
 const stateTTL = 10 * time.Minute
 const refreshThreshold = 5 * time.Minute
+
+const (
+	// webLoginCookie binds a web login to the browser that started it. It is
+	// named and scoped like the CLI login cookies (cliCookieName, cliCookiePath).
+	webLoginCookie = "ucd_login"
+	webLoginPath   = "/api/v1/auth/oidc-callback"
+
+	// errWebLoginBrowserMismatch is the 403 body when the callback does not
+	// carry the cookie of the browser that started the login. Operators grep
+	// for it; docs/troubleshooting quotes it verbatim.
+	errWebLoginBrowserMismatch = "sign-in was not started in this browser: open the web UI and sign in again in the same browser"
+)
 
 // sessionCookie builds the ucd_session cookie with the shared attributes.
 // maxAge < 0 deletes the cookie (logout); maxAge == 0 omits Max-Age (login,
@@ -430,13 +444,51 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "state generation error", http.StatusInternalServerError)
 		return
 	}
+	// Bind the login to this browser: a random nonce goes into a cookie and only
+	// its hash is stored with the state, so a callback from any other browser
+	// (login CSRF) is refused. The PKCE verifier stays server side with the
+	// state; only its S256 challenge goes to the IdP.
+	nonce := make([]byte, 32)
+	if _, err := rand.Read(nonce); err != nil {
+		http.Error(w, "state generation error", http.StatusInternalServerError)
+		return
+	}
+	nonceStr := base64.RawURLEncoding.EncodeToString(nonce)
+	verifier := oauth2.GenerateVerifier()
 	expiresAt := time.Now().Add(stateTTL)
-	if _, err := s.store.CreateOIDCState(r.Context(), state, "/ui/", expiresAt); err != nil {
+	if _, err := s.store.CreateOIDCState(r.Context(), state, "/ui/", hashCLICode(nonceStr), verifier, expiresAt); err != nil {
 		http.Error(w, "store error", http.StatusInternalServerError)
 		return
 	}
 
-	http.Redirect(w, r, oauth2Cfg.AuthCodeURL(state, s.authCodeOptions()...), http.StatusFound)
+	opts := append(s.authCodeOptions(), oauth2.S256ChallengeOption(verifier))
+	http.SetCookie(w, s.webLoginCookieFor(state, nonceStr, int(stateTTL.Seconds())))
+	http.Redirect(w, r, oauth2Cfg.AuthCodeURL(state, opts...), http.StatusFound)
+}
+
+// webLoginCookieName is the cookie name of one login: the base name plus a
+// short suffix derived from the state, so several logins started in one browser
+// (two tabs sent to the login together) each keep their own cookie. The cookies
+// expire with the state (stateTTL) and the matching one is cleared on use.
+func (s *Server) webLoginCookieName(state string) string {
+	sum := sha256.Sum256([]byte(state))
+	return s.cliCookieName(webLoginCookie + "_" + hex.EncodeToString(sum[:4]))
+}
+
+// webLoginCookieFor builds the cookie that binds the web login of state to the
+// browser that started it. It is SameSite=Lax because the IdP-to-callback hop
+// is a cross-site top-level GET, which Strict would not carry. maxAge < 0
+// deletes it.
+func (s *Server) webLoginCookieFor(state, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{
+		Name:     s.webLoginCookieName(state),
+		Value:    value,
+		Path:     s.cliCookiePath(webLoginPath),
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   !s.cfg.InsecureCookies,
+		SameSite: http.SameSiteLaxMode,
+	}
 }
 
 // handleOIDCCallback handles the callback from the IdP.
@@ -473,6 +525,22 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		http.SetCookie(w, s.cliCallbackCookieFor("", -1))
 	}
 
+	// A web login is only completed in the browser that started it: the cookie
+	// set by /oidc-login must match the hash stored on the state. Like the CLI
+	// check above it runs before the IdP-error branch and the token exchange. A
+	// state written without a hash (by a controller that predates this check)
+	// is refused as well.
+	if savedState.CLIRedirect == "" {
+		c, cerr := r.Cookie(s.webLoginCookieName(stateParam))
+		http.SetCookie(w, s.webLoginCookieFor(stateParam, "", -1))
+		if cerr != nil || c.Value == "" || savedState.WebBindingHash == "" ||
+			subtle.ConstantTimeCompare([]byte(hashCLICode(c.Value)), []byte(savedState.WebBindingHash)) != 1 {
+			reportAuthFailure(s.store, r, "oidc-callback", "login_binding_mismatch")
+			http.Error(w, errWebLoginBrowserMismatch, http.StatusForbidden)
+			return
+		}
+	}
+
 	// The IdP reported an error (for example access_denied): a CLI login hands
 	// it to the loopback so the CLI stops waiting; the web login keeps its page.
 	if idpErr := r.URL.Query().Get("error"); idpErr != "" && savedState.CLIRedirect != "" {
@@ -493,7 +561,11 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	oauthToken, err := oauth2Cfg.Exchange(ctx, code)
+	var exchangeOpts []oauth2.AuthCodeOption
+	if savedState.PKCEVerifier != "" {
+		exchangeOpts = append(exchangeOpts, oauth2.VerifierOption(savedState.PKCEVerifier))
+	}
+	oauthToken, err := oauth2Cfg.Exchange(ctx, code, exchangeOpts...)
 	if err != nil {
 		http.Error(w, "token exchange failed: "+err.Error(), http.StatusBadRequest)
 		return
@@ -670,7 +742,8 @@ func oidcIdentityQuiet(s *Server, claims map[string]any) (sub, email string, val
 // admitOIDCClaims decides whether verified id_token claims may log in, for both
 // the web login and the CLI browser login. The admission check runs first; only
 // an admitted identity is written to the accounts table (a refused person
-// leaves no row), and a disabled account is refused. On failure it returns the
+// leaves no row, but an existing account's email and groups snapshot is still
+// refreshed), and a disabled account is refused. On failure it returns the
 // HTTP status and message to send; status is 0 when the user is admitted.
 func (s *Server) admitOIDCClaims(ctx context.Context, claims map[string]any) (status int, msg string) {
 	_, status, msg = s.admitOIDCAccount(ctx, claims)
@@ -682,6 +755,10 @@ func (s *Server) admitOIDCClaims(ctx context.Context, claims map[string]any) (st
 func (s *Server) admitOIDCAccount(ctx context.Context, claims map[string]any) (acct *store.Account, status int, msg string) {
 	sub, email, values := oidcIdentity(s, claims)
 	if _, _, admitted := s.identityGrants(values, email, sub); !admitted {
+		// Refused, but the person may already have an account (and PATs) whose
+		// grants come from the stored groups: refresh that snapshot so they
+		// lose what the IdP no longer gives them. Never creates an account.
+		s.refreshRefusedHuman(ctx, sub, email, values)
 		return nil, http.StatusForbidden, "forbidden: no role assigned"
 	}
 	acct, err := s.upsertHuman(ctx, sub, email, values)

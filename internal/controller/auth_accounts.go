@@ -53,6 +53,9 @@ func (s *Server) now() time.Time {
 type idTokenAccounts struct {
 	mu      sync.Mutex
 	entries map[string]idTokenAccount
+	// refused records when the claims snapshot of a refused sub was last
+	// refreshed, so a refused bearer client cannot cause a write per request.
+	refused map[string]time.Time
 }
 
 type idTokenAccount struct {
@@ -149,6 +152,39 @@ func (s *Server) issuerForAccounts() string {
 // identity.
 func (s *Server) upsertHuman(ctx context.Context, sub, email string, claims []string) (*store.Account, error) {
 	return s.store.UpsertHumanAccount(ctx, sub, s.issuerForAccounts(), email, claims)
+}
+
+// refreshRefusedHuman updates the email and claims snapshot of the existing
+// human account of an identity that was verified but is not admitted (it holds
+// no role any more), so the grants of its PATs follow the IdP. It never creates
+// an account, never touches disabled_at, and a failure is logged only: the
+// caller still answers 403.
+func (s *Server) refreshRefusedHuman(ctx context.Context, sub, email string, claims []string) {
+	if sub == "" {
+		return
+	}
+	if _, err := s.store.RefreshHumanAccountClaims(ctx, sub, email, nonNilClaims(claims)); err != nil {
+		slog.Error("refresh claims of refused human account failed", "error", err)
+	}
+}
+
+// refreshRefusedHumanThrottled is refreshRefusedHuman for the bearer id_token
+// path, which sees the identity on every request: at most once per
+// idTokenAccountTTL per sub.
+func (s *Server) refreshRefusedHumanThrottled(ctx context.Context, sub, email string, claims []string) {
+	now := s.now()
+	c := &s.idAccounts
+	c.mu.Lock()
+	if last, ok := c.refused[sub]; ok && now.Sub(last) < idTokenAccountTTL {
+		c.mu.Unlock()
+		return
+	}
+	if c.refused == nil || len(c.refused) >= idTokenAccountCacheMax {
+		c.refused = map[string]time.Time{}
+	}
+	c.refused[sub] = now
+	c.mu.Unlock()
+	s.refreshRefusedHuman(ctx, sub, email, claims)
 }
 
 // idTokenAccount returns the human account of a bearer id_token identity that

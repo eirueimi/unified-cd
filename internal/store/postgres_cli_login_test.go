@@ -92,7 +92,7 @@ func TestOIDCState_CarriesCLIFields(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, gone, "consumed state is gone")
 
-	_, err = pg.CreateOIDCState(ctx, "s-web", "/ui/", time.Now().Add(time.Minute))
+	_, err = pg.CreateOIDCState(ctx, "s-web", "/ui/", "", "", time.Now().Add(time.Minute))
 	require.NoError(t, err)
 	web, err := pg.GetAndDeleteOIDCState(ctx, "s-web")
 	require.NoError(t, err)
@@ -102,7 +102,7 @@ func TestOIDCState_CarriesCLIFields(t *testing.T) {
 	assert.Empty(t, web.CLIConfirmHash)
 
 	// Neither a web state nor an expired CLI state is readable.
-	_, err = pg.CreateOIDCState(ctx, "s-web2", "/ui/", time.Now().Add(time.Minute))
+	_, err = pg.CreateOIDCState(ctx, "s-web2", "/ui/", "", "", time.Now().Add(time.Minute))
 	require.NoError(t, err)
 	nilWeb, err := pg.GetCLIOIDCState(ctx, "s-web2")
 	require.NoError(t, err)
@@ -132,7 +132,7 @@ func TestOIDCState_CallbackHashRoundTrip(t *testing.T) {
 	// Unknown, consumed, expired and web states cannot be bound.
 	assert.Error(t, pg.SetCLIOIDCStateCallbackHash(ctx, "s-cb", "x"))
 	assert.Error(t, pg.SetCLIOIDCStateCallbackHash(ctx, "nope", "x"))
-	_, err = pg.CreateOIDCState(ctx, "s-web", "/ui/", time.Now().Add(time.Minute))
+	_, err = pg.CreateOIDCState(ctx, "s-web", "/ui/", "", "", time.Now().Add(time.Minute))
 	require.NoError(t, err)
 	assert.Error(t, pg.SetCLIOIDCStateCallbackHash(ctx, "s-web", "x"))
 	_, err = pg.CreateCLIOIDCState(ctx, "s-old", "http://127.0.0.1:5555/callback", "c", "h", time.Now().Add(-time.Second))
@@ -166,4 +166,45 @@ func TestMigration032CLILoginCodesUpDown(t *testing.T) {
 	tb, cl = present()
 	require.Equal(t, 1, tb)
 	require.Equal(t, 4, cl)
+}
+
+func TestOIDCState_WebBindingAndPKCERoundTrip(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	_, err := pg.CreateOIDCState(ctx, "s-web", "/ui/", "bind-hash", "pkce-verifier", time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	got, err := pg.GetAndDeleteOIDCState(ctx, "s-web")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "bind-hash", got.WebBindingHash)
+	assert.Equal(t, "pkce-verifier", got.PKCEVerifier)
+
+	_, err = pg.CreateCLIOIDCState(ctx, "s-cli", "http://127.0.0.1:5555/callback", "c", "h", time.Now().Add(time.Minute))
+	require.NoError(t, err)
+	cli, err := pg.GetAndDeleteOIDCState(ctx, "s-cli")
+	require.NoError(t, err)
+	require.NotNil(t, cli)
+	assert.Empty(t, cli.WebBindingHash)
+	assert.Empty(t, cli.PKCEVerifier)
+}
+
+func TestMigration038WebLoginBindingUpDown(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	down, err := migrationsFS.ReadFile("migrations/038_web_login_binding.down.sql")
+	require.NoError(t, err)
+	up, err := migrationsFS.ReadFile("migrations/038_web_login_binding.up.sql")
+	require.NoError(t, err)
+	cols := func() (n int) {
+		require.NoError(t, pg.pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
+			WHERE table_name = 'oidc_states' AND column_name IN ('web_binding_hash','pkce_verifier')`).Scan(&n))
+		return
+	}
+	require.Equal(t, 2, cols())
+	_, err = pg.pool.Exec(ctx, string(down))
+	require.NoError(t, err)
+	require.Equal(t, 0, cols())
+	_, err = pg.pool.Exec(ctx, string(up))
+	require.NoError(t, err)
+	require.Equal(t, 2, cols())
 }

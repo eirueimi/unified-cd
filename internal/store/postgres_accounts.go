@@ -72,6 +72,23 @@ func (p *Postgres) UpsertHumanAccount(ctx context.Context, sub, issuer, email st
 	return &a, nil
 }
 
+// RefreshHumanAccountClaims updates the email and claims of the human account
+// for sub and nothing else. It never inserts: an identity that was never
+// admitted leaves no row. It returns nil, nil when the account does not exist.
+func (p *Postgres) RefreshHumanAccountClaims(ctx context.Context, sub, email string, claims []string) (*Account, error) {
+	const q = `UPDATE accounts SET email = $2, claims = $3
+		WHERE kind = 'human' AND oidc_sub = $1
+		RETURNING ` + accountColumns
+	a, err := scanAccount(p.pool.QueryRow(ctx, q, sub, email, claims))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("refresh human account claims: %w", err)
+	}
+	return &a, nil
+}
+
 // GetAccount returns the account with the given id, or nil, nil when missing.
 func (p *Postgres) GetAccount(ctx context.Context, id string) (*Account, error) {
 	a, err := scanAccount(p.pool.QueryRow(ctx, `SELECT `+accountColumns+` FROM accounts WHERE id = $1::uuid`, id))

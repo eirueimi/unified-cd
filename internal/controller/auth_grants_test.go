@@ -439,9 +439,9 @@ func TestCreateToken_ReservedNamesRefused(t *testing.T) {
 	}
 }
 
-// A login the policy refuses writes no account row and leaves the accounts of
-// other people (and their PATs' claims) untouched.
-func TestCompleteOIDCLogin_DeniedLoginLeavesAccountsUntouched(t *testing.T) {
+// A login the policy refuses writes no account row, but refreshes the claims
+// snapshot of the person's existing account so their PATs lose stale grants.
+func TestCompleteOIDCLogin_DeniedLoginRefreshesTheSnapshot(t *testing.T) {
 	s, pg := newAuthzTestServer(t, authz.Legacy{RoleMap: map[string]string{"g1": "developer"}}, "")
 	ctx := context.Background()
 	mustOwnedPAT(t, pg, "stale", "developer", nil, []string{"g1"})
@@ -456,12 +456,12 @@ func TestCompleteOIDCLogin_DeniedLoginLeavesAccountsUntouched(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, status)
 	assert.Equal(t, "forbidden: no role assigned", msg)
 
-	// The refused attempt refreshed nothing: the account keeps its claims.
+	// The refused attempt refreshed the snapshot (no row is created, but the
+	// existing account follows the IdP): the PAT loses the group grants.
 	acct, err := pg.GetHumanAccountBySub(ctx, "sub-stale")
 	require.NoError(t, err)
 	require.NotNil(t, acct)
-	assert.Equal(t, []string{"g1"}, acct.Claims)
-	p, rec = authenticate(t, s, "stale", "")
-	require.Equal(t, http.StatusOK, rec.Code)
-	assert.True(t, p.Grants.Can(authz.RunTrigger, "x"))
+	assert.Equal(t, []string{"unrelated"}, acct.Claims)
+	_, rec = authenticate(t, s, "stale", "")
+	assert.Equal(t, http.StatusForbidden, rec.Code)
 }

@@ -626,9 +626,8 @@ func TestCLIBrowser_AdmissionDeniedRedirectsWithAccessDenied(t *testing.T) {
 func TestCLIBrowser_WebAdmissionDeniedKeepsErrorPage(t *testing.T) {
 	f := newBrowserFixture(t, true)
 	f.groups = []string{"nobody"}
-	start := f.do(http.MethodGet, "/api/v1/auth/oidc-login", nil)
-	require.Equal(t, http.StatusFound, start.Code)
-	rec := f.do(http.MethodGet, callbackURL(start), nil)
+	loc, cookie := f.webLoginStart(t, f.s)
+	rec := f.webCallback(f.s, loc.Query().Get("state"), cookie, "&code=idp-code")
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.Contains(t, rec.Body.String(), "forbidden: no role assigned")
 	assert.Empty(t, rec.Header().Get("Location"))
@@ -653,9 +652,8 @@ func TestCLIBrowser_IdPErrorIsHandedToTheLoopback(t *testing.T) {
 
 func TestCLIBrowser_WebIdPErrorKeepsErrorPage(t *testing.T) {
 	f := newBrowserFixture(t, true)
-	start := f.do(http.MethodGet, "/api/v1/auth/oidc-login", nil)
-	loc, _ := url.Parse(start.Header().Get("Location"))
-	rec := f.do(http.MethodGet, "/api/v1/auth/oidc-callback?state="+url.QueryEscape(loc.Query().Get("state"))+"&error=access_denied", nil)
+	loc, cookie := f.webLoginStart(t, f.s)
+	rec := f.webCallback(f.s, loc.Query().Get("state"), cookie, "&error=access_denied")
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Empty(t, rec.Header().Get("Location"))
 }
@@ -671,9 +669,8 @@ func TestCLIBrowser_StateIsSingleUse(t *testing.T) {
 
 func TestCLIBrowser_WebLoginUnchanged(t *testing.T) {
 	f := newBrowserFixture(t, true)
-	start := f.do(http.MethodGet, "/api/v1/auth/oidc-login", nil)
-	require.Equal(t, http.StatusFound, start.Code)
-	rec := f.do(http.MethodGet, callbackURL(start), nil)
+	loc, cookie := f.webLoginStart(t, f.s)
+	rec := f.webCallback(f.s, loc.Query().Get("state"), cookie, "&code=idp-code")
 	require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
 	assert.Equal(t, "/ui/", rec.Header().Get("Location"))
 	var found bool

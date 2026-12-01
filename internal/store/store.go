@@ -599,7 +599,9 @@ type Store interface {
 	DeleteSecret(ctx context.Context, name string) error
 
 	// OIDCState
-	CreateOIDCState(ctx context.Context, state, redirectTo string, expiresAt time.Time) (*OIDCState, error)
+	// CreateOIDCState saves the state of a web login with the SHA-256 (hex) of
+	// the browser-binding nonce and the PKCE verifier of the login.
+	CreateOIDCState(ctx context.Context, state, redirectTo, bindingHash, pkceVerifier string, expiresAt time.Time) (*OIDCState, error)
 	// CreateCLIOIDCState saves the state of a CLI browser login: the loopback
 	// redirect and PKCE challenge travel with it to the callback, and
 	// confirmHash (SHA-256 of the browser-bound nonce) gates the continue step.
@@ -627,6 +629,10 @@ type Store interface {
 	// a row per name plus "admin", re-enables listed names and disables the
 	// other service rows except "admin".
 	UpsertHumanAccount(ctx context.Context, sub, issuer, email string, claims []string) (*Account, error)
+	// RefreshHumanAccountClaims updates only the email and claims snapshot of
+	// the existing human account for sub (no insert, no last_seen_at change,
+	// disabled_at untouched). It returns nil, nil when there is no such account.
+	RefreshHumanAccountClaims(ctx context.Context, sub, email string, claims []string) (*Account, error)
 	GetAccount(ctx context.Context, id string) (*Account, error)
 	GetHumanAccountBySub(ctx context.Context, sub string) (*Account, error)
 	SyncServiceAccounts(ctx context.Context, names []string) error
@@ -744,8 +750,15 @@ type OIDCState struct {
 	// CLICallbackHash is the SHA-256 (hex) of the nonce the confirmation step
 	// set as a cookie; the IdP callback must present it. Empty until confirmed.
 	CLICallbackHash string
-	CreatedAt       time.Time
-	ExpiresAt       time.Time
+	// WebBindingHash is the SHA-256 (hex) of the nonce the web login set as a
+	// cookie in the starting browser; the callback must present it. Empty for a
+	// CLI login (and for a state written by a controller that predates it).
+	WebBindingHash string
+	// PKCEVerifier is the code verifier of a web login, sent to the IdP when the
+	// code is exchanged. Empty for a CLI login.
+	PKCEVerifier string
+	CreatedAt    time.Time
+	ExpiresAt    time.Time
 }
 
 // CLILoginCode is a redeemed one-time CLI login code: the PKCE challenge it is
