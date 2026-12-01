@@ -101,7 +101,23 @@ func tokenStale(c Config, now time.Time) bool {
 // and returns the config with the new token fields. On failure it returns c
 // unchanged together with a *refreshError.
 func refreshIfNeeded(ctx context.Context, path string, c Config, now time.Time) (Config, error) {
-	if !tokenStale(c, now) {
+	return refreshLocked(ctx, path, c, now, "")
+}
+
+// refreshRejected is refreshIfNeeded for a token the controller answered 401
+// to even though its exp looks fine: it refreshes unless the config file
+// already holds a different token than the rejected one (another process got
+// there first), in which case that token is used.
+func refreshRejected(ctx context.Context, path string, c Config, now time.Time, rejected string) (Config, error) {
+	return refreshLocked(ctx, path, c, now, rejected)
+}
+
+// refreshLocked implements both. rejected == "" means "refresh if stale".
+func refreshLocked(ctx context.Context, path string, c Config, now time.Time, rejected string) (Config, error) {
+	if rejected == "" && !tokenStale(c, now) {
+		return c, nil
+	}
+	if rejected != "" && c.RefreshToken == "" {
 		return c, nil
 	}
 	unlock, err := lockFile(path + ".lock")
@@ -125,7 +141,7 @@ func refreshIfNeeded(ctx context.Context, path string, c Config, now time.Time) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
 	defer cancel()
-	if !tokenStale(stored, now) {
+	if rejected == "" && !tokenStale(stored, now) || rejected != "" && stored.Token != rejected {
 		// Another process refreshed while we waited for the lock.
 		return withTokenFields(c, stored), nil
 	}
