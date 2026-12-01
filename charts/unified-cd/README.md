@@ -200,7 +200,7 @@ kubeconfig in a Secret and mount it with `controller.extraVolumes` and
 `controller.extraVolumeMounts`:
 
 ```bash
-kubectl -n unified-cd create secret generic edge-kubeconfig   --from-file=kubeconfig=./edge.kubeconfig
+kubectl -n unified-cd create secret generic edge-kubeconfig --from-file=kubeconfig=./edge.kubeconfig
 ```
 
 ```yaml
