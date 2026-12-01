@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -41,11 +42,24 @@ type renewingTransport struct {
 	stderr io.Writer
 	now    func() time.Time
 
-	mu       sync.Mutex
-	cfg      Config              // current token fields; guarded by mu
-	issued   map[string]struct{} // bearers that identify "the login token"
-	disabled bool                // refresh failed or is impossible: stop trying
+	// sem serialises refreshes (one in flight per process). It is a channel
+	// rather than a mutex so a waiter can give up when its request is
+	// cancelled. mu guards the fields below and is only held briefly, never
+	// across network I/O.
+	sem chan struct{}
+
+	mu          sync.Mutex
+	cfg         Config              // current token fields
+	issued      map[string]struct{} // bearers that identify "the login token"
+	disabled    bool                // refresh failed or is impossible: stop trying
+	lastAttempt time.Time           // last refresh attempt, success or failure
 }
+
+// minProactiveInterval is the minimum gap between proactive (pre-send)
+// refreshes. Without it a freshly issued token that is already "stale" (IdP
+// lifetime <= 60s, or a fast local clock) would be refreshed before every
+// request. The 401 retry path ignores it (once per request).
+var minProactiveInterval = 30 * time.Second
 
 func newRenewingTransport(base http.RoundTripper, path string, c Config, stderr io.Writer) *renewingTransport {
 	if base == nil {
@@ -59,6 +73,7 @@ func newRenewingTransport(base http.RoundTripper, path string, c Config, stderr 
 		now:    time.Now,
 		cfg:    c,
 		issued: map[string]struct{}{c.Token: {}},
+		sem:    make(chan struct{}, 1),
 	}
 }
 
@@ -111,36 +126,88 @@ func (t *renewingTransport) send(req *http.Request, tok string) (*http.Response,
 // fresh returns the bearer to send: the current token, refreshed first when
 // stale. Serialised by mu, so parallel requests trigger one refresh.
 func (t *renewingTransport) fresh(req *http.Request) string {
+	if !t.needsProactive() {
+		return t.token()
+	}
+	if !t.acquire(req) {
+		return t.token() // cancelled while waiting; the send fails on its own
+	}
+	defer t.release()
+	// Another goroutine may have refreshed while we waited.
+	if t.needsProactive() {
+		t.refresh(req, "")
+	}
+	return t.token()
+}
+
+func (t *renewingTransport) token() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !t.disabled && tokenStale(t.cfg, t.now()) {
-		t.refreshLocked(req, "")
-	}
 	return t.cfg.Token
 }
+
+// needsProactive: stale, refresh still possible, and not attempted too recently.
+func (t *renewingTransport) needsProactive() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.disabled || !tokenStale(t.cfg, t.now()) {
+		return false
+	}
+	return t.lastAttempt.IsZero() || t.now().Sub(t.lastAttempt) >= minProactiveInterval
+}
+
+// acquire takes the refresh slot, giving up if the request is cancelled first.
+func (t *renewingTransport) acquire(req *http.Request) bool {
+	select {
+	case t.sem <- struct{}{}:
+		return true
+	case <-req.Context().Done():
+		return false
+	}
+}
+
+func (t *renewingTransport) release() { <-t.sem }
 
 // renewRejected refreshes after a 401 for rejected and returns the token to
 // retry with. ok is false when there is nothing new to retry with.
 func (t *renewingTransport) renewRejected(req *http.Request, rejected string) (string, bool) {
+	if !t.acquire(req) {
+		return "", false
+	}
+	defer t.release()
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.cfg.Token == rejected && !t.disabled {
-		t.refreshLocked(req, rejected)
+	need := t.cfg.Token == rejected && !t.disabled
+	t.mu.Unlock()
+	if need {
+		t.refresh(req, rejected)
 	}
 	// Another goroutine may already have replaced the rejected token.
-	return t.cfg.Token, t.cfg.Token != rejected
+	cur := t.token()
+	return cur, cur != rejected
 }
 
-// refreshLocked runs the shared refresh path and records the outcome. mu held.
-func (t *renewingTransport) refreshLocked(req *http.Request, rejected string) {
+// refresh runs the shared refresh path and records the outcome. The caller
+// holds the refresh slot. The refresh itself is detached from the request's
+// cancellation (bounded by refreshTimeout) so a Ctrl-C or --timeout arriving
+// mid-call cannot discard a rotated refresh token before it is saved.
+func (t *renewingTransport) refresh(req *http.Request, rejected string) {
+	t.mu.Lock()
 	old := t.cfg
+	t.lastAttempt = t.now()
+	t.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), refreshTimeout)
+	defer cancel()
 	var got Config
 	var err error
 	if rejected == "" {
-		got, err = refreshIfNeeded(req.Context(), t.path, t.cfg, t.now())
+		got, err = refreshIfNeeded(ctx, t.path, old, t.now())
 	} else {
-		got, err = refreshRejected(req.Context(), t.path, t.cfg, t.now(), rejected)
+		got, err = refreshRejected(ctx, t.path, old, t.now(), rejected)
 	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	if err != nil {
 		if req.Context().Err() != nil {
 			return // cancelled (Ctrl-C), not a refresh failure
