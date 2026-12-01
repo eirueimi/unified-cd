@@ -58,14 +58,14 @@ func TestSessionClaimsNullVsEmpty(t *testing.T) {
 	ctx := context.Background()
 	exp := time.Now().Add(time.Hour)
 
-	s1, err := pg.CreateSession(ctx, testPATAccountID(t, pg), "h1", "s1", "a@example.com", "viewer", nil, []byte{}, []byte{}, exp, exp)
+	s1, err := pg.CreateSession(ctx, testPATAccountID(t, pg), "h1", "s1", "a@example.com", "viewer", nil, []byte{}, []byte{}, exp, exp, time.Now())
 	require.NoError(t, err)
 	assert.Nil(t, s1.Claims)
 	got, err := pg.GetSessionByHash(ctx, "h1")
 	require.NoError(t, err)
 	assert.Nil(t, got.Claims)
 
-	s2, err := pg.CreateSession(ctx, testPATAccountID(t, pg), "h2", "s2", "b@example.com", "viewer", []string{}, []byte{}, []byte{}, exp, exp)
+	s2, err := pg.CreateSession(ctx, testPATAccountID(t, pg), "h2", "s2", "b@example.com", "viewer", []string{}, []byte{}, []byte{}, exp, exp, time.Now())
 	require.NoError(t, err)
 	assert.NotNil(t, s2.Claims)
 	assert.Empty(t, s2.Claims)
@@ -135,20 +135,20 @@ func TestLatestSessionClaims(t *testing.T) {
 	assert.False(t, found)
 
 	// A NULL-claims session is not a snapshot.
-	_, err = pg.CreateSession(ctx, testPATAccountID(t, pg), "h0", "sub-a", "a@example.com", "viewer", nil, []byte{}, []byte{}, exp, exp)
+	_, err = pg.CreateSession(ctx, testPATAccountID(t, pg), "h0", "sub-a", "a@example.com", "viewer", nil, []byte{}, []byte{}, exp, exp, time.Now())
 	require.NoError(t, err)
 	_, found, err = pg.LatestSessionClaims(ctx, "a@example.com")
 	require.NoError(t, err)
 	assert.False(t, found)
 
-	_, err = pg.CreateSession(ctx, testPATAccountID(t, pg), "h1", "sub-a", "a@example.com", "viewer", []string{"g-old"}, []byte{}, []byte{}, exp, exp)
+	_, err = pg.CreateSession(ctx, testPATAccountID(t, pg), "h1", "sub-a", "a@example.com", "viewer", []string{"g-old"}, []byte{}, []byte{}, exp, exp, time.Now())
 	require.NoError(t, err)
-	_, err = pg.CreateSession(ctx, testPATAccountID(t, pg), "h2", "sub-a", "a@example.com", "viewer", []string{"g-new"}, []byte{}, []byte{}, exp, exp)
+	_, err = pg.CreateSession(ctx, testPATAccountID(t, pg), "h2", "sub-a", "a@example.com", "viewer", []string{"g-new"}, []byte{}, []byte{}, exp, exp, time.Now())
 	require.NoError(t, err)
 	// A newer session without claims does not hide the older snapshot.
-	_, err = pg.CreateSession(ctx, testPATAccountID(t, pg), "h3", "sub-a", "a@example.com", "viewer", nil, []byte{}, []byte{}, exp, exp)
+	_, err = pg.CreateSession(ctx, testPATAccountID(t, pg), "h3", "sub-a", "a@example.com", "viewer", nil, []byte{}, []byte{}, exp, exp, time.Now())
 	require.NoError(t, err)
-	_, err = pg.CreateSession(ctx, testPATAccountID(t, pg), "h4", "sub-b", "b@example.com", "viewer", []string{}, []byte{}, []byte{}, exp, exp)
+	_, err = pg.CreateSession(ctx, testPATAccountID(t, pg), "h4", "sub-b", "b@example.com", "viewer", []string{}, []byte{}, []byte{}, exp, exp, time.Now())
 	require.NoError(t, err)
 
 	for _, user := range []string{"a@example.com", "sub-a"} {

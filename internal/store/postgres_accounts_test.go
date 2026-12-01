@@ -158,7 +158,7 @@ func TestAccountPATsAndSessions(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, ok)
 
-	s, err := pg.CreateSession(ctx, acc.ID, "th", "sub1", "a@example.com", "", []string{"g"}, []byte("d"), []byte("c"), time.Now().Add(time.Hour), time.Now().Add(2*time.Hour))
+	s, err := pg.CreateSession(ctx, acc.ID, "th", "sub1", "a@example.com", "", []string{"g"}, []byte("d"), []byte("c"), time.Now().Add(time.Hour), time.Now().Add(2*time.Hour), time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, acc.ID, s.AccountID)
 	got, err := pg.GetSessionByHash(ctx, "th")

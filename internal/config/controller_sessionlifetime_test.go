@@ -68,3 +68,35 @@ func TestControllerConfig_SessionMaxLifetime(t *testing.T) {
 		}
 	})
 }
+
+func TestControllerConfig_SessionMaxLifetime_EnvOIDCWithFile(t *testing.T) {
+	envOIDC := func(t *testing.T) {
+		t.Setenv("UNIFIED_OIDC_ISSUER", "https://idp.example.com")
+		t.Setenv("UNIFIED_OIDC_CLIENT_ID", "c")
+		t.Setenv("UNIFIED_OIDC_SESSION_MAX_LIFETIME", "8h")
+	}
+	t.Run("env OIDC, file without an oidc block", func(t *testing.T) {
+		envOIDC(t)
+		eff, err := config.ControllerEffective(writeFile(t, "addr: \":8080\"\n"))
+		require.NoError(t, err)
+		assert.Equal(t, 8*time.Hour, eff.OIDC.SessionMaxLifetimeValue())
+	})
+	t.Run("env OIDC, file oidc block without the key", func(t *testing.T) {
+		envOIDC(t)
+		eff, err := config.ControllerEffective(writeFile(t, "oidc:\n  rolesClaim: roles\n"))
+		require.NoError(t, err)
+		assert.Equal(t, 8*time.Hour, eff.OIDC.SessionMaxLifetimeValue())
+	})
+	t.Run("env OIDC, file oidc block with the key", func(t *testing.T) {
+		envOIDC(t)
+		eff, err := config.ControllerEffective(writeFile(t, "oidc:\n  sessionMaxLifetime: 72h\n"))
+		require.NoError(t, err)
+		assert.Equal(t, 72*time.Hour, eff.OIDC.SessionMaxLifetimeValue())
+	})
+	t.Run("env lifetime only, no OIDC anywhere", func(t *testing.T) {
+		t.Setenv("UNIFIED_OIDC_SESSION_MAX_LIFETIME", "8h")
+		eff, err := config.ControllerEffective(writeFile(t, "addr: \":8080\"\n"))
+		require.NoError(t, err)
+		assert.Nil(t, eff.OIDC)
+	})
+}
