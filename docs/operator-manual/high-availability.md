@@ -73,8 +73,8 @@ When the leader goes down, the lock is released and another replica picks it up 
 | AppSource sync reaper (`internal/controller/appsource_sync_reaper.go`) | advisory lock (`appSourceSyncReaperLockKey`) | Only the leader reaps stuck AppSource sync attempts |
 | Git resolver (`RunGitResolver`) | none (idempotent) | Runs on all replicas. `git://` URI resolution is idempotent and harmless if duplicated |
 | OIDC state cleanup | none (idempotent) | Runs on all replicas. Expired state deletion is idempotent |
-| Web session sweep (`RunSessionSweeper`) | none (idempotent) | Runs hourly on all replicas. Deletes sessions past their idle expiry or absolute lifetime; deletion is idempotent |
-| Web session refresh at the IdP | row claim in `sessions` (`refresh_claimed_at`) | Whichever replica serves a request that finds a session due for refresh claims it with one atomic `UPDATE`; only that replica calls the IdP, so a rotating refresh token is not spent twice. The claim is released on success and lapses after a minute |
+| Web session sweep (`RunSessionSweeper`) | none (idempotent) | Runs hourly on all replicas. Deletes sessions past their idle expiry, their absolute lifetime, or 24 hours after their last IdP verification; deletion is idempotent |
+| Web session refresh at the IdP | row claim in `sessions` (`refresh_claimed_at`) | Whichever replica serves a request that finds a session last verified an hour ago or more claims it with one atomic `UPDATE`; only that replica calls the IdP, so a rotating refresh token is not spent twice. The claim is released on success and lapses after a minute |
 
 > Advisory locks are held at session level on a dedicated DB connection for the lifetime of the goroutine.
 > They are released on ctx cancellation or error. If the leader crashes (process stop = connection close),
