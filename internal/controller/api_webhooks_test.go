@@ -487,6 +487,7 @@ func TestWebhookIngress_HMACBadSignature(t *testing.T) {
 // secret that was never created returns a clear "not found" message, not a
 // generic signature mismatch.
 func TestWebhookIngress_HMACSecretNotFound(t *testing.T) {
+	logs := captureSlog(t)
 	s, pg := newTestServer(t)
 	s.SetKeyManager(testKeyManager(t))
 
@@ -502,14 +503,15 @@ func TestWebhookIngress_HMACSecretNotFound(t *testing.T) {
 	s.Router().ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
-	assert.Contains(t, rec.Body.String(), "not found")
-	assert.Contains(t, rec.Body.String(), "never-set")
+	assert.Equal(t, webhookVerifyFailedBody+"\n", rec.Body.String())
+	assert.Contains(t, logs.String(), "never-set", "the operator detail goes to the controller log")
 }
 
 // TestWebhookIngress_HMACEmptySecret verifies that an empty stored secret (e.g.
 // created by piping an empty value) yields a clear "empty" message rather than a
 // generic signature mismatch.
 func TestWebhookIngress_HMACEmptySecret(t *testing.T) {
+	logs := captureSlog(t)
 	s, pg := newTestServer(t)
 	s.SetKeyManager(testKeyManager(t))
 
@@ -531,12 +533,14 @@ func TestWebhookIngress_HMACEmptySecret(t *testing.T) {
 	s.Router().ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
-	assert.Contains(t, rec.Body.String(), "empty")
+	assert.Equal(t, webhookVerifyFailedBody+"\n", rec.Body.String())
+	assert.Contains(t, logs.String(), "empty")
 }
 
 // TestWebhookIngress_GithubMissingSignatureHeader verifies that a github
 // receiver that receives no signature header is told which header is missing.
 func TestWebhookIngress_GithubMissingSignatureHeader(t *testing.T) {
+	logs := captureSlog(t)
 	s, pg := newTestServer(t)
 	s.SetKeyManager(testKeyManager(t))
 
@@ -558,12 +562,14 @@ func TestWebhookIngress_GithubMissingSignatureHeader(t *testing.T) {
 	s.Router().ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
-	assert.Contains(t, rec.Body.String(), "X-Hub-Signature-256")
+	assert.Equal(t, webhookVerifyFailedBody+"\n", rec.Body.String())
+	assert.Contains(t, logs.String(), "X-Hub-Signature-256")
 }
 
 // TestWebhookIngress_HMACMismatchMessage verifies that a genuine signature
 // mismatch names the secret and points at the secret/body as the cause.
 func TestWebhookIngress_HMACMismatchMessage(t *testing.T) {
+	logs := captureSlog(t)
 	s, pg := newTestServer(t)
 	s.SetKeyManager(testKeyManager(t))
 
@@ -585,8 +591,9 @@ func TestWebhookIngress_HMACMismatchMessage(t *testing.T) {
 	s.Router().ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
-	assert.Contains(t, rec.Body.String(), "does not match")
-	assert.Contains(t, rec.Body.String(), "webhook-secret")
+	assert.Equal(t, webhookVerifyFailedBody+"\n", rec.Body.String())
+	assert.Contains(t, logs.String(), "does not match")
+	assert.Contains(t, logs.String(), "webhook-secret")
 }
 
 // TestWebhookIngress_AppSourceTrigger verifies that a webhook whose trigger
@@ -964,4 +971,75 @@ func TestWebhookIngressMetricOutcomes(t *testing.T) {
 	assert.Equal(t, 1.0, get("wh-metrics", "filtered"))
 	assert.Equal(t, 1.0, get("wh-metrics", "error"))
 	assert.Equal(t, 1.0, get("unknown", "rejected"))
+}
+
+// webhookFailFixture creates an hmac receiver "secured-hook" whose secret is
+// "mysecret" and returns the server.
+func webhookFailFixture(t *testing.T) *Server {
+	t.Helper()
+	s, pg := newTestServer(t)
+	s.SetKeyManager(testKeyManager(t))
+	_, _ = pg.UpsertJob(t.Context(), "build", "unified-cd/v1",
+		[]byte(`{"steps":[{"name":"s","run":"echo x"}]}`), store.JobMeta{})
+	setBody, _ := json.Marshal(api.SetSecretRequest{Name: "webhook-secret", Value: "mysecret"})
+	sreq := httptest.NewRequest(http.MethodPost, "/api/v1/secrets", bytes.NewReader(setBody))
+	sreq.Header.Set("Authorization", "Bearer secret")
+	sreq.Header.Set("Content-Type", "application/json")
+	s.Router().ServeHTTP(httptest.NewRecorder(), sreq)
+	spec, _ := json.Marshal(map[string]any{
+		"trigger": map[string]any{"job": "build"},
+		"auth":    map[string]any{"type": "hmac-sha256", "secretRef": "webhook-secret"},
+	})
+	_, _ = pg.UpsertWebhookReceiver(t.Context(), "secured-hook", spec)
+	return s
+}
+
+func webhookDeliver(s *Server, remoteAddr, sig string, payload []byte) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/webhook/secured-hook", bytes.NewReader(payload))
+	req.RemoteAddr = remoteAddr
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Signature", sig)
+	rec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestWebhookIngress_FailedVerificationsAreRateLimitedPerIP(t *testing.T) {
+	s := webhookFailFixture(t)
+	payload := []byte(`{"event":"push"}`)
+	mac := hmac.New(sha256.New, []byte("mysecret"))
+	mac.Write(payload)
+	good := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+
+	for i := 0; i < webhookFailBurst; i++ {
+		rec := webhookDeliver(s, "203.0.113.7:1111", "sha256=bad", payload)
+		require.Equal(t, http.StatusUnauthorized, rec.Code, "attempt %d", i)
+	}
+	rec := webhookDeliver(s, "203.0.113.7:2222", "sha256=bad", payload)
+	assert.Equal(t, http.StatusTooManyRequests, rec.Code)
+	assert.NotEmpty(t, rec.Header().Get("Retry-After"))
+
+	// The limited address is refused even with a correct signature, which
+	// bounds guessing; a different address is not throttled.
+	assert.Equal(t, http.StatusTooManyRequests, webhookDeliver(s, "203.0.113.7:3333", good, payload).Code)
+	assert.Equal(t, http.StatusOK, webhookDeliver(s, "198.51.100.9:4444", good, payload).Code)
+}
+
+func TestWebhookIngress_ValidDeliveriesDoNotSpendTheFailureBudget(t *testing.T) {
+	s := webhookFailFixture(t)
+	payload := []byte(`{"event":"push"}`)
+	mac := hmac.New(sha256.New, []byte("mysecret"))
+	mac.Write(payload)
+	good := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	for i := 0; i < webhookFailBurst*2; i++ {
+		require.Equal(t, http.StatusOK, webhookDeliver(s, "203.0.113.7:1111", good, payload).Code)
+	}
+}
+
+func TestWebhookIngress_UnknownReceiverStays404(t *testing.T) {
+	s, _ := newTestServer(t)
+	req := httptest.NewRequest(http.MethodPost, "/webhook/nope", bytes.NewReader([]byte(`{}`)))
+	rec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
 }

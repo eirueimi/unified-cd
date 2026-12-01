@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/eirueimi/unified-cd/internal/dsl"
@@ -90,6 +91,27 @@ func (s *Server) countWebhookEvent(name, outcome string) {
 }
 
 // handleWebhookIngress receives a webhook payload, performs signature verification, filter evaluation, and parameter mapping, then creates a Run.
+// Failed-verification budget of one client address on /webhook/{name}: one
+// token refills every 6s (10 per minute) up to a burst of 20. The client
+// address is r.RemoteAddr, which trustedProxyRealIP already replaced with the
+// forwarded address when the peer is a configured trusted proxy.
+const (
+	webhookFailEvery = 6 * time.Second
+	webhookFailBurst = 20
+)
+
+// webhookVerifyFailedBody is the fixed 401 body of a failed signature or token
+// check; the reason is logged, not returned.
+const webhookVerifyFailedBody = "signature verification failed"
+
+func newWebhookFailLimiter() *enrollmentLimiter {
+	return newRateLimiter(nil, webhookFailEvery, webhookFailBurst)
+}
+
+func webhookFailKey(r *http.Request) string {
+	return "webhook:" + normalizedRemoteIP(r.RemoteAddr)
+}
+
 func (s *Server) handleWebhookIngress(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 
@@ -152,6 +174,16 @@ func (s *Server) handleWebhookIngress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if spec.Auth.Type != "none" {
+		// A client address that keeps failing verification is refused before the
+		// secret is checked again, so the limit also bounds guessing. Only
+		// failures spend the budget: valid deliveries (from any address) never do.
+		failKey := webhookFailKey(r)
+		if s.webhookFailLimiter != nil && s.webhookFailLimiter.exhaustedKey(failKey) {
+			s.countWebhookEvent(name, "rejected")
+			w.Header().Set("Retry-After", "6")
+			http.Error(w, "too many failed attempts", http.StatusTooManyRequests)
+			return
+		}
 		var verr error
 		switch spec.Auth.Type {
 		case "token":
@@ -161,7 +193,11 @@ func (s *Server) handleWebhookIngress(w http.ResponseWriter, r *http.Request) {
 		}
 		if verr != nil {
 			s.countWebhookEvent(name, "rejected")
-			http.Error(w, "signature verification failed: "+verr.Error(), http.StatusUnauthorized)
+			if s.webhookFailLimiter != nil {
+				s.webhookFailLimiter.allowKey(failKey)
+			}
+			slog.Warn("webhook ingress: verification failed", "receiver", name, "remoteAddr", r.RemoteAddr, "reason", verr.Error())
+			http.Error(w, webhookVerifyFailedBody, http.StatusUnauthorized)
 			return
 		}
 	}

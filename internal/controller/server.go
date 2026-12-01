@@ -165,6 +165,7 @@ type Server struct {
 	objectNow                     func() time.Time   // Test clock for cancelledRunObjectGrace; nil means time.Now.
 	cliRelay                      *cliRelayLimiters  // Per-IP limiters for the CLI relay routes.
 	bootstrapLimiter              *enrollmentLimiter // POST /api/v1/bootstrap budget (per client address).
+	webhookFailLimiter            *enrollmentLimiter // Failed /webhook/{name} verifications (per client address).
 	credentialTouches             *credentialTouchLimiter
 	kubernetesEnrollmentVerifiers map[string]KubernetesEnrollmentVerifier
 	cloudEnrollmentVerifiers      map[string]CloudEnrollmentVerifier
@@ -211,6 +212,7 @@ type Server struct {
 func NewServer(cfg Config, st store.Store) *Server {
 	s := &Server{cfg: cfg, store: st, r: chi.NewRouter(), shutdownCh: make(chan struct{}), claimedBy: newClaimedByCache(claimedByCacheCap), enrollmentLimiter: newEnrollmentLimiter(nil), objectLimiter: newStoreCredentialLimiter(cfg), cliRelay: newCLIRelayLimiters(), credentialTouches: newCredentialTouchLimiter(nil), kubernetesEnrollmentVerifiers: cfg.KubernetesEnrollmentVerifiers, storeCredentialClusters: cfg.StoreCredentialClusters}
 	s.bootstrapLimiter = newBootstrapLimiter()
+	s.webhookFailLimiter = newWebhookFailLimiter()
 	s.cloudEnrollmentVerifiers = defaultCloudEnrollmentVerifiers()
 	for provider, verifier := range cfg.CloudEnrollmentVerifiers {
 		s.cloudEnrollmentVerifiers[provider] = verifier
