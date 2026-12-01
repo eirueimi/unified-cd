@@ -34,9 +34,9 @@ func resolveRole(values []string, email, sub string, m RoleMapping) (string, boo
 // or defaultRole. The source is empty when the outcome is a denial.
 func resolveRoleSource(values []string, email, sub string, m RoleMapping) (role, source string, ok bool) {
 	if email != "" {
-		if r, found := m.UserMap[email]; found {
-			role, ok = normalizeRole(r)
-			return role, sourceIf(ok, fmt.Sprintf("userMap[%q]", email)), ok
+		if key, found := authz.MatchEmailKey(m.UserMap, email, sub); found {
+			role, ok = normalizeRole(m.UserMap[key])
+			return role, sourceIf(ok, fmt.Sprintf("userMap[%q]", key)), ok
 		}
 	}
 	if sub != "" {

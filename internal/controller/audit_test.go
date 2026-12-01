@@ -172,7 +172,7 @@ func TestAudit_GetRequestsNotRecorded(t *testing.T) {
 	assert.Len(t, logs, 0)
 }
 
-// TestAudit_AgentEndpointsNotRecorded verifies agent-facing BearerAuth routes
+// TestAudit_AgentEndpointsNotRecorded verifies agent-facing routes
 // (which have no human Principal) are excluded from the audit trail.
 func TestAudit_AgentEndpointsNotRecorded(t *testing.T) {
 	s, pg := newTestServer(t)

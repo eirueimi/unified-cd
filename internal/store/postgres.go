@@ -3153,7 +3153,7 @@ func (p *Postgres) UpdateSessionExpiry(ctx context.Context, id string, refreshDE
 }
 
 // sessionColumns is the column list every session read selects.
-const sessionColumns = `id, token_hash, sub, email, role, claims, refresh_token_dek, refresh_token_ct, expires_at, absolute_expires_at, last_verified_at, last_used_at, created_at, account_id::text`
+const sessionColumns = `id, token_hash, sub, email, role, claims, refresh_token_dek, refresh_token_ct, expires_at, absolute_expires_at, last_verified_at, last_used_at, created_at, account_id::text, host_cookie`
 
 // ClaimSessionRefresh atomically claims the right to re-check a session at the
 // IdP. It succeeds for one caller at a time: only when the session was last
@@ -3210,7 +3210,7 @@ func scanSession(row pgx.Row) (*Session, error) {
 	var s Session
 	var accountID *string
 	if err := row.Scan(&s.ID, &s.TokenHash, &s.Sub, &s.Email, &s.Role, &s.Claims, &s.RefreshTokenDEK, &s.RefreshTokenCT,
-		&s.ExpiresAt, &s.AbsoluteExpiresAt, &s.LastVerifiedAt, &s.LastUsedAt, &s.CreatedAt, &accountID); err != nil {
+		&s.ExpiresAt, &s.AbsoluteExpiresAt, &s.LastVerifiedAt, &s.LastUsedAt, &s.CreatedAt, &accountID, &s.HostCookie); err != nil {
 		return nil, err
 	}
 	if accountID != nil {

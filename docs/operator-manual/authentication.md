@@ -17,7 +17,7 @@ which tries the following **3 methods** in order. The first successful method gr
 |---|--------|-----------|---------------|
 | 1 | PAT (Personal Access Token) | `Authorization: Bearer exc_...` | Scripts / CI (service-account PATs), CLI after the bootstrap |
 | 2 | OIDC id_token | `Authorization: Bearer <JWT>` | CLI after `unified-cli login` (SSO setup) |
-| 3 | Session Cookie | `ucd_session` Cookie | Browser SSO login via Web UI |
+| 3 | Session Cookie | `__Host-ucd_session` Cookie (`ucd_session` with `--insecure-cookies`) | Browser SSO login via Web UI |
 
 > The agent API (`/api/v1/agents/*`) uses a separate per-agent credential path.
 > PATs and OIDC tokens cannot authorize a new agent.
@@ -347,7 +347,7 @@ environment:
 1. Open `http://localhost:8080/ui/`
 2. Click "Login with SSO" → `/api/v1/auth/oidc-login` sets a short-lived login cookie (see below) and redirects to Dex, with a PKCE S256 challenge
 3. Authenticate on the Dex login screen (default local dev user: `admin@example.com` / `password`)
-4. `/api/v1/auth/oidc-callback` requires the login cookie of the browser that started the login, exchanges the code (sending the PKCE verifier), issues a session and sets the `ucd_session` Cookie
+4. `/api/v1/auth/oidc-callback` requires the login cookie of the browser that started the login, exchanges the code (sending the PKCE verifier), issues a session and sets the session Cookie (`__Host-ucd_session`; `ucd_session` with `--insecure-cookies`). If the IdP answers the callback with an error instead of a code (for example the user pressed Cancel), the callback answers `400 sign-in was refused by the identity provider (<code>)`, where `<code>` is the IdP's lowercase `error` value (for example `access_denied`) and is left out when it is not a plain lowercase code. The IdP's `error_description` is written to the controller log, never to the response. Failures of discovery, token exchange and id_token verification likewise answer a fixed message (`identity provider is unavailable`, `token exchange failed`, `id_token verification failed`); the cause is in the controller log
 5. Subsequent API calls authenticate via the Cookie (method 3)
 
 **The login is bound to the browser that started it.** `/api/v1/auth/oidc-login` stores the login state in
@@ -379,7 +379,7 @@ serve it:
 - **Absolute lifetime: `oidc.sessionMaxLifetime`** (default `168h`, 7 days; at least `1h`; env
   `UNIFIED_OIDC_SESSION_MAX_LIFETIME`). Neither activity nor a refresh moves it. At login time plus this value the
   session ends and the next request gets `401`, after which the web UI sends the user to sign in again. The
-  `ucd_session` cookie is set to expire at the same moment, so the browser drops it then and not earlier. The
+  session cookie is set to expire at the same moment, so the browser drops it then and not earlier. The
   server, not the cookie, decides whether a session is valid. A stream that was already open (for example run
   events) is not cut at that moment; it ends with the connection.
 
@@ -507,6 +507,8 @@ The confirmation step exists because a loopback redirect cannot prove who is lis
 
 The `__Host-` prefix makes a browser refuse the cookie unless it is `Secure`, has `Path=/` and carries no `Domain`. A sibling subdomain, or a plain-http page on the same host, therefore cannot plant a cookie that the controller would accept. The prefix requires `Secure`, so a deployment on plain HTTP with `--insecure-cookies` keeps the plain names and narrow paths. Both cookies are only ever read by the CLI login endpoints; the web login ignores them. The web login has its own cookies, `ucd_login_<suffix>`, one per login, with the same naming rule (`__Host-ucd_login_<suffix>`, `Path=/` when `Secure`; `ucd_login_<suffix>`, `Path=/api/v1/auth/oidc-callback` with `--insecure-cookies`, `SameSite=Lax`, 10 minutes), which only the web callback reads. With the `__Host-` prefix they have `Path=/`, so the browser sends them with every request to the same host for up to 10 minutes; this matters if a proxy or load balancer logs `Cookie` headers.
 
+The web session cookie follows the same rule: it is `__Host-ucd_session` when cookies are `Secure` and keeps the plain name `ucd_session` with `--insecure-cookies`. After an upgrade from a release that used `ucd_session` for `Secure` cookies, the controller still accepts a `ucd_session` cookie when no `__Host-ucd_session` cookie is sent, but only for a session that was not issued under the `__Host-` name. Migration 040 adds `sessions.host_cookie` (default `false`); the controller sets it to `true` for every session it issues with `Secure` cookies. Sessions of earlier releases, including ones created by replicas that are not upgraded yet during a rolling upgrade, stay `false`, so they stay signed in and the rollout needs no extra sign-in. The other direction is not covered: an old replica only reads `ucd_session`, so a session created on an upgraded replica (`__Host-ucd_session`) looks signed out whenever a request reaches an old replica, and a logout handled by an old replica does not end it. This lasts until the rollout ends; session affinity or a short rollout avoids it. A `ucd_session` cookie that presents a `host_cookie = true` session is ignored, however long ago it was created and across controller restarts: such a session was only ever handed out as `__Host-ucd_session`, so the legacy-named cookie was set by someone else (for example a sibling subdomain). Logout clears both names, although it cannot remove a cookie that was set with a `Domain` attribute. The fallback is removed after v0.24, after which a session started before the upgrade needs a new sign-in.
+
 Because the cookies are host-only, the browser must open the start link on the same host that the IdP later returns to: the host of `oidc.externalUrl` (`UNIFIED_OIDC_EXTERNAL_URL`), which is the host in the redirect URI. Without `externalUrl`, the callback host is the host you opened, so the two cannot differ. Run `unified-cli login --browser --server <url>` with a `--server` whose host matches `externalUrl`, for example `https://unified-cd.example.com` and not a second hostname, an IP address or an internal service name that reaches the same controller. Otherwise the confirmation cookie is set for one host and the IdP callback arrives at another, and the login ends with 403 `confirmation required: ...` (see [Troubleshooting](../troubleshooting/controller-and-database.md)).
 
 The controller reuses the IdP discovery document for the CLI relay and browser-login endpoints for 10 minutes and never caches a failed discovery, so a changed IdP configuration reaches these endpoints within 10 minutes, or immediately after a controller restart. The web login always discovers anew.
@@ -525,14 +527,15 @@ Revokes the stored refresh token at the IdP when the server advertises a `revoca
 
 ### Cookies over plain HTTP (`--insecure-cookies`)
 
-Session cookies (`ucd_session`) are `Secure` by default, so browsers will only send them back over
+Session cookies (`__Host-ucd_session`) are `Secure` by default, so browsers will only send them back over
 HTTPS. If you deploy on plain HTTP with a non-`localhost` host (`localhost` gets a browser exemption),
 the browser silently drops the cookie after `oidc-callback` sets it. With SSO this manifests as an
 endless login redirect loop: the callback appears to succeed, but the next request has no session, so
 the UI redirects back to Dex, which redirects back to the callback, forever. If you must run such a
 deployment (e.g. an internal network without TLS), pass `--insecure-cookies`
 (env `UNIFIED_INSECURE_COOKIES`, config file `insecureCookies`) to drop the `Secure` attribute. Prefer
-terminating TLS in front of the controller instead whenever possible.
+terminating TLS in front of the controller instead whenever possible. The `__Host-` prefix needs
+`Secure`, so with `--insecure-cookies` the session cookie is named `ucd_session`.
 
 ### Production / External IdP
 
@@ -541,6 +544,10 @@ For IdPs other than Dex (Auth0, Keycloak, Okta, etc.), see [Identity provider se
 - Set `UNIFIED_OIDC_ISSUER` to the IdP's issuer URL (no `/dex` proxy needed, `ISSUER_INTERNAL` can be empty).
 - Create one confidential client for browser SSO and one public client for CLI device flow.
   Set them via `UNIFIED_OIDC_CLIENT_ID` / `UNIFIED_OIDC_CLIENT_SECRET` / `UNIFIED_OIDC_DEVICE_CLIENT_ID`.
+- Set `UNIFIED_OIDC_EXTERNAL_URL` (`oidc.externalUrl`) to the controller's public `https://` URL. Without it the
+  redirect URI is built from the `Host` header of the login request over plain `http`, so the registered redirect
+  URI has to match whatever host a browser used, and a request with a forged `Host` header gets an authorization
+  URL pointing at that host. The controller does not refuse to start; it logs one warning at startup (`oidc: oidc.externalUrl is not set, so the browser sign-in redirect URI is built from the request Host over http; ...`) when browser SSO is configured without it.
 - If the IdP has no public client support, omit `UNIFIED_OIDC_DEVICE_CLIENT_ID` and the CLI will
   fall back to `UNIFIED_OIDC_CLIENT_ID` (device flow with a confidential client depends on IdP support).
 

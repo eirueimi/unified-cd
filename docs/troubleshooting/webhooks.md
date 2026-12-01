@@ -1,20 +1,40 @@
 # Webhooks
 
+## Webhook returns 429
+
+**Symptom** — `429 too many failed attempts` with a `Retry-After` header.
+
+**Cause** — a client address failed verification on this receiver too often. Each address may
+fail 20 times in a burst on one receiver, refilling at 10 per minute. Once the budget is empty,
+a further **failed** delivery is answered `429` instead of `401` until a token refills (about
+6 seconds). A delivery with a correct signature or token is **always accepted**, whatever the
+budget, so a legitimate sender is never locked out by someone else's failures. Only failures
+count, and the budget is kept per receiver and per address, so other receivers and other addresses
+are unaffected. The address is the TCP peer, or the forwarded address when the peer is in
+`trustedProxies`.
+
+**Fix** — fix the cause of the 401s first (see below). Behind a reverse proxy or load balancer,
+configure `trustedProxies` so each sender is counted by its own address; otherwise all senders
+share the proxy's address (and one budget per receiver).
+
 ## Webhook returns 401
 
-**Symptom** — one of these `signature verification failed: …` messages:
+**Symptom** — the response is `401` with the fixed body `signature verification failed`.
+The response never says why (it would tell an attacker which part was wrong); the reason is in
+the controller log, as a `webhook ingress: verification failed` warning with `receiver`,
+`remoteAddr` and `reason` attributes. `reason` is one of:
 
 ```
-signature verification failed: secret "<name>" not found — create it with ...
-signature verification failed: secret "<name>" is empty — set a non-empty value ...
-signature verification failed: missing X-Hub-Signature-256 header — GitHub sends it only when ...
-signature verification failed: X-Hub-Signature-256 does not match — the "<name>" secret differs ...
+secret "<name>" not found — create it with ...
+secret "<name>" is empty — set a non-empty value ...
+missing X-Hub-Signature-256 header — GitHub sends it only when ...
+X-Hub-Signature-256 does not match — the "<name>" secret differs ...
 ```
 
 **Cause**
 
-The receiver's `spec.auth.type` is `hmac-sha256` or `github`, and signature
-verification failed. The message names the specific reason:
+The receiver's `spec.auth.type` is `hmac-sha256`, `github` or `token`, and verification
+failed. The logged `reason` names the specific cause:
 
 - **`secret "<name>" not found`** — no secret with that `secretRef` exists.
 - **`secret "<name>" is empty`** — the secret exists but its value is empty.

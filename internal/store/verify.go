@@ -79,6 +79,8 @@ var schemaSentinels = []sentinel{
 	{version: 38, migration: "038_web_login_binding", table: "oidc_states", column: "pkce_verifier"},
 	// The same file also adds sessions.refresh_claimed_at.
 	{version: 39, migration: "039_session_lifecycle", table: "sessions", column: "absolute_expires_at"},
+	// New sessions record whether they were issued under the __Host- cookie name.
+	{version: 40, migration: "040_session_host_cookie", table: "sessions", column: "host_cookie"},
 }
 
 // verifySchema cross-checks schema_migrations.version against the sentinel

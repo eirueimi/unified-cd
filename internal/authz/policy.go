@@ -222,7 +222,7 @@ type Policy struct {
 func Compile(cfg *PolicyConfig, legacy Legacy, issuer string) (*Policy, []string, error) {
 	lines := legacyRoleLines(legacy)
 	if cfg == nil {
-		return &Policy{}, lines, nil
+		return &Policy{}, append(lines, caseDuplicateWarnings(legacy, nil)...), nil
 	}
 	if issuer == "" {
 		return nil, nil, fmt.Errorf("%s is set but oidc.issuer is not", policyPath)
@@ -257,7 +257,7 @@ func Compile(cfg *PolicyConfig, legacy Legacy, issuer string) (*Policy, []string
 		}
 		p.scopes = append(p.scopes, scope)
 	}
-	return p, nil, nil
+	return p, caseDuplicateWarnings(legacy, cfg), nil
 }
 
 func compileScope(folder, path string, e PolicyEntry) (policyScope, error) {
@@ -339,6 +339,94 @@ func legacyRoleLines(l Legacy) []string {
 	return lines
 }
 
+// emailKeyMatches reports whether a users/userMap key names the e-mail. Keys
+// that look like an e-mail address (contain "@") match case-insensitively,
+// because e-mail addresses are not case sensitive in practice and IdPs differ in
+// the case they report. When the "e-mail" is only the subject standing in for a
+// missing e-mail (email == sub), and for every key without "@", the match is
+// exact: subjects, groups and roles are case sensitive.
+func emailKeyMatches(key, email, sub string) bool {
+	if key == email {
+		return true
+	}
+	return email != sub && strings.Contains(key, "@") && asciiEqualFold(key, email)
+}
+
+// asciiEqualFold is case-insensitive equality for ASCII strings only. Unicode
+// folding would equate, for example, the Kelvin sign with "k"; an address with
+// a non-ASCII character is matched exactly.
+func asciiEqualFold(a, b string) bool {
+	for i := 0; i < len(a); i++ {
+		if a[i] >= 0x80 {
+			return false
+		}
+	}
+	for i := 0; i < len(b); i++ {
+		if b[i] >= 0x80 {
+			return false
+		}
+	}
+	return strings.EqualFold(a, b)
+}
+
+// caseDuplicateWarnings reports e-mail keys (containing "@") of userMap and
+// of every permissions users list that differ only by case: they match the same
+// person, and for userMap the lexically smallest key wins.
+func caseDuplicateWarnings(legacy Legacy, cfg *PolicyConfig) []string {
+	var out []string
+	check := func(where string, keys []string) {
+		first := map[string]string{}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if !strings.Contains(k, "@") {
+				continue
+			}
+			f := strings.ToLower(k)
+			if prev, dup := first[f]; dup {
+				out = append(out, fmt.Sprintf("%s: e-mail keys %q and %q differ only by case and match the same person; keep one", where, prev, k))
+				continue
+			}
+			first[f] = k
+		}
+	}
+	ukeys := make([]string, 0, len(legacy.UserMap))
+	for k := range legacy.UserMap {
+		ukeys = append(ukeys, k)
+	}
+	check("oidc.userMap", ukeys)
+	if cfg == nil {
+		return out
+	}
+	users := func(where string, es []GrantEntry) {
+		keys := make([]string, 0, len(es))
+		for _, e := range es {
+			keys = append(keys, e.Key)
+		}
+		check(where, keys)
+	}
+	users(policyPath+".global.users", cfg.Global.Users)
+	for _, f := range cfg.Folders {
+		users(policyPath+".folders["+strconv.Quote(f.Key)+"].users", f.Users)
+	}
+	return out
+}
+
+// MatchEmailKey finds the key of m that names email: an exact match first,
+// otherwise the lexically smallest key that matches case-insensitively (see
+// emailKeyMatches), so the outcome does not depend on map iteration order.
+func MatchEmailKey[V any](m map[string]V, email, sub string) (string, bool) {
+	if _, ok := m[email]; ok {
+		return email, true
+	}
+	best, found := "", false
+	for k := range m {
+		if emailKeyMatches(k, email, sub) && (!found || k < best) {
+			best, found = k, true
+		}
+	}
+	return best, found
+}
+
 // Match returns the grants of every entry that matches id. matched is true
 // when any entry matched. users keys match the email and the sub, both.
 func (p *Policy) Match(id Identity) (Grants, bool) {
@@ -362,7 +450,7 @@ func (p *Policy) Match(id Identity) (Grants, bool) {
 			}
 		}
 		for _, e := range s.users {
-			if (id.Email != "" && id.Email == e.key) || (id.Sub != "" && id.Sub == e.key) {
+			if (id.Email != "" && emailKeyMatches(e.key, id.Email, id.Sub)) || (id.Sub != "" && id.Sub == e.key) {
 				matched = true
 				g.Add(s.folder, e.set, fmt.Sprintf("%s (users[%q])", scope, e.key))
 			}

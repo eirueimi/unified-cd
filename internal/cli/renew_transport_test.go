@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"net/url"
 	"testing"
 	"time"
 
@@ -410,4 +411,36 @@ func TestRenew_WaiterRespectsContext(t *testing.T) {
 	require.Error(t, err)
 	assert.Less(t, time.Since(start), 2*time.Second)
 	assert.Zero(t, f.idpCalls.Load()+f.relayCalls.Load())
+}
+
+func TestSameOrigin(t *testing.T) {
+	parse := func(s string) *url.URL {
+		u, err := url.Parse(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"https://ucd.example.com/api", "https://ucd.example.com", true},
+		{"https://ucd.example.com:443/api", "https://ucd.example.com", true},
+		{"https://ucd.example.com/api", "https://ucd.example.com:443", true},
+		{"http://ucd.example.com:80/x", "http://ucd.example.com", true},
+		{"HTTPS://UCD.example.com/x", "https://ucd.example.com", true},
+		{"http://ucd.example.com/x", "https://ucd.example.com", false},
+		{"https://ucd.example.com:8443/x", "https://ucd.example.com", false},
+		{"https://ucd.example.com/x", "https://ucd.example.com:8443", false},
+		{"https://other.example.com/x", "https://ucd.example.com", false},
+		{"https://sub.ucd.example.com/x", "https://ucd.example.com", false},
+		{"http://localhost:8080/x", "http://localhost:8080", true},
+		{"http://localhost:8081/x", "http://localhost:8080", false},
+		{"http://[::1]:8080/x", "http://[::1]:8080", true},
+	} {
+		if got := sameOrigin(parse(tc.a), parse(tc.b)); got != tc.want {
+			t.Errorf("sameOrigin(%s, %s) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
 }

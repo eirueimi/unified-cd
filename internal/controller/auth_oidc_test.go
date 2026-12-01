@@ -3,6 +3,7 @@ package controller
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/eirueimi/unified-cd/internal/authz"
@@ -168,4 +169,95 @@ func TestHandleOIDCLogin_NoClientSecret(t *testing.T) {
 	require.NoError(t, err)
 	defer resp.Body.Close()
 	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+}
+
+func TestHandleMe_LegacyCookieAcceptedForPreUpgradeSession(t *testing.T) {
+	srv, pg := newAuthzTestServer(t, authz.Legacy{UserMap: map[string]string{"legacy@example.com": "admin"}}, "")
+	httpSrv := httptest.NewServer(srv.Router())
+	defer httpSrv.Close()
+
+	sessionToken := "exc_legacytoken1234567890abcdef12345"
+	addSession(t, pg, sessionToken, "sub-legacy", "legacy@example.com", "admin", []string{})
+	// host_cookie = false: a session of a release that predates the prefix.
+
+	req, _ := http.NewRequest(http.MethodGet, httpSrv.URL+"/api/v1/auth/me", nil)
+	req.AddCookie(&http.Cookie{Name: legacySessionCookieName, Value: sessionToken})
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+func TestHandleLogout_ClearsBothCookieNames(t *testing.T) {
+	srv, pg := newAuthzTestServer(t, authz.Legacy{UserMap: map[string]string{"both@example.com": "admin"}}, "")
+	httpSrv := httptest.NewServer(srv.Router())
+	defer httpSrv.Close()
+
+	sessionToken := "exc_bothtoken1234567890abcdef123456"
+	addSession(t, pg, sessionToken, "sub-both", "both@example.com", "admin", []string{})
+
+	req, _ := http.NewRequest(http.MethodPost, httpSrv.URL+"/api/v1/auth/logout", nil)
+	req.AddCookie(&http.Cookie{Name: legacySessionCookieName, Value: sessionToken})
+	resp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+
+	cleared := map[string]bool{}
+	for _, c := range resp.Cookies() {
+		if c.MaxAge < 0 {
+			cleared[c.Name] = true
+		}
+	}
+	assert.True(t, cleared[hostSessionCookieName], "prefixed cookie must be cleared")
+	assert.True(t, cleared[legacySessionCookieName], "legacy cookie must be cleared")
+
+	// The session behind the legacy cookie is gone.
+	req2, _ := http.NewRequest(http.MethodGet, httpSrv.URL+"/api/v1/auth/me", nil)
+	req2.AddCookie(&http.Cookie{Name: legacySessionCookieName, Value: sessionToken})
+	resp2, err := http.DefaultClient.Do(req2)
+	require.NoError(t, err)
+	defer resp2.Body.Close()
+	assert.Equal(t, http.StatusUnauthorized, resp2.StatusCode)
+}
+
+func TestSetOIDCConfig_WarnsWhenExternalURLUnsetForBrowserSSO(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cfg  *OIDCConfig
+		warn bool
+	}{
+		"browser SSO without externalUrl": {&OIDCConfig{Issuer: "http://idp", ClientID: "c", ClientSecret: "s"}, true},
+		"browser SSO with externalUrl":    {&OIDCConfig{Issuer: "http://idp", ClientID: "c", ClientSecret: "s", ExternalURL: "https://ucd.example.com"}, false},
+		"bearer-only (no client secret)":  {&OIDCConfig{Issuer: "http://idp", ClientID: "c"}, false},
+		"nil":                             {nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			buf := captureSlog(t)
+			NewServer(Config{}, nil).SetOIDCConfig(tc.cfg)
+			assert.Equal(t, tc.warn, strings.Contains(buf.String(), "oidc.externalUrl is not set"), buf.String())
+		})
+	}
+}
+
+func TestHandleMe_LegacyCookieIgnoredForHostCookieSession(t *testing.T) {
+	srv, pg := newAuthzTestServer(t, authz.Legacy{UserMap: map[string]string{"new@example.com": "admin"}}, "")
+	httpSrv := httptest.NewServer(srv.Router())
+	defer httpSrv.Close()
+
+	sessionToken := "exc_newtoken1234567890abcdef1234567"
+	addSessionHostCookie(t, pg, sessionToken, "sub-new", "new@example.com", "admin", []string{}, true)
+
+	get := func(name string) int {
+		req, _ := http.NewRequest(http.MethodGet, httpSrv.URL+"/api/v1/auth/me", nil)
+		req.AddCookie(&http.Cookie{Name: name, Value: sessionToken})
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	assert.Equal(t, http.StatusUnauthorized, get(legacySessionCookieName), "a planted legacy-named cookie must not authenticate")
+	assert.Equal(t, http.StatusOK, get(hostSessionCookieName))
+
+	srv.cfg.InsecureCookies = true
+	assert.Equal(t, http.StatusOK, get(legacySessionCookieName), "with insecureCookies the legacy name is the primary name")
 }

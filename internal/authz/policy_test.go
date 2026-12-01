@@ -184,3 +184,43 @@ func TestCompileLegacyUserMapUnknownRoleIsNotChecked(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, warnings)
 }
+
+func TestMatchUsersEmailIsCaseInsensitiveButSubAndGroupsAreExact(t *testing.T) {
+	pol, err := compileYAML(t, "permissions:\n  global:\n    users:\n      Alice@Example.com: [job.read]\n      SubKey: [run.trigger]\n    groups:\n      Admins: [job.read]\n", "https://idp.example.com")
+	require.NoError(t, err)
+
+	g, ok := pol.Match(Identity{Email: "alice@example.com", Sub: "s1"})
+	require.True(t, ok, "e-mail keys match case-insensitively")
+	require.True(t, g.Can(JobRead, "x"))
+
+	_, ok = pol.Match(Identity{Email: "subkey", Sub: "subkey"})
+	require.False(t, ok, "a sub standing in for the e-mail is matched exactly")
+	_, ok = pol.Match(Identity{Email: "x@example.com", Sub: "subkey"})
+	require.False(t, ok, "sub keys are case sensitive")
+	_, ok = pol.Match(Identity{Email: "x@example.com", Sub: "s", Values: []string{"admins"}})
+	require.False(t, ok, "group values are case sensitive")
+	_, ok = pol.Match(Identity{Email: "x@example.com", Sub: "s", Values: []string{"Admins"}})
+	require.True(t, ok)
+}
+
+func TestEmailKeyFoldingIsASCIIOnly(t *testing.T) {
+	require.True(t, emailKeyMatches("Kate@x.com", "kate@x.com", "s"))
+	require.False(t, emailKeyMatches("kate@x.com", "Kate@x.com", "s"), "the Kelvin sign is not a k")
+	require.False(t, emailKeyMatches("maſ@x.com", "mas@x.com", "s"), "long s is not an s")
+	require.True(t, emailKeyMatches("é@x.com", "é@x.com", "s"), "identical non-ASCII still matches exactly")
+}
+
+func TestCompileWarnsOnCaseDuplicateEmailKeys(t *testing.T) {
+	pol, warnings, err := Compile(nil, Legacy{UserMap: map[string]string{"ALICE@x.com": "viewer", "alice@x.com": "admin", "Sub": "admin", "sub": "viewer"}}, "https://idp")
+	require.NoError(t, err)
+	require.NotNil(t, pol)
+	require.Len(t, warnings, 1, "sub keys without @ are exact and never warned about")
+	require.Contains(t, warnings[0], "oidc.userMap")
+	require.Contains(t, warnings[0], "ALICE@x.com")
+
+	cfg := &PolicyConfig{Global: PolicyEntry{Users: []GrantEntry{{Key: "A@x.com", Grants: []string{"viewer"}}, {Key: "a@x.com", Grants: []string{"viewer"}}}}}
+	_, warnings, err = Compile(cfg, Legacy{}, "https://idp")
+	require.NoError(t, err)
+	require.Len(t, warnings, 1)
+	require.Contains(t, warnings[0], "permissions")
+}

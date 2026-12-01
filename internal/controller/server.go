@@ -165,6 +165,7 @@ type Server struct {
 	objectNow                     func() time.Time   // Test clock for cancelledRunObjectGrace; nil means time.Now.
 	cliRelay                      *cliRelayLimiters  // Per-IP limiters for the CLI relay routes.
 	bootstrapLimiter              *enrollmentLimiter // POST /api/v1/bootstrap budget (per client address).
+	webhookFailLimiter            *enrollmentLimiter // Failed /webhook/{name} verifications (per receiver and client address).
 	credentialTouches             *credentialTouchLimiter
 	kubernetesEnrollmentVerifiers map[string]KubernetesEnrollmentVerifier
 	cloudEnrollmentVerifiers      map[string]CloudEnrollmentVerifier
@@ -211,6 +212,7 @@ type Server struct {
 func NewServer(cfg Config, st store.Store) *Server {
 	s := &Server{cfg: cfg, store: st, r: chi.NewRouter(), shutdownCh: make(chan struct{}), claimedBy: newClaimedByCache(claimedByCacheCap), enrollmentLimiter: newEnrollmentLimiter(nil), objectLimiter: newStoreCredentialLimiter(cfg), cliRelay: newCLIRelayLimiters(), credentialTouches: newCredentialTouchLimiter(nil), kubernetesEnrollmentVerifiers: cfg.KubernetesEnrollmentVerifiers, storeCredentialClusters: cfg.StoreCredentialClusters}
 	s.bootstrapLimiter = newBootstrapLimiter()
+	s.webhookFailLimiter = newWebhookFailLimiter()
 	s.cloudEnrollmentVerifiers = defaultCloudEnrollmentVerifiers()
 	for provider, verifier := range cfg.CloudEnrollmentVerifiers {
 		s.cloudEnrollmentVerifiers[provider] = verifier
@@ -310,10 +312,17 @@ func (s *Server) SetKeyManager(km secrets.KeyManager) {
 // SetMetrics enables the /metrics endpoint and HTTP request instrumentation.
 func (s *Server) SetMetrics(m *metrics.Metrics) { s.metrics = m }
 
+// oidcRedirectFromHostWarning is logged once at startup when browser SSO is
+// configured without oidc.externalUrl. Operators grep for it; the docs quote it.
+const oidcRedirectFromHostWarning = "oidc: oidc.externalUrl is not set, so the browser sign-in redirect URI is built from the request Host over http; set oidc.externalUrl (UNIFIED_OIDC_EXTERNAL_URL) to the controller's public https URL in production"
+
 // SetOIDCConfig configures the OIDC provider settings. OIDC endpoints return 404 when nil.
 // When IssuerInternal is set, initializes a reverse proxy that forwards /dex/* to IssuerInternal.
 func (s *Server) SetOIDCConfig(cfg *OIDCConfig) {
 	s.oidcCfg = cfg
+	if cfg != nil && cfg.ClientSecret != "" && cfg.ExternalURL == "" {
+		slog.Warn(oidcRedirectFromHostWarning)
+	}
 	if cfg == nil || cfg.IssuerInternal == "" {
 		return
 	}

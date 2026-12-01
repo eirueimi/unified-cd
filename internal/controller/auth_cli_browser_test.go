@@ -675,7 +675,7 @@ func TestCLIBrowser_WebLoginUnchanged(t *testing.T) {
 	assert.Equal(t, "/ui/", rec.Header().Get("Location"))
 	var found bool
 	for _, c := range rec.Result().Cookies() {
-		if c.Name == sessionCookieName && c.Value != "" {
+		if isSessionCookieName(c.Name) && c.Value != "" {
 			found = true
 		}
 	}

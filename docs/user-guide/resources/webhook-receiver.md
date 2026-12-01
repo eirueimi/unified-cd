@@ -86,7 +86,8 @@ This only affects parsing (`unified-cli apply` / GitOps sync of a
 | Run created (`job` trigger) | `200` + run JSON |
 | AppSource re-sync scheduled (`appSource` trigger) | `202` + `{"appSource","status"}` |
 | Filters did not match (no run / no sync) | `204` |
-| Signature invalid or missing | `401` |
+| Signature invalid or missing | `401` (fixed body `signature verification failed`; the reason is in the controller log) |
+| A failed verification after too many failures from one client address on this receiver | `429` with `Retry-After` instead of `401` (20 failures, refilling 10 per minute, per receiver and address). A correctly signed delivery is never refused |
 | Required job param not produced by `paramsMapping`, or `appSource` not found | `400` (body names the cause) |
 
 ### Webhook endpoint

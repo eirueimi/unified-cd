@@ -11,11 +11,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/eirueimi/unified-cd/internal/secrets"
@@ -54,7 +56,47 @@ func (t *hostRewriteTransport) RoundTrip(req *http.Request) (*http.Response, err
 	return next.RoundTrip(req)
 }
 
-const sessionCookieName = "ucd_session"
+const (
+	// hostSessionCookieName is the session cookie name when cookies are Secure.
+	// The __Host- prefix makes the browser refuse a cookie set over plain HTTP
+	// or by a sibling subdomain.
+	hostSessionCookieName = "__Host-ucd_session"
+	// legacySessionCookieName is the pre-prefix name. It is still what is used
+	// with insecureCookies (the prefix requires Secure) and still read so that
+	// sessions issued before the upgrade survive it. Remove the legacy read
+	// after v0.24.
+	legacySessionCookieName = "ucd_session"
+)
+
+// sessionCookieName is the name the controller writes the session cookie under.
+func (s *Server) sessionCookieName() string {
+	if s.cfg.InsecureCookies {
+		return legacySessionCookieName
+	}
+	return hostSessionCookieName
+}
+
+// legacySessionAccepted reports whether a session found under the legacy
+// cookie name may be used. Every session this code issues with Secure cookies
+// is recorded with host_cookie = true and is only ever handed out as
+// __Host-ucd_session, so a legacy-named cookie for it was planted (a sibling
+// subdomain can set ucd_session, never __Host-ucd_session) and is refused.
+// Sessions of earlier releases (host_cookie = false, including those created
+// by not yet upgraded replicas during a rolling upgrade) are accepted. With
+// insecureCookies the legacy name is the primary name. Remove together with the
+// legacy read after v0.24.
+func (s *Server) legacySessionAccepted(sess *store.Session) bool {
+	return s.cfg.InsecureCookies || !sess.HostCookie
+}
+
+// requestSessionCookie returns the session cookie of a request: the prefixed
+// name first, then the legacy name (remove the legacy read after v0.24).
+func requestSessionCookie(r *http.Request) (*http.Cookie, error) {
+	if c, err := r.Cookie(hostSessionCookieName); err == nil && c.Value != "" {
+		return c, nil
+	}
+	return r.Cookie(legacySessionCookieName)
+}
 
 // sessionDuration is the idle window of a web session (see session_lifecycle.go).
 const sessionDuration = 24 * time.Hour
@@ -72,12 +114,44 @@ const (
 	errWebLoginBrowserMismatch = "sign-in was not started in this browser: open the web UI and sign in again in the same browser"
 )
 
-// sessionCookie builds the ucd_session cookie with the shared attributes.
+// Fixed web-login error bodies. The detail goes to the server log only.
+const (
+	msgOIDCProviderUnavailable   = "identity provider is unavailable"
+	msgTokenExchangeFailed       = "token exchange failed"
+	msgIDTokenVerificationFailed = "id_token verification failed"
+	msgClaimsParseFailed         = "id_token claims could not be read"
+	msgIdPRefusedSignIn          = "sign-in was refused by the identity provider"
+)
+
+// idpErrCodeRE matches an OAuth error code (RFC 6749 section 4.1.2.1) that is
+// safe to echo back to the browser.
+var idpErrCodeRE = regexp.MustCompile(`^[a-z_]{1,64}$`)
+
+// sanitizeLogValue truncates a caller-supplied string to max runes and replaces
+// control characters, so it cannot forge log lines.
+func sanitizeLogValue(v string, max int) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range v {
+		if n >= max {
+			b.WriteString("...")
+			break
+		}
+		if unicode.IsControl(r) {
+			r = ' '
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
+}
+
+// sessionCookie builds the session cookie with the shared attributes.
 // maxAge < 0 deletes the cookie (logout); maxAge == 0 omits Max-Age (login,
 // which uses Expires instead).
 func (s *Server) sessionCookie(value string, expires time.Time, maxAge int) *http.Cookie {
 	return &http.Cookie{
-		Name:     sessionCookieName,
+		Name:     s.sessionCookieName(),
 		Value:    value,
 		Path:     "/",
 		Expires:  expires,
@@ -436,7 +510,8 @@ func (s *Server) handleOIDCLogin(w http.ResponseWriter, r *http.Request) {
 
 	_, _, oauth2Cfg, err := s.oidcProvider(r.Context(), r.Host)
 	if err != nil {
-		http.Error(w, "OIDC provider error: "+err.Error(), http.StatusInternalServerError)
+		slog.Error("oidc login: provider discovery failed", "error", err)
+		http.Error(w, msgOIDCProviderUnavailable, http.StatusInternalServerError)
 		return
 	}
 
@@ -552,13 +627,25 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 	code := r.URL.Query().Get("code")
 	if code == "" {
+		if idpErr := r.URL.Query().Get("error"); idpErr != "" {
+			slog.Warn("oidc callback: the identity provider refused the sign-in",
+				"error", sanitizeLogValue(idpErr, 64),
+				"error_description", sanitizeLogValue(r.URL.Query().Get("error_description"), 256))
+			msg := msgIdPRefusedSignIn
+			if idpErrCodeRE.MatchString(idpErr) {
+				msg += " (" + idpErr + ")"
+			}
+			http.Error(w, msg, http.StatusBadRequest)
+			return
+		}
 		http.Error(w, "missing code", http.StatusBadRequest)
 		return
 	}
 
 	ctx, provider, oauth2Cfg, err := s.oidcProvider(r.Context(), r.Host)
 	if err != nil {
-		http.Error(w, "OIDC provider error: "+err.Error(), http.StatusInternalServerError)
+		slog.Error("oidc callback: provider discovery failed", "error", err)
+		http.Error(w, msgOIDCProviderUnavailable, http.StatusInternalServerError)
 		return
 	}
 
@@ -568,7 +655,8 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	oauthToken, err := oauth2Cfg.Exchange(ctx, code, exchangeOpts...)
 	if err != nil {
-		http.Error(w, "token exchange failed: "+err.Error(), http.StatusBadRequest)
+		slog.Warn("oidc callback: token exchange failed", "error", err)
+		http.Error(w, msgTokenExchangeFailed, http.StatusBadRequest)
 		return
 	}
 
@@ -582,7 +670,8 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		claims, err = s.verifyIDTokenHook(ctx, rawIDToken, s.oidcCfg.ClientID)
 		if err != nil {
 			reportAuthFailure(s.store, r, "oidc-callback", "id_token_verification_failed")
-			http.Error(w, "id_token verification failed: "+err.Error(), http.StatusUnauthorized)
+			slog.Warn("oidc callback: id_token verification failed", "error", err)
+			http.Error(w, msgIDTokenVerificationFailed, http.StatusUnauthorized)
 			return
 		}
 	} else {
@@ -590,11 +679,13 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		idToken, err := verifier.Verify(ctx, rawIDToken)
 		if err != nil {
 			reportAuthFailure(s.store, r, "oidc-callback", "id_token_verification_failed")
-			http.Error(w, "id_token verification failed: "+err.Error(), http.StatusUnauthorized)
+			slog.Warn("oidc callback: id_token verification failed", "error", err)
+			http.Error(w, msgIDTokenVerificationFailed, http.StatusUnauthorized)
 			return
 		}
 		if err := idToken.Claims(&claims); err != nil {
-			http.Error(w, "claims parse error: "+err.Error(), http.StatusInternalServerError)
+			slog.Error("oidc callback: id_token claims could not be parsed", "error", err)
+			http.Error(w, msgClaimsParseFailed, http.StatusInternalServerError)
 			return
 		}
 	}
@@ -821,7 +912,7 @@ func (s *Server) completeOIDCLogin(ctx context.Context, claims map[string]any, r
 func (s *Server) createSessionWithRefreshToken(ctx context.Context, accountID, tokenHash, sub, email, role string, claims []string, refreshToken string, expiresAt, absoluteExpiresAt, lastVerifiedAt time.Time) (*store.Session, error) {
 	// Empty slices, not nil: pgx encodes a nil []byte as SQL NULL, and both
 	// refresh-token columns are NOT NULL. `''::bytea` is a valid non-null value.
-	sess, err := s.store.CreateSession(ctx, accountID, tokenHash, sub, email, role, claims, []byte{}, []byte{}, expiresAt, absoluteExpiresAt, lastVerifiedAt)
+	sess, err := s.store.CreateSession(ctx, accountID, tokenHash, sub, email, role, claims, []byte{}, []byte{}, expiresAt, absoluteExpiresAt, lastVerifiedAt, !s.cfg.InsecureCookies)
 	if err != nil {
 		return nil, fmt.Errorf("create session: %w", err)
 	}
@@ -841,13 +932,23 @@ func (s *Server) createSessionWithRefreshToken(ctx context.Context, accountID, t
 
 // handleLogout deletes the session and clears the Cookie.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if cookie, err := r.Cookie(sessionCookieName); err == nil {
-		hash := HashToken(cookie.Value)
-		if sess, _ := s.store.GetSessionByHash(r.Context(), hash); sess != nil {
-			_ = s.store.DeleteSession(r.Context(), sess.ID)
+	// Delete the session behind every session cookie the browser sent (the
+	// prefixed one and the legacy one), then clear both names.
+	for _, name := range []string{hostSessionCookieName, legacySessionCookieName} {
+		if cookie, err := r.Cookie(name); err == nil && cookie.Value != "" {
+			hash := HashToken(cookie.Value)
+			if sess, _ := s.store.GetSessionByHash(r.Context(), hash); sess != nil {
+				_ = s.store.DeleteSession(r.Context(), sess.ID)
+			}
 		}
 	}
-	http.SetCookie(w, s.sessionCookie("", time.Time{}, -1))
+	for _, name := range []string{hostSessionCookieName, legacySessionCookieName} {
+		c := s.sessionCookie("", time.Time{}, -1)
+		c.Name = name
+		// The __Host- prefix requires Secure; the legacy name follows the setting.
+		c.Secure = name == hostSessionCookieName || !s.cfg.InsecureCookies
+		http.SetCookie(w, c)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

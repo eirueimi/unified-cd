@@ -653,7 +653,7 @@ type Store interface {
 	SetAdminEnabledUntil(ctx context.Context, t time.Time) error
 
 	// Sessions
-	CreateSession(ctx context.Context, accountID, tokenHash, sub, email, role string, claims []string, refreshDEK, refreshCT []byte, expiresAt, absoluteExpiresAt, lastVerifiedAt time.Time) (*Session, error)
+	CreateSession(ctx context.Context, accountID, tokenHash, sub, email, role string, claims []string, refreshDEK, refreshCT []byte, expiresAt, absoluteExpiresAt, lastVerifiedAt time.Time, hostCookie bool) (*Session, error)
 	GetSessionByHash(ctx context.Context, tokenHash string) (*Session, error)
 	UpdateSessionExpiry(ctx context.Context, id string, refreshDEK, refreshCT []byte, expiresAt time.Time) error
 	// ClaimSessionRefresh, CompleteSessionRefresh and DeleteExpiredSessions implement the
@@ -799,6 +799,8 @@ type Session struct {
 	LastVerifiedAt time.Time
 	LastUsedAt     *time.Time
 	CreatedAt      time.Time
+	// HostCookie is true when the session was issued under the __Host- cookie name; a legacy-named cookie is then not accepted for it.
+	HostCookie bool
 }
 
 // ClaimedRun holds a Run that has been claimed by an agent.

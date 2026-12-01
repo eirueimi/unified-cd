@@ -120,8 +120,24 @@ func authenticate(t *testing.T, s *Server, token, sessionToken string) (Principa
 // human account of sub (created on demand).
 func addSession(t *testing.T, st store.Store, sessionToken, sub, email, role string, claims []string) {
 	t.Helper()
+	addSessionHostCookie(t, st, sessionToken, sub, email, role, claims, false)
+}
+
+// addSessionHostCookie is addSession with an explicit host_cookie flag
+// (true: issued under the __Host- cookie name, false: a pre-migration session).
+func addSessionHostCookie(t *testing.T, st store.Store, sessionToken, sub, email, role string, claims []string, hostCookie bool) {
+	t.Helper()
 	acct := addHumanAccount(t, st, sub, email, claims)
 	_, err := st.CreateSession(context.Background(), acct.ID, HashToken(sessionToken), sub, email, role, claims,
-		[]byte("dek"), []byte("ct"), time.Now().Add(20*time.Hour), time.Now().Add(7*24*time.Hour), time.Now())
+		[]byte("dek"), []byte("ct"), time.Now().Add(20*time.Hour), time.Now().Add(7*24*time.Hour), time.Now(), hostCookie)
 	require.NoError(t, err)
 }
+
+// isSessionCookieName reports whether name is a session cookie name, prefixed
+// or legacy.
+func isSessionCookieName(name string) bool {
+	return name == hostSessionCookieName || name == legacySessionCookieName
+}
+
+// sessionCookieName is the name tests send the session cookie under.
+const sessionCookieName = hostSessionCookieName

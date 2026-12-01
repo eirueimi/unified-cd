@@ -44,7 +44,7 @@ func (f *browserFixture) webCallback(s *Server, state string, cookie *http.Cooki
 
 func hasSessionCookie(rec *httptest.ResponseRecorder) bool {
 	for _, c := range rec.Result().Cookies() {
-		if c.Name == sessionCookieName && c.Value != "" {
+		if isSessionCookieName(c.Name) && c.Value != "" {
 			return true
 		}
 	}
@@ -121,6 +121,15 @@ func TestWebLogin_CorrectCookieSucceedsAndIsCleared(t *testing.T) {
 	require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
 	assert.Equal(t, "/ui/", rec.Header().Get("Location"))
 	assert.True(t, hasSessionCookie(rec))
+	for _, c := range rec.Result().Cookies() {
+		if isSessionCookieName(c.Name) && c.Value != "" {
+			assert.Equal(t, hostSessionCookieName, c.Name)
+			sess, err := f.st.GetSessionByHash(t.Context(), HashToken(c.Value))
+			require.NoError(t, err)
+			require.NotNil(t, sess)
+			assert.True(t, sess.HostCookie, "a session issued under the __Host- name is recorded as such")
+		}
+	}
 	var cleared bool
 	for _, c := range rec.Result().Cookies() {
 		if c.Name == cookie.Name {
@@ -258,4 +267,39 @@ func TestWebLogin_StateWithoutBindingHashIsRefused(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.Contains(t, rec.Body.String(), errWebLoginBrowserMismatch)
 	assert.Equal(t, 0, f.idpTokenCalls())
+}
+
+func TestWebLogin_IdPErrorAnswersFixedMessage(t *testing.T) {
+	f := newBrowserFixture(t, true)
+	loc, cookie := f.webLoginStart(t, f.s)
+	rec := f.webCallback(f.s, loc.Query().Get("state"), cookie, "&error=access_denied&error_description="+url.QueryEscape("user said no\nsecret-detail"))
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), msgIdPRefusedSignIn)
+	assert.Contains(t, rec.Body.String(), "access_denied")
+	assert.NotContains(t, rec.Body.String(), "secret-detail", "the description is logged, never echoed")
+	assert.Equal(t, 0, f.idpTokenCalls())
+}
+
+func TestWebLogin_IdPErrorCodeEchoedOnlyWhenWellFormed(t *testing.T) {
+	f := newBrowserFixture(t, true)
+	loc, cookie := f.webLoginStart(t, f.s)
+	rec := f.webCallback(f.s, loc.Query().Get("state"), cookie, "&error="+url.QueryEscape("<script>alert(1)</script>"))
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, msgIdPRefusedSignIn+"\n", rec.Body.String())
+}
+
+func TestWebLogin_TokenExchangeFailureHidesDetail(t *testing.T) {
+	f := newBrowserFixture(t, true)
+	f.idp.tokenFn = func(url.Values) (int, any) {
+		return 400, map[string]any{"error": "invalid_grant", "error_description": "internal-idp-detail"}
+	}
+	loc, cookie := f.webLoginStart(t, f.s)
+	rec := f.webCallback(f.s, loc.Query().Get("state"), cookie, "&code=idp-code")
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, msgTokenExchangeFailed+"\n", rec.Body.String())
+}
+
+func TestSanitizeLogValue(t *testing.T) {
+	assert.Equal(t, "a b c", sanitizeLogValue("a\nb\rc", 64))
+	assert.Equal(t, "abc...", sanitizeLogValue("abcdef", 3))
 }

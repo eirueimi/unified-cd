@@ -25,7 +25,7 @@ func (f *browserFixture) lifecycleLogin(t *testing.T) (*http.Cookie, *store.Sess
 	rec := f.webCallback(f.s, loc.Query().Get("state"), bind, "&code=idp-code")
 	require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
 	for _, c := range rec.Result().Cookies() {
-		if c.Name == sessionCookieName && c.Value != "" {
+		if isSessionCookieName(c.Name) && c.Value != "" {
 			return c, f.session(t, c)
 		}
 	}
@@ -258,7 +258,7 @@ func TestSession_PastAbsoluteDeadlineIsExpiredAndDeleted(t *testing.T) {
 	st := f.st.Store
 	require.NoError(t, st.DeleteSession(context.Background(), sess.ID))
 	_, err := st.CreateSession(context.Background(), sess.AccountID, HashToken(cookie.Value), sess.Sub, sess.Email, sess.Role, sess.Claims,
-		sess.RefreshTokenDEK, sess.RefreshTokenCT, time.Now().Add(20*time.Hour), time.Now().Add(-time.Minute), time.Now())
+		sess.RefreshTokenDEK, sess.RefreshTokenCT, time.Now().Add(20*time.Hour), time.Now().Add(-time.Minute), time.Now(), false)
 	require.NoError(t, err)
 
 	assert.Equal(t, http.StatusUnauthorized, requestWith(t, f.s, cookie))
@@ -530,7 +530,7 @@ func TestRunSessionSweeper_DeletesExpiredSessionsOnly(t *testing.T) {
 	ctx := context.Background()
 	mk := func(hash string, idle, abs, verified time.Duration) {
 		_, err := f.st.CreateSession(ctx, sess.AccountID, hash, sess.Sub, sess.Email, sess.Role, sess.Claims, []byte{}, []byte{},
-			time.Now().Add(idle), time.Now().Add(abs), time.Now().Add(verified))
+			time.Now().Add(idle), time.Now().Add(abs), time.Now().Add(verified), false)
 		require.NoError(t, err)
 	}
 	mk("idle-expired", -time.Minute, time.Hour, 0)
