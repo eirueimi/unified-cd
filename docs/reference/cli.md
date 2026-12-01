@@ -1111,11 +1111,16 @@ unified-cli login --server http://unified-cd.example.com
 On success, the verifiable id_token (JWT) is written to the `token` field of
 `~/.config/unified-cd/config.yaml`, and its expiry (the token's `exp`) is printed to
 stdout. If the IdP issued a refresh token, it is saved too and the CLI refreshes the
-id_token automatically: before each command, a token that expires within 60 seconds
-is refreshed first (never when the token comes from `--token` / `UNIFIED_TOKEN`, or
-when `--server` / `UNIFIED_SERVER` differs from the server stored in the config). A
+id_token automatically: before each command, and before each request of a long-running
+command such as `run trigger --wait` or `logs -f`, a token that expires within 60
+seconds is refreshed first (at most once per 30 seconds, so a token the IdP issues with a very short lifetime does not
+cause a refresh on every request). A `GET` or `HEAD` without a body that still gets `401` is refreshed and retried
+once; a `POST`, `PUT`, `PATCH` or `DELETE` is never retried. The CLI never refreshes a token that comes from `--token` /
+`UNIFIED_TOKEN` or a personal access token, nor when `--server` / `UNIFIED_SERVER` differs from the server stored in the
+config. Refreshes read the config file first, so a running command picks up a login done in another terminal at its next
+refresh and continues as that identity. A
 failed refresh prints `token refresh failed: <reason>; run "unified-cli login" again`
-once to stderr and the command still runs. If the IdP issued no refresh token, `login`
+once to stderr and the command still runs (with the old token). If the IdP issued no refresh token, `login`
 prints `the identity provider issued no refresh token; you will need to log in again
 when the token expires` (Dex default lifetime: about 24 hours; Google's is expected to be about 1 hour, not verified);
 re-run `login` when the token expires. If the server has no SSO configured, `login`

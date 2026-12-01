@@ -56,6 +56,8 @@ type fakeSSO struct {
 	rotate       bool
 	failCode     string // when set, the IdP/relay answers 400 with this error
 	newExp       time.Time
+	delay        time.Duration    // optional latency of IdP/relay answers
+	handle       http.HandlerFunc // optional controller routes for paths the fake does not know
 }
 
 func newFakeSSO(t *testing.T) *fakeSSO {
@@ -82,6 +84,10 @@ func newFakeSSO(t *testing.T) *fakeSSO {
 				return api.CLITokenResponse{IDToken: id, RefreshToken: rt, Expiry: f.newExp}
 			}, func(code string) any { return api.CLIOAuthError{Error: code} })
 		default:
+			if f.handle != nil {
+				f.handle(w, r)
+				return
+			}
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
@@ -90,6 +96,10 @@ func newFakeSSO(t *testing.T) *fakeSSO {
 }
 
 func (f *fakeSSO) answer(w http.ResponseWriter, presented string, ok func(id, rt string) any, bad func(code string) any) {
+	f.mu.Lock()
+	d := f.delay
+	f.mu.Unlock()
+	time.Sleep(d)
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")

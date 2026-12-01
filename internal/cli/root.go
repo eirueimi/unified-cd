@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"time"
 
@@ -53,7 +54,7 @@ func NewRoot() *cobra.Command {
 	// resolve is the single place commands obtain their Config. It also
 	// refreshes a stored SSO token that is about to expire (never one from
 	// --token or $UNIFIED_TOKEN), warning once on failure.
-	var refreshWarned bool
+	var refreshWarned, renewInstalled bool
 	rootCtx := context.Background()
 	resolve := func() (Config, error) {
 		c, err := resolveWith(true)
@@ -70,6 +71,14 @@ func NewRoot() *cobra.Command {
 		if warn.Len() > 0 {
 			refreshWarned = true
 			_, _ = os.Stderr.Write(warn.Bytes())
+			return c, nil
+		}
+		// Keep the login token fresh for long-running commands (--wait, logs
+		// -f, ...) that outlive the id_token. Never for --token/$UNIFIED_TOKEN
+		// or a PAT (no refresh token).
+		if !overridden && c.RefreshToken != "" && !renewInstalled {
+			renewInstalled = true
+			http.DefaultClient.Transport = newRenewingTransport(http.DefaultClient.Transport, path, c, os.Stderr)
 		}
 		return c, nil
 	}

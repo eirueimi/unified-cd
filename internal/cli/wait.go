@@ -71,8 +71,8 @@ func isCancellationErr(err error) bool {
 
 // waitForRun blocks until runID reaches a terminal status, then returns nil on
 // Succeeded or an *ExitError (with a distinct code) otherwise. When follow is
-// true it streams the run's step logs to outW/errW while waiting (via the
-// server's SSE events endpoint); otherwise it polls the run status every
+// true it streams the run's step logs to outW/errW while waiting (by
+// polling GET /logs?after=N); otherwise it polls the run status every
 // runWaitPollInterval. A non-zero timeout bounds the wait; a timeout returns an
 // *ExitError with code 124 (mirroring GNU `timeout`).
 func waitForRun(ctx context.Context, cfg Config, httpClient *http.Client, runID string, timeout time.Duration, follow bool, outW, errW io.Writer) error {

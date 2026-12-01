@@ -124,6 +124,10 @@ func stubBrowser(t *testing.T) *string {
 
 func runLoginCmd(t *testing.T, args ...string) (stdout, stderr string, err error) {
 	// Run under the root command so the persistent --config flag exists.
+	// Commands may wrap http.DefaultClient.Transport (headers, token renewal);
+	// restore it so later tests do not inherit this run's wrappers.
+	prev := http.DefaultClient.Transport
+	t.Cleanup(func() { http.DefaultClient.Transport = prev })
 	cmd := NewRoot()
 	var out, errb bytes.Buffer
 	cmd.SetOut(&out)
