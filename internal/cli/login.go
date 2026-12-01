@@ -165,10 +165,12 @@ func newLoginCmd() *cobra.Command {
 			}
 
 			// Save the verifiable id_token (JWT) for server API authentication.
-			// access_token cannot be used for verification because its aud differs depending on the Dex implementation.
+			// The controller accepts only an id_token as a Bearer credential for
+			// SSO (never the access token), so a response without one cannot
+			// produce a usable login.
 			apiToken, _ := token.Extra("id_token").(string)
 			if apiToken == "" {
-				apiToken = token.AccessToken
+				return errNoIDToken
 			}
 
 			// Expiry is the id_token's exp, never the access token's.
@@ -422,7 +424,13 @@ func relayDeviceLogin(ctx context.Context, cmd *cobra.Command, serverURL, config
 	}
 }
 
+// errNoIDToken is returned when an IdP completes a login without an id_token.
+var errNoIDToken = errors.New("login failed: the identity provider returned no id_token. unified-cd authenticates with the id_token, not the access token; check that the openid scope is requested and allowed for this client (oidc.scopes) and that the issuer is an OpenID Connect provider")
+
 func finishRelayLogin(cmd *cobra.Command, serverURL, configPath string, tok api.CLITokenResponse) error {
+	if tok.IDToken == "" {
+		return errNoIDToken
+	}
 	if err := persistLogin(configPath, serverURL, tok, "device", true); err != nil {
 		return err
 	}

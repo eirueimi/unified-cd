@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -368,4 +369,51 @@ func TestLogin_Direct_LegacyVerificationURLKey(t *testing.T) {
 	out := directDeviceLogin(t, `{"device_code":"dc","user_code":"AB-CD","verification_url":"%s/legacy","expires_in":600,"interval":1}`)
 	assert.Contains(t, out, "/legacy\n")
 	assert.Contains(t, out, "enter the code AB-CD")
+}
+
+// An IdP token response without an id_token (no openid scope, or not an OIDC
+// provider) must fail the login: the access token is not accepted as an API
+// credential by the controller, so saving it would report "Logged in" and then
+// fail every call with 401.
+func TestLogin_Direct_NoIDToken_FailsWithoutSaving(t *testing.T) {
+	var idp *httptest.Server
+	idp = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/.well-known/openid-configuration":
+			_, _ = w.Write([]byte(`{"device_authorization_endpoint":"` + idp.URL + `/device","token_endpoint":"` + idp.URL + `/token"}`))
+		case "/device":
+			_, _ = w.Write([]byte(`{"device_code":"dc","user_code":"UC","verification_uri":"` + idp.URL + `/v","expires_in":600,"interval":1}`))
+		case "/token":
+			_, _ = w.Write([]byte(`{"access_token":"ya29.opaque","token_type":"Bearer","expires_in":3600}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer idp.Close()
+	ctl := httptest.NewServer(http.NotFoundHandler())
+	defer ctl.Close()
+
+	path := filepath.Join(t.TempDir(), "cfg.yaml")
+	stdout, _, err := runLoginCmd(t, "--server", ctl.URL, "--issuer", idp.URL, "--client-id", "mine", "--config", path)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no id_token")
+	assert.Contains(t, err.Error(), "openid")
+	assert.NotContains(t, stdout, "Logged in")
+	cfg, _ := LoadConfig(path)
+	assert.Empty(t, cfg.Token)
+}
+
+// The relay path applies the same rule: a relayed token response without an
+// id_token must not be saved.
+func TestFinishRelayLogin_NoIDToken_Fails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cfg.yaml")
+	cmd := &cobra.Command{}
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	err := finishRelayLogin(cmd, "http://ctl.invalid", path, api.CLITokenResponse{RefreshToken: "r"})
+	require.ErrorIs(t, err, errNoIDToken)
+	assert.NotContains(t, out.String(), "Logged in")
+	cfg, _ := LoadConfig(path)
+	assert.Empty(t, cfg.Token)
 }

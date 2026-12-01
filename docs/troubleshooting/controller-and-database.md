@@ -201,6 +201,7 @@ One of these appears with `unified-cli login`, `login --browser`, or any command
 
 - `token refresh failed: <reason>; run "unified-cli login" again` (stderr; the command still runs with the old token and then usually gets `server: unauthorized`)
 - `the identity provider issued no refresh token; you will need to log in again when the token expires` (stderr after `login`)
+- `login failed: the identity provider returned no id_token. ...` (`login`, device flow): the IdP completed the login but sent only an access token. unified-cd authenticates with the id_token and never accepts an access token, so the login fails instead of saving a credential that would be rejected with 401. Check that the `openid` scope is requested (do not drop it from `oidc.scopes`) and that the issuer is an OpenID Connect provider, not a plain OAuth 2.0 one (GitHub, for example, needs Dex in front)
 - `this server does not support browser login for the CLI; upgrade the controller or use the device flow`
 - `browser login is not configured on this server`
 - `browser login failed: server returned 503: browser login requires the controller key manager`
