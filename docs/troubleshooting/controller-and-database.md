@@ -207,6 +207,34 @@ The web login is bound to the browser that started it: `/api/v1/auth/oidc-login`
 
 Open the web UI on the `oidc.externalUrl` host, click "Login with SSO" and finish the IdP login in the same browser tab. Retry once the rollout has finished. See [Authentication: Web UI login](../operator-manual/authentication.md#web-ui-login-browser-sso).
 
+## Web SSO users are signed out or session refresh fails
+
+**Symptom**
+
+- Browser users are asked to sign in again after a few days even though they use the web UI every day.
+- API calls from the browser return `401 unauthorized` or `401 session refresh failed`.
+- The controller log contains one of these (fixed text, safe to grep or alert on):
+  - `WARN oidc: could not refresh a web session at the identity provider; the session is kept and the refresh is retried later`
+  - `ERROR oidc: the identity provider rejected the controller's client while refreshing a web session; the session is kept (check oidc.clientId and oidc.clientSecret)`
+  - `INFO oidc: the identity provider no longer accepts a session's refresh token; the session was ended and the user must sign in again`
+
+**Cause**
+
+A web session ends at the first of: its **absolute lifetime** (`oidc.sessionMaxLifetime`, 7 days by default, counted from login and never extended by activity), 24 hours without a refresh, or a refresh token the IdP refuses. A sign-in after 7 days is therefore expected, not a fault. Sessions created before upgrading to the version with this setting got a 7-day deadline from their login time. A session whose IdP issued no refresh token ends 24 hours after login.
+
+The log lines mean:
+
+- The `WARN` line: the refresh at the IdP failed for a reason other than a dead token (network, timeout, `5xx`, discovery). The session is kept and the request is served; the controller tries again no sooner than a minute later. It repeats while the IdP is unreachable, and users are signed out only if that lasts until the session's idle expiry. The log fields name the session ID and the reason (`network`, `discovery`, `idp`, `claim`).
+- The `ERROR` line: the IdP rejected the controller's own client (`invalid_client` or `unauthorized_client`), usually a wrong or rotated `oidc.clientSecret`, or a disabled client at the IdP. Sessions are kept, so existing users keep working until their idle expiry, and then cannot sign in either.
+- The `INFO` line and `401 session refresh failed`: the IdP answered `invalid_grant` (the refresh token expired, was revoked, or was used twice by something else), or the stored token could not be decrypted (for example after the controller key changed). That one user signs in again.
+
+**Fix**
+
+- To keep users signed in longer, raise `oidc.sessionMaxLifetime` (or `UNIFIED_OIDC_SESSION_MAX_LIFETIME`) and restart; it applies to new logins. Check the IdP's own refresh token lifetime, which also limits the session (some IdPs expire an unused refresh token after a few days).
+- For the `WARN` line, check that the controller can reach `oidc.issuer` (or `oidc.issuerInternal`) and that the IdP is healthy.
+- For the `ERROR` line, correct `oidc.clientId` and `oidc.clientSecret`, restart, and check the client at the IdP.
+- If sessions end after 24 hours, check that the IdP issues a refresh token for the web client (Dex needs `offline_access` in `oidc.scopes`; Google needs `authParams: {access_type: offline}`). See [Identity providers](../operator-manual/identity-providers.md).
+
 ## CLI login and token refresh problems
 
 **Symptom**

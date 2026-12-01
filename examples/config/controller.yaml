@@ -83,6 +83,10 @@ agentAuth:
 #   # extra scope. For Dex use [openid, email, profile, groups, offline_access]:
 #   # Dex issues a refresh token only for offline_access. openid is added if missing. Env: UNIFIED_OIDC_SCOPES (comma-separated).
 #   # scopes: [openid, email, profile]
+#   # Optional: absolute lifetime of a web session (default 168h = 7 days, minimum 1h). A session
+#   # also expires after 24h without a request; a request refreshes it at the IdP when less than 12h
+#   # of that idle window remain, but never beyond this limit. Env: UNIFIED_OIDC_SESSION_MAX_LIFETIME.
+#   # sessionMaxLifetime: 168h
 #   # Optional, additive: grants on top of the roleMap/userMap/defaultRole role.
 #   # Values are a role name, a permission name, or a list mixing both.
 #   # Config file only (no env var); requires oidc.issuer.

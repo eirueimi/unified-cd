@@ -340,14 +340,47 @@ so the callback may reach a different replica than the login. IdPs without PKCE 
 parameters; there is no setting. Because the cookie is host-only, open the web UI on the host of
 `oidc.externalUrl` (see [Cookie names and the host you open](#cookie-names-and-the-host-you-open)).
 
-Sessions are valid for 24 hours; they are silently refreshed via the refresh token
-when less than 5 minutes remain. Logout via `POST /api/v1/auth/logout`.
+A session has two limits, both kept in PostgreSQL so any replica can serve it:
+
+- **Idle window: 24 hours.** When the IdP issued a refresh token at login, a request that arrives with less
+  than 12 hours of the window left refreshes the session at the IdP (a silent refresh) and moves the window to
+  24 hours from that moment. A user who works in the web UI at least once a day is never asked to sign in
+  again before the absolute lifetime ends.
+- **Absolute lifetime: `oidc.sessionMaxLifetime`** (default `168h`, 7 days; at least `1h`; env
+  `UNIFIED_OIDC_SESSION_MAX_LIFETIME`). No refresh moves it. At login time plus this value the session ends and
+  the next request gets `401`, after which the web UI sends the user to sign in again. The `ucd_session` cookie
+  is set to expire at the same moment, so the browser drops it then and not earlier. The server, not the
+  cookie, decides whether a session is valid.
+
+A session whose IdP issued no refresh token cannot be re-checked at the IdP, so it is never extended: it ends 24
+hours after login (see [Identity providers](identity-providers.md) for the settings that make each IdP issue one).
+Expired sessions are deleted when a request finds them and by an hourly sweep on every replica.
+
+A failed silent refresh does not end the session unless the IdP says the refresh token is dead. The IdP answering
+`invalid_grant` (the token expired or was revoked) or a stored token that cannot be decrypted ends the session
+with `401 session refresh failed`. Any other failure, such as a network error, a timeout, a `5xx` or a discovery
+failure, keeps the session: the request is served from the session as it is, the controller logs
+`oidc: could not refresh a web session at the identity provider; the session is kept and the refresh is retried later`
+at `WARN`, and the next attempt waits at least a minute. If the IdP rejects the controller's own client
+(`invalid_client`, `unauthorized_client`) the session is also kept and the controller logs
+`oidc: the identity provider rejected the controller's client while refreshing a web session; the session is kept (check oidc.clientId and oidc.clientSecret)`
+at `ERROR`. A kept session still ends at its idle expiry, so an IdP that stays down for the rest of the window
+signs users out. Only one replica refreshes a given session at a time (a claim in PostgreSQL), so a refresh
+token that the IdP rotates on every use is not spent twice. See
+[Troubleshooting](../troubleshooting/controller-and-database.md#web-sso-users-are-signed-out-or-session-refresh-fails).
+
+Logout via `POST /api/v1/auth/logout`.
 
 A session stores the caller's `rolesClaim` values (groups) captured at login, not a fixed role.
 Permissions are recomputed from those stored claims and the **current** config on every request,
 so editing `roleMap` / `userMap` / `permissions` affects live sessions after a controller restart
-without a re-login. The stored claims are updated on silent refresh when the refreshed id_token
-carries the roles claim. Group changes at the IdP therefore appear at the next login or refresh.
+without a re-login. The stored claims are replaced on every silent refresh from the refreshed id_token: a token
+without the roles claim means the user has no groups, so a removed membership does not live on in the session
+(the user is then refused with `forbidden: no role assigned`). Two cases keep the stored claims instead: the IdP
+signalled a groups overage (see [Identity providers](identity-providers.md), Entra ID), where it withheld the
+groups rather than the user having none, and a refresh response with no id_token or one that does not verify.
+Group changes at the IdP therefore appear at the next login or refresh, which is at most once per 12 hours of idle
+window for an active user.
 The session belongs to the person's human account; a disabled account is refused with `forbidden: account disabled`.
 
 The Web UI reads the caller's effective permissions from `GET /api/v1/auth/me`, which answers
