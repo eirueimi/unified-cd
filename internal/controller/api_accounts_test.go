@@ -43,6 +43,7 @@ func TestAccountsListAndDisable(t *testing.T) {
 	assert.Equal(t, "h@example.com", h.Email)
 	assert.False(t, h.Disabled)
 	assert.Equal(t, 1, h.PATCount)
+	assert.NotEmpty(t, h.Issuer, "a human account reports the issuer it is bound to")
 	assert.Equal(t, 1, byName[testAdminAccount].PATCount)
 	assert.Equal(t, 0, byName[authz.BuiltinAdminAccount].PATCount)
 

@@ -43,7 +43,7 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, api.Account{
 			ID: a.ID, Kind: a.Kind, Name: name, Email: a.Email, Disabled: a.DisabledAt != nil,
-			CreatedAt: a.CreatedAt, LastSeenAt: a.LastSeenAt, PATCount: counts[a.ID],
+			CreatedAt: a.CreatedAt, LastSeenAt: a.LastSeenAt, PATCount: counts[a.ID], Issuer: a.OIDCIssuer,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)

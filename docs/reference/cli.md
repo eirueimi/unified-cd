@@ -748,7 +748,7 @@ List accounts, and disable or enable human accounts. Needs the `account.manage` 
 unified-cli account list [--kind human|service]
 ```
 
-Prints `ID KIND NAME EMAIL DISABLED LAST SEEN`. A human account's name is its email (or `sub`); a service account's name is its name in `serviceAccounts`.
+Prints `ID KIND NAME EMAIL DISABLED LAST SEEN ISSUER`. ISSUER is the OIDC issuer a human account is bound to (`-` for a service account). See [Switching identity providers](../operator-manual/authentication.md#switching-identity-providers). A human account's name is its email (or `sub`); a service account's name is its name in `serviceAccounts`.
 
 ### account disable / enable
 

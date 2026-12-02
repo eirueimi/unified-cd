@@ -509,6 +509,9 @@ type Account struct {
 	CreatedAt  time.Time  `json:"createdAt"`
 	LastSeenAt *time.Time `json:"lastSeenAt,omitempty"`
 	PATCount   int        `json:"patCount"`
+	// Issuer is the OIDC issuer a human account is bound to; empty for a
+	// service account or a legacy row not yet seen since the binding.
+	Issuer string `json:"issuer,omitempty"`
 }
 
 // PATMeta is the metadata for a PAT (does not include the token hash).

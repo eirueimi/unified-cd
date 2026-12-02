@@ -75,13 +75,17 @@ func newAccountListCmd(resolve func() (Config, error), httpClient *http.Client, 
 				return err
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 8, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tKIND\tNAME\tEMAIL\tDISABLED\tLAST SEEN")
+			fmt.Fprintln(tw, "ID\tKIND\tNAME\tEMAIL\tDISABLED\tLAST SEEN\tISSUER")
 			for _, a := range list {
 				seen := "-"
 				if a.LastSeenAt != nil {
 					seen = a.LastSeenAt.Format(time.DateOnly)
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%t\t%s\n", a.ID, a.Kind, a.Name, a.Email, a.Disabled, seen)
+				issuer := a.Issuer
+				if issuer == "" {
+					issuer = "-"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%t\t%s\t%s\n", a.ID, a.Kind, a.Name, a.Email, a.Disabled, seen, issuer)
 			}
 			return tw.Flush()
 		},

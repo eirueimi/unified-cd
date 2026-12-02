@@ -126,6 +126,9 @@ type OIDCConfig struct {
 	AuthParams map[string]string
 	// Scopes overrides the requested OIDC scopes when non-empty (see oidcScopes).
 	Scopes []string
+	// AdoptIssuers are former issuers whose human accounts may be rebound to
+	// Issuer on their next login (see store.UpsertHumanAccount).
+	AdoptIssuers []string
 	// SessionMaxLifetime is the absolute lifetime of a web session; zero means
 	// config.DefaultSessionMaxLifetime.
 	SessionMaxLifetime time.Duration
@@ -155,6 +158,7 @@ type Server struct {
 	gitCreds                      *GitCredentialResolver  // GitHub App job tokens; nil = not configured.
 	oidcCfg                       *OIDCConfig             // OIDC endpoints return 404 when nil.
 	overageWarn                   overageLimiter          // Rate-limits the bearer-path groups overage warning.
+	issuerWarn                    overageLimiter          // Rate-limits the account issuer-mismatch warning.
 	dexProxy                      *httputil.ReverseProxy  // /dex/* returns 404 when nil.
 	uiProxy                       *httputil.ReverseProxy  // /ui/* returns 404 when nil (when WebDir is not set).
 	metrics                       *metrics.Metrics        // nil = middleware no-ops and /metrics returns 404.

@@ -305,7 +305,7 @@ func TestMigration040SessionHostCookie(t *testing.T) {
 func TestMigration041AccountEmailVerifiedUpDown(t *testing.T) {
 	pg := NewTestPostgres(t)
 	ctx := context.Background()
-	a, err := pg.UpsertHumanAccount(ctx, "s41", "", "e@example.com", true, nil)
+	a, err := pg.UpsertHumanAccount(ctx, "s41", "", nil, "e@example.com", true, nil)
 	require.NoError(t, err)
 	require.True(t, a.EmailVerified)
 
@@ -333,15 +333,15 @@ func TestMigration041AccountEmailVerifiedUpDown(t *testing.T) {
 func TestGetHumanAccountByEmailPrefersEnabledThenRecent(t *testing.T) {
 	pg := NewTestPostgres(t)
 	ctx := context.Background()
-	old, err := pg.UpsertHumanAccount(ctx, "old", "", "same@example.com", false, nil)
+	old, err := pg.UpsertHumanAccount(ctx, "old", "", nil, "same@example.com", false, nil)
 	require.NoError(t, err)
-	_, err = pg.UpsertHumanAccount(ctx, "new", "", "same@example.com", true, nil)
+	_, err = pg.UpsertHumanAccount(ctx, "new", "", nil, "same@example.com", true, nil)
 	require.NoError(t, err)
 	got, err := pg.GetHumanAccountByEmail(ctx, "same@example.com")
 	require.NoError(t, err)
 	require.Equal(t, "new", got.OIDCSub, "most recently seen")
 	require.NoError(t, pg.SetAccountDisabled(ctx, old.ID, true))
-	_, err = pg.UpsertHumanAccount(ctx, "old", "", "same@example.com", false, nil) // seen last, but disabled
+	_, err = pg.UpsertHumanAccount(ctx, "old", "", nil, "same@example.com", false, nil) // seen last, but disabled
 	require.NoError(t, err)
 	got, err = pg.GetHumanAccountByEmail(ctx, "same@example.com")
 	require.NoError(t, err)

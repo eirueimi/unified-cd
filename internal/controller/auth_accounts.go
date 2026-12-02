@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -14,6 +15,9 @@ import (
 const (
 	// msgAccountDisabled is the 403 body for a disabled or unknown account.
 	msgAccountDisabled = "forbidden: account disabled"
+	// msgAccountIssuerMismatch is the 403 body when the account belongs to an
+	// OIDC issuer other than the configured one.
+	msgAccountIssuerMismatch = "forbidden: this account belongs to a different identity provider; an administrator must add the old issuer to oidc.adoptIssuers or disable the old account"
 	// msgAccountStoreError is the 500 body when the account lookup itself
 	// failed (the same answer ServerAuth gives a failed account upsert).
 	msgAccountStoreError = "account store error"
@@ -163,10 +167,40 @@ func (s *Server) accountIdentityGrantsFor(a *store.Account, claims []string) (ro
 	return s.identityGrants(claims, a.Email, a.OIDCSub, a.EmailVerified)
 }
 
+// adoptIssuersForAccounts is the configured list of former issuers whose
+// accounts may be rebound to the current issuer.
+func (s *Server) adoptIssuersForAccounts() []string {
+	if s != nil && s.oidcCfg != nil {
+		return s.oidcCfg.AdoptIssuers
+	}
+	return nil
+}
+
 // upsertHuman writes (or refreshes) the human account of an admitted OIDC
-// identity.
+// identity. An account bound to a foreign issuer is left untouched and the
+// error is a *store.ErrAccountIssuerMismatch (see isIssuerMismatch); an account
+// rebound from an adoptIssuers entry is logged once.
 func (s *Server) upsertHuman(ctx context.Context, sub, email string, emailVerified bool, claims []string) (*store.Account, error) {
-	return s.store.UpsertHumanAccount(ctx, sub, s.issuerForAccounts(), email, emailVerified, claims)
+	acct, err := s.store.UpsertHumanAccount(ctx, sub, s.issuerForAccounts(), s.adoptIssuersForAccounts(), email, emailVerified, claims)
+	if err != nil {
+		var mm *store.ErrAccountIssuerMismatch
+		if errors.As(err, &mm) && s.issuerWarn.allow(mm.AccountID, time.Now()) {
+			slog.Warn("login refused: account belongs to a different OIDC issuer",
+				"account", mm.AccountID, "storedIssuer", mm.StoredIssuer, "configuredIssuer", mm.Issuer)
+		}
+		return nil, err
+	}
+	if acct.AdoptedFrom != "" {
+		slog.Info("account adopted from issuer", "account", acct.ID, "fromIssuer", acct.AdoptedFrom, "toIssuer", acct.OIDCIssuer)
+	}
+	return acct, nil
+}
+
+// isIssuerMismatch reports whether err is the refusal of an account bound to
+// a foreign issuer.
+func isIssuerMismatch(err error) bool {
+	var mm *store.ErrAccountIssuerMismatch
+	return errors.As(err, &mm)
 }
 
 // refreshRefusedHuman updates the email and claims snapshot of the existing
@@ -178,7 +212,7 @@ func (s *Server) refreshRefusedHuman(ctx context.Context, sub, email string, ema
 	if sub == "" {
 		return
 	}
-	if _, err := s.store.RefreshHumanAccountClaims(ctx, sub, email, emailVerified, nonNilClaims(claims)); err != nil {
+	if _, err := s.store.RefreshHumanAccountClaims(ctx, sub, s.issuerForAccounts(), s.adoptIssuersForAccounts(), email, emailVerified, nonNilClaims(claims)); err != nil {
 		slog.Error("refresh claims of refused human account failed", "error", err)
 	}
 }

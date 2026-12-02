@@ -597,6 +597,7 @@ func main() {
 			DeviceClientSecret: eff.OIDC.DeviceClientSecret,
 			AuthParams:         eff.OIDC.AuthParams,
 			Scopes:             eff.OIDC.Scopes,
+			AdoptIssuers:       eff.OIDC.AdoptIssuers,
 			SessionMaxLifetime: eff.OIDC.SessionMaxLifetimeValue(),
 			RolesClaim:         eff.OIDC.RolesClaim,
 			RoleMap:            eff.OIDC.RoleMap,

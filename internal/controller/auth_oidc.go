@@ -875,6 +875,9 @@ func (s *Server) admitOIDCAccount(ctx context.Context, claims map[string]any) (a
 		return nil, http.StatusForbidden, "forbidden: no role assigned"
 	}
 	acct, err := s.upsertHuman(ctx, sub, email, fold, values)
+	if isIssuerMismatch(err) {
+		return nil, http.StatusForbidden, msgAccountIssuerMismatch
+	}
 	if err != nil {
 		return nil, http.StatusInternalServerError, "session store error"
 	}

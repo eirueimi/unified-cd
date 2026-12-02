@@ -158,6 +158,10 @@ func ServerAuth(st store.Store, srv *Server) func(http.Handler) http.Handler {
 						// Admitted: record the human account (at most once a
 						// minute per sub) and refuse a disabled one.
 						acct, aerr := srv.idTokenAccount(r.Context(), sub, email, fold, nonNilClaims(values))
+						if isIssuerMismatch(aerr) {
+							http.Error(w, msgAccountIssuerMismatch, http.StatusForbidden)
+							return
+						}
 						if aerr != nil {
 							slog.Error("upsert human account failed", "error", aerr)
 							http.Error(w, "account store error", http.StatusInternalServerError)

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -116,12 +117,12 @@ func TestUpsertHumanAccountKeepsDisabled(t *testing.T) {
 	pg := NewTestPostgres(t)
 	ctx := context.Background()
 
-	a, err := pg.UpsertHumanAccount(ctx, "sub1", "https://issuer.example.com", "a@example.com", false, []string{"g1"})
+	a, err := pg.UpsertHumanAccount(ctx, "sub1", "https://issuer.example.com", nil, "a@example.com", false, []string{"g1"})
 	require.NoError(t, err)
 	assert.Equal(t, AccountKindHuman, a.Kind)
 	require.NoError(t, pg.SetAccountDisabled(ctx, a.ID, true))
 
-	b, err := pg.UpsertHumanAccount(ctx, "sub1", "https://issuer.example.com", "b@example.com", false, []string{"g2"})
+	b, err := pg.UpsertHumanAccount(ctx, "sub1", "https://issuer.example.com", nil, "b@example.com", false, []string{"g2"})
 	require.NoError(t, err)
 	assert.Equal(t, a.ID, b.ID)
 	assert.NotNil(t, b.DisabledAt)
@@ -141,7 +142,7 @@ func TestUpsertHumanAccountKeepsDisabled(t *testing.T) {
 func TestAccountPATsAndSessions(t *testing.T) {
 	pg := NewTestPostgres(t)
 	ctx := context.Background()
-	acc, err := pg.UpsertHumanAccount(ctx, "sub1", "", "a@example.com", false, nil)
+	acc, err := pg.UpsertHumanAccount(ctx, "sub1", "", nil, "a@example.com", false, nil)
 	require.NoError(t, err)
 
 	pat, err := pg.CreatePAT(ctx, NewPAT{Name: "p", TokenHash: "h", AccountID: acc.ID, Permissions: []string{"job.read"}, CreatedBy: "oidc:sub1"})
@@ -171,18 +172,18 @@ func TestRefreshHumanAccountClaims(t *testing.T) {
 	ctx := context.Background()
 
 	// An identity that was never admitted has no row, and none is created.
-	got, err := pg.RefreshHumanAccountClaims(ctx, "ghost", "ghost@example.com", false, []string{"g"})
+	got, err := pg.RefreshHumanAccountClaims(ctx, "ghost", "", nil, "ghost@example.com", false, []string{"g"})
 	require.NoError(t, err)
 	assert.Nil(t, got)
 	none, err := pg.GetHumanAccountBySub(ctx, "ghost")
 	require.NoError(t, err)
 	assert.Nil(t, none)
 
-	acct, err := pg.UpsertHumanAccount(ctx, "u1", "https://issuer.example", "old@example.com", false, []string{"admins"})
+	acct, err := pg.UpsertHumanAccount(ctx, "u1", "https://issuer.example", nil, "old@example.com", false, []string{"admins"})
 	require.NoError(t, err)
 	require.NoError(t, pg.SetAccountDisabled(ctx, acct.ID, true))
 
-	got, err = pg.RefreshHumanAccountClaims(ctx, "u1", "new@example.com", false, []string{})
+	got, err = pg.RefreshHumanAccountClaims(ctx, "u1", "", nil, "new@example.com", false, []string{})
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	assert.Equal(t, "new@example.com", got.Email)
@@ -196,20 +197,130 @@ func TestAccountEmailVerifiedIsStoredAndRefreshed(t *testing.T) {
 	pg := NewTestPostgres(t)
 	ctx := context.Background()
 
-	a, err := pg.UpsertHumanAccount(ctx, "sub1", "https://issuer.example.com", "a@example.com", true, nil)
+	a, err := pg.UpsertHumanAccount(ctx, "sub1", "https://issuer.example.com", nil, "a@example.com", true, nil)
 	require.NoError(t, err)
 	assert.True(t, a.EmailVerified)
 
 	// The next login without a verified e-mail clears the flag.
-	b, err := pg.UpsertHumanAccount(ctx, "sub1", "https://issuer.example.com", "a@example.com", false, nil)
+	b, err := pg.UpsertHumanAccount(ctx, "sub1", "https://issuer.example.com", nil, "a@example.com", false, nil)
 	require.NoError(t, err)
 	assert.False(t, b.EmailVerified)
 
-	got, err := pg.RefreshHumanAccountClaims(ctx, "sub1", "a@example.com", true, []string{"g"})
+	got, err := pg.RefreshHumanAccountClaims(ctx, "sub1", "", nil, "a@example.com", true, []string{"g"})
 	require.NoError(t, err)
 	require.NotNil(t, got)
 	assert.True(t, got.EmailVerified)
 	again, err := pg.GetHumanAccountBySub(ctx, "sub1")
 	require.NoError(t, err)
 	assert.True(t, again.EmailVerified)
+}
+
+func TestUpsertHumanAccountIssuerBinding(t *testing.T) {
+	const old, cur = "https://old.example.com", "https://new.example.com"
+	ctx := context.Background()
+
+	t.Run("matching issuer updates", func(t *testing.T) {
+		pg := NewTestPostgres(t)
+		a, err := pg.UpsertHumanAccount(ctx, "s", cur, nil, "a@example.com", false, nil)
+		require.NoError(t, err)
+		b, err := pg.UpsertHumanAccount(ctx, "s", cur, nil, "b@example.com", false, nil)
+		require.NoError(t, err)
+		assert.Equal(t, a.ID, b.ID)
+		assert.Equal(t, "b@example.com", b.Email)
+		assert.Empty(t, b.AdoptedFrom)
+	})
+
+	t.Run("legacy empty issuer is adopted silently", func(t *testing.T) {
+		pg := NewTestPostgres(t)
+		_, err := pg.UpsertHumanAccount(ctx, "s", "", nil, "a@example.com", false, nil)
+		require.NoError(t, err)
+		b, err := pg.UpsertHumanAccount(ctx, "s", cur, nil, "a@example.com", false, nil)
+		require.NoError(t, err)
+		assert.Equal(t, cur, b.OIDCIssuer)
+		assert.Empty(t, b.AdoptedFrom, "an empty stored issuer is not reported as an adoption")
+	})
+
+	t.Run("adopt-listed issuer is rewritten", func(t *testing.T) {
+		pg := NewTestPostgres(t)
+		a, err := pg.UpsertHumanAccount(ctx, "s", old, nil, "a@example.com", false, nil)
+		require.NoError(t, err)
+		b, err := pg.UpsertHumanAccount(ctx, "s", cur, []string{"https://other", old}, "a@example.com", false, nil)
+		require.NoError(t, err)
+		assert.Equal(t, a.ID, b.ID)
+		assert.Equal(t, cur, b.OIDCIssuer)
+		assert.Equal(t, old, b.AdoptedFrom)
+		again, err := pg.UpsertHumanAccount(ctx, "s", cur, []string{old}, "a@example.com", false, nil)
+		require.NoError(t, err)
+		assert.Empty(t, again.AdoptedFrom, "adoption is reported once")
+	})
+
+	t.Run("foreign issuer is refused and the row is untouched", func(t *testing.T) {
+		pg := NewTestPostgres(t)
+		a, err := pg.UpsertHumanAccount(ctx, "s", old, nil, "a@example.com", false, []string{"g1"})
+		require.NoError(t, err)
+		_, err = pg.UpsertHumanAccount(ctx, "s", cur, nil, "evil@example.com", true, []string{"g2"})
+		var mm *ErrAccountIssuerMismatch
+		require.True(t, errors.As(err, &mm), "got %v", err)
+		assert.Equal(t, a.ID, mm.AccountID)
+		assert.Equal(t, old, mm.StoredIssuer)
+		got, err := pg.GetHumanAccountBySub(ctx, "s")
+		require.NoError(t, err)
+		assert.Equal(t, old, got.OIDCIssuer)
+		assert.Equal(t, "a@example.com", got.Email)
+		assert.Equal(t, []string{"g1"}, got.Claims)
+		assert.True(t, got.LastSeenAt.Equal(*a.LastSeenAt), "last_seen_at must not move")
+	})
+
+	t.Run("refresh of a foreign issuer account is a no-op", func(t *testing.T) {
+		pg := NewTestPostgres(t)
+		_, err := pg.UpsertHumanAccount(ctx, "s", old, nil, "a@example.com", false, []string{"g1"})
+		require.NoError(t, err)
+		got, err := pg.RefreshHumanAccountClaims(ctx, "s", cur, nil, "evil@example.com", true, []string{"g2"})
+		require.NoError(t, err)
+		assert.Nil(t, got)
+		stored, err := pg.GetHumanAccountBySub(ctx, "s")
+		require.NoError(t, err)
+		assert.Equal(t, "a@example.com", stored.Email)
+		got, err = pg.RefreshHumanAccountClaims(ctx, "s", cur, []string{old}, "b@example.com", false, []string{"g3"})
+		require.NoError(t, err)
+		require.NotNil(t, got)
+		assert.Equal(t, old, got.OIDCIssuer, "refresh never rewrites the issuer")
+	})
+
+	t.Run("concurrent logins from two issuers: exactly one wins", func(t *testing.T) {
+		pg := NewTestPostgres(t)
+		_, err := pg.UpsertHumanAccount(ctx, "s", "", nil, "a@example.com", false, nil)
+		require.NoError(t, err)
+		const n = 16
+		var wg sync.WaitGroup
+		results := make([]error, n)
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				iss := old
+				if i%2 == 1 {
+					iss = cur
+				}
+				_, results[i] = pg.UpsertHumanAccount(ctx, "s", iss, nil, "a@example.com", false, nil)
+			}(i)
+		}
+		wg.Wait()
+		got, err := pg.GetHumanAccountBySub(ctx, "s")
+		require.NoError(t, err)
+		winner := got.OIDCIssuer
+		require.Contains(t, []string{old, cur}, winner)
+		for i, e := range results {
+			iss := old
+			if i%2 == 1 {
+				iss = cur
+			}
+			if iss == winner {
+				assert.NoError(t, e, "login %d from the winning issuer", i)
+			} else {
+				var mm *ErrAccountIssuerMismatch
+				assert.True(t, errors.As(e, &mm), "login %d from the losing issuer: %v", i, e)
+			}
+		}
+	})
 }

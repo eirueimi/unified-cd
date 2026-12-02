@@ -31,7 +31,7 @@ func newTestAccountCmd(tr *captureTransport, serviceAlias bool) (*cobra.Command,
 func accountsResponse(string) (int, []byte) {
 	seen := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	b, _ := json.Marshal([]api.Account{
-		{ID: "a1", Kind: "human", Name: "h@example.com", Email: "h@example.com", Disabled: true, LastSeenAt: &seen, PATCount: 2},
+		{ID: "a1", Kind: "human", Name: "h@example.com", Email: "h@example.com", Disabled: true, LastSeenAt: &seen, PATCount: 2, Issuer: "https://idp.example.com"},
 		{ID: "a2", Kind: "service", Name: "ci"},
 	})
 	return http.StatusOK, b
@@ -48,10 +48,11 @@ func TestAccountListPrintsColumns(t *testing.T) {
 	assert.Equal(t, "Bearer tok", tr.records[0].authorization)
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	require.Len(t, lines, 3)
-	assert.Equal(t, []string{"ID", "KIND", "NAME", "EMAIL", "DISABLED", "LAST", "SEEN"}, strings.Fields(lines[0]))
+	assert.Equal(t, []string{"ID", "KIND", "NAME", "EMAIL", "DISABLED", "LAST", "SEEN", "ISSUER"}, strings.Fields(lines[0]))
 	assert.Contains(t, lines[1], "a1")
 	assert.Contains(t, lines[1], "true")
 	assert.Contains(t, lines[1], "2026-11-20")
+	assert.Contains(t, lines[1], "https://idp.example.com")
 	assert.Contains(t, lines[2], "ci")
 	assert.Contains(t, lines[2], "false")
 }
