@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -224,6 +225,51 @@ func (s *Server) WarnAdoptIssuers() {
 				"entry", e, "issuer", cur)
 		}
 	}
+}
+
+// maxWarnedIssuers caps the issuers WarnForeignIssuerAccounts lists.
+const maxWarnedIssuers = 5
+
+// WarnForeignIssuerAccounts logs one warning when human accounts are bound to
+// an issuer that is non-empty, differs from the configured one and is not in
+// adoptIssuers: issuers are compared exactly, so those accounts are refused at
+// login. It names up to maxWarnedIssuers stored issuers and marks the ones that
+// differ from the configured issuer only by a trailing slash or letter case.
+// Call it after BindLegacyAccounts. A failure is logged and otherwise ignored.
+func (s *Server) WarnForeignIssuerAccounts(ctx context.Context) {
+	if s == nil || s.oidcCfg == nil || s.oidcCfg.Issuer == "" {
+		return
+	}
+	cur := s.oidcCfg.Issuer
+	groups, err := s.store.ForeignIssuerHumanAccounts(ctx, cur, s.oidcCfg.AdoptIssuers)
+	if err != nil {
+		slog.Error("checking for accounts bound to another issuer failed", "error", err)
+		return
+	}
+	if len(groups) == 0 {
+		return
+	}
+	total := 0
+	var parts []string
+	for i, g := range groups {
+		total += g.Count
+		if i >= maxWarnedIssuers {
+			continue
+		}
+		part := fmt.Sprintf("%s (%d account", g.Issuer, g.Count)
+		if g.Count != 1 {
+			part += "s"
+		}
+		if strings.EqualFold(strings.TrimRight(g.Issuer, "/"), strings.TrimRight(cur, "/")) {
+			part += ", differs only by trailing slash or letter case"
+		}
+		parts = append(parts, part+")")
+	}
+	if more := len(groups) - maxWarnedIssuers; more > 0 {
+		parts = append(parts, fmt.Sprintf("%d more", more))
+	}
+	slog.Warn("human accounts are bound to an issuer that differs from oidc.issuer and is not in oidc.adoptIssuers; issuers are compared exactly; these accounts will be refused at login; add the old issuer to oidc.adoptIssuers or fix oidc.issuer",
+		"accounts", total, "configuredIssuer", cur, "storedIssuers", strings.Join(parts, "; "))
 }
 
 // upsertHuman writes (or refreshes) the human account of an admitted OIDC

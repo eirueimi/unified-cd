@@ -612,6 +612,7 @@ func main() {
 		if err := srv.BindLegacyAccounts(ctx); err != nil {
 			slog.Error("binding human accounts without an issuer failed; they stay adoptable by the configured issuer until the next start", "error", err)
 		}
+		srv.WarnForeignIssuerAccounts(ctx)
 		slog.Info("OIDC configured", "issuer", eff.OIDC.Issuer, "issuerInternal", eff.OIDC.IssuerInternal, "browserSSO", eff.OIDC.ClientSecret != "")
 		if eff.OIDC.IssuerInternal == "" {
 			slog.Warn("UNIFIED_OIDC_ISSUER_INTERNAL not set: /dex/* proxy is disabled. CLI device flow will fail. Use docker-compose.sso.yml")
