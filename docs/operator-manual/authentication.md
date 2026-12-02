@@ -196,38 +196,74 @@ PAT's optional ceiling*:
   [Troubleshooting](../troubleshooting/controller-and-database.md#token-creation-is-refused-cannot-create-a-token).
 - Each user lists and revokes only their own PATs (`token.create`); `serviceaccount.token` also lists and revokes
   the PATs of every service account except `admin`; `token.manage` (admin) sees and revokes everyone's.
-- **Changing the IdP.** Accounts are matched by `sub` alone; see [Switching identity providers](#switching-identity-providers).
+- **Changing the IdP.** Accounts are matched by `sub` and bound to the issuer that created them (`oidc.adoptIssuers` lets you take accounts over from a former issuer); see [Switching identity providers](#switching-identity-providers).
 
 ### Switching identity providers
 
-A human account is looked up by the token's `sub` and nothing else. The issuer is stored on the account but is never
-compared: a login whose `sub` matches an existing account is that account, whatever IdP issued the token, and the stored
-issuer is overwritten with the new issuer. Two things follow when you point `oidc.issuer` at a different IdP, or change what an IdP uses
-as `sub`:
+A human account is bound to the OIDC issuer that created it. A login finds its account by `sub`, then compares the
+issuer stored on the account with the configured `oidc.issuer`:
 
+| Stored issuer | Result |
+|---|---|
+| Equal to `oidc.issuer` | The login proceeds. |
+| Empty (a row created before issuers were compared) | The login proceeds and the issuer is recorded. |
+| Listed in `oidc.adoptIssuers` | The account is **adopted**: the login proceeds, the stored issuer is rewritten to `oidc.issuer`, and the controller logs `account adopted from issuer` once for that account. |
+| Anything else | The login is refused with `403` and the account is not modified. |
+
+The refusal message is `forbidden: this account belongs to a different identity provider; an administrator must add the old issuer to oidc.adoptIssuers or disable the old account`.
+It applies to browser login, CLI browser login and OIDC bearer id_tokens (the CLI device flow ends in a bearer id_token). The controller
+logs `login refused: account belongs to a different OIDC issuer` with `account`, `storedIssuer` and `configuredIssuer`
+(never a token), at most once per account per hour. A refused identity does not refresh the account's e-mail or group
+snapshot and does not move `last_seen_at`. The check and the write are one SQL statement, so two logins racing
+cannot both claim an account. `unified-cli account list` shows the stored issuer.
+
+`oidc.adoptIssuers` is a list of issuer URLs (absolute `http(s)` URLs, compared exactly with the stored value, so
+spell them as the old `oidc.issuer` was spelled). Env: `UNIFIED_OIDC_ADOPT_ISSUERS`, comma-separated; a non-empty
+config-file list replaces the env list.
+
+Pick the case that matches your switch:
+
+- **Same `sub` values for the same people (adopt).** A Keycloak realm that is renamed or re-imported under another
+  name keeps user IDs but changes the issuer URL (`https://kc.example.com/realms/old` to
+  `https://kc.example.com/realms/new`). Set the new issuer and list the old one:
+
+  ```yaml
+  oidc:
+    issuer: https://kc.example.com/realms/new
+    adoptIssuers:
+      - https://kc.example.com/realms/old
+  ```
+
+  Each person keeps their account, PATs and disabled flag at their next login. Remove the entry once everyone who
+  matters has signed in; accounts still bound to the old issuer are refused again from then on. Only list an issuer
+  whose `sub` values you know map to the same people: adoption hands over the account's PATs.
 - **Different `sub` values for the same people** (a new IdP, or a Dex connector that was renamed, replaced or given a
   new `id`, because Dex builds `sub` from the connector ID; the Dex part is not verified here). Each person signs in as
-  a new human account. Their old account keeps its PATs and stays enabled until an admin disables it, so the person
+  a new human account. The old account keeps its PATs and stays enabled until an admin disables it, so the person
   now has two accounts, and the old PATs keep their old grants. `userMap` and `permissions.*.users` entries keyed by
-  email carry over; entries keyed by `sub` do not.
+  email carry over; entries keyed by `sub` do not. Do not list the old issuer in `adoptIssuers`: there is nothing to adopt.
 - **The same `sub` value for different people.** Some IdPs use short numeric or sequential user IDs (GitLab uses
-  numeric user IDs, so moving from gitlab.com to a self-managed GitLab can reuse a value; local-directory style IdPs
-  often do too). Person B who signs in with the `sub` that used to be person A's inherits A's account: A's PATs
-  (they now act with B's grants, because a PAT's grants follow its account) and A's disabled flag (a disabled A locks
-  B out of SSO). Nothing warns you, because the issuer is not compared.
+  numeric user IDs, so moving from gitlab.com to a self-managed GitLab can reuse a value). The refusal above protects
+  you: person B who signs in with the `sub` that used to be person A's gets the `403` instead of A's account. Leave the
+  old issuer out of `adoptIssuers` and disable A's account (`unified-cli account disable <id>`). B keeps getting the
+  `403` while A's row exists, because there is no command that deletes an account; B can sign in only after the old
+  issuer is adopted (do that only when the `sub` values really are the same people) or when the IdP gives B a
+  different `sub`.
 
-Before re-enabling an account for a different person (`unified-cli account enable <id>`), revoke its PATs: list them
-with `unified-cli token list` and delete each one with `unified-cli token delete <id>` (this needs `token.manage`,
-which sees every user's tokens). Re-enabling the account reactivates the previous owner's PATs, which then act with
-the new person's grants.
+**Existing sessions and PATs.** Sessions of an account bound to the old issuer end on their next refresh at the IdP
+(their refresh tokens belong to the old IdP). PATs are different: they keep resolving their grants from the stored
+account, as before, because the person who created them was authenticated by the old IdP. Switching issuers therefore
+does not revoke PATs. To cut off an old account, disable it (`unified-cli account disable <id>`), which refuses all its
+PATs and sessions at once, or revoke its PATs (`unified-cli token list`, then `unified-cli token delete <id>`; this
+needs `token.manage`, which sees every user's tokens).
 
-Before you switch IdPs, list the accounts (`unified-cli account list`) and disable every old human account
-(`unified-cli account disable <id>`) so its PATs and sessions stop working, then let people sign in again through the
-new IdP and re-create their PATs. There is no command that deletes an account. If both IdPs can issue the same `sub`
-for different people, do not rely on the old accounts being left alone: disable them first. A disabled account that a
-new person's `sub` maps to refuses that person with `forbidden: account disabled`; check the account list for such
-collisions after the switch. Keycloak realm exports that keep `sub` across a changed issuer URL are the case where
-the sub-only match helps, because people keep their accounts.
+Before re-enabling an account for a different person (`unified-cli account enable <id>`), revoke its PATs: re-enabling
+reactivates the previous owner's PATs, which then act with the new person's grants.
+
+Before you switch IdPs, list the accounts (`unified-cli account list`), decide per case above, and disable every old
+human account you do not adopt. A disabled account that a login maps to refuses that person with
+`forbidden: account disabled`. For the exact messages, see
+[Troubleshooting](../troubleshooting/controller-and-database.md#login-refused-this-account-belongs-to-a-different-identity-provider).
 
 ### Web UI token form under SSO
 

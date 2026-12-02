@@ -193,6 +193,30 @@ For SSO: nothing in `userMap` / `roleMap` / `defaultRole` produced a role **and*
 
 Map the user's group or email to a role or a grant, or set `defaultRole`; give a service account `permissions` in `serviceAccounts`; then restart the controller.
 
+## Login refused: `this account belongs to a different identity provider`
+
+**Symptom**
+
+An SSO login, a CLI login or an OIDC bearer id_token request gets `403` with
+
+```
+forbidden: this account belongs to a different identity provider; an administrator must add the old issuer to oidc.adoptIssuers or disable the old account
+```
+
+and the controller logs a warning (at most once per account per hour):
+
+```
+WARN login refused: account belongs to a different OIDC issuer account=<id> storedIssuer=<old issuer> configuredIssuer=<oidc.issuer>
+```
+
+**Cause**
+
+The account for this `sub` was created by another issuer than the configured `oidc.issuer`, usually after `oidc.issuer` was changed. The refusal stops a different person with a colliding `sub` from inheriting the account's PATs. The account is not modified.
+
+**Fix**
+
+If the `sub` values are the same people (for example a renamed Keycloak realm), add the `storedIssuer` from the log line to `oidc.adoptIssuers` (env `UNIFIED_OIDC_ADOPT_ISSUERS`) and restart the controller; the next login adopts the account. If they are different people, leave it out and disable the old account (`unified-cli account disable <id>`). See [Switching identity providers](../operator-manual/authentication.md#switching-identity-providers).
+
 ## Web SSO login ends in `sign-in was not started in this browser`
 
 **Symptom**
