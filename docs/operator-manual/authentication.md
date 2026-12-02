@@ -206,20 +206,36 @@ issuer stored on the account with the configured `oidc.issuer`:
 | Stored issuer | Result |
 |---|---|
 | Equal to `oidc.issuer` | The login proceeds. |
-| Empty (a row created before issuers were compared) | The login proceeds and the issuer is recorded. |
-| Listed in `oidc.adoptIssuers` | The account is **adopted**: the login proceeds, the stored issuer is rewritten to `oidc.issuer`, and the controller logs `account adopted from issuer` once for that account. |
-| Anything else | The login is refused with `403` and the account is not modified. |
+| Listed in `oidc.adoptIssuers` | The account is **adopted**: the login proceeds, the stored issuer is rewritten to `oidc.issuer`, and the controller logs `account adopted from issuer` when it happens (two simultaneous first logins of the same account can each log it). |
+| Anything else, including an empty issuer | The login is refused with `403` and the account is not modified. |
 
-The refusal message is `forbidden: this account belongs to a different identity provider; an administrator must add the old issuer to oidc.adoptIssuers or disable the old account`.
-It applies to browser login, CLI browser login and OIDC bearer id_tokens (the CLI device flow ends in a bearer id_token). The controller
-logs `login refused: account belongs to a different OIDC issuer` with `account`, `storedIssuer` and `configuredIssuer`
-(never a token), at most once per account per hour. A refused identity does not refresh the account's e-mail or group
+Rows that have no issuer are the accounts that migration 036 created for PATs and sessions that existed before accounts did
+(people who only use PATs may never sign in again). The controller **binds them once at start**: when OIDC is configured it
+sets the issuer of every human account that has none to the `oidc.issuer` configured at that moment, and logs
+`bound human accounts without an issuer to the configured issuer` with the count. The statement is idempotent and safe on
+several replicas. After that start an empty issuer counts as foreign like any other. Consequence: the issuer you have
+configured when you first start this version becomes the owner of every old account, so **upgrade before you change
+`oidc.issuer`**, not in the same step. If the binding fails, the controller logs an error and keeps adopting accounts
+without an issuer until its next start.
+
+The refusal message is `forbidden: this account belongs to a different identity provider; an administrator must add the old issuer to oidc.adoptIssuers (same person) or delete the old account (different person)`.
+It is returned for browser login, for OIDC bearer id_tokens (the CLI device flow ends in a bearer id_token, so its refusal
+shows on the first API call) and, as the error code `account_issuer_mismatch`, for the CLI browser login, whose
+`unified-cli login --browser` prints the same explanation. The controller logs one JSON line per refusal (never a token):
+
+```json
+{"time":"...","level":"WARN","msg":"login refused: account belongs to a different OIDC issuer","account":"<account id>","storedIssuer":"<old issuer>","configuredIssuer":"<oidc.issuer>"}
+```
+
+at most once per account every 10 minutes. A refused identity does not refresh the account's e-mail or group
 snapshot and does not move `last_seen_at`. The check and the write are one SQL statement, so two logins racing
-cannot both claim an account. `unified-cli account list` shows the stored issuer.
+cannot both claim an account. A refused bearer id_token is remembered for 1 minute, so a client that keeps retrying does
+not hit the database on every request. `unified-cli account list` shows the stored issuer.
 
 `oidc.adoptIssuers` is a list of issuer URLs (absolute `http(s)` URLs, compared exactly with the stored value, so
 spell them as the old `oidc.issuer` was spelled). Env: `UNIFIED_OIDC_ADOPT_ISSUERS`, comma-separated; a non-empty
-config-file list replaces the env list.
+config-file list replaces the env list. At start the controller warns about an entry equal to `oidc.issuer` and about
+one that differs from it only by a trailing slash or letter case.
 
 Pick the case that matches your switch:
 
@@ -239,29 +255,29 @@ Pick the case that matches your switch:
   whose `sub` values you know map to the same people: adoption hands over the account's PATs.
 - **Different `sub` values for the same people** (a new IdP, or a Dex connector that was renamed, replaced or given a
   new `id`, because Dex builds `sub` from the connector ID; the Dex part is not verified here). Each person signs in as
-  a new human account. The old account keeps its PATs and stays enabled until an admin disables it, so the person
-  now has two accounts, and the old PATs keep their old grants. `userMap` and `permissions.*.users` entries keyed by
-  email carry over; entries keyed by `sub` do not. Do not list the old issuer in `adoptIssuers`: there is nothing to adopt.
+  a new human account. The old account keeps its PATs and stays enabled until an admin disables or deletes it, so the
+  person now has two accounts, and the old PATs keep their old grants. `userMap` and `permissions.*.users` entries keyed
+  by email carry over; entries keyed by `sub` do not. Do not list the old issuer in `adoptIssuers`: there is nothing to adopt.
 - **The same `sub` value for different people.** Some IdPs use short numeric or sequential user IDs (GitLab uses
   numeric user IDs, so moving from gitlab.com to a self-managed GitLab can reuse a value). The refusal above protects
   you: person B who signs in with the `sub` that used to be person A's gets the `403` instead of A's account. Leave the
-  old issuer out of `adoptIssuers` and disable A's account (`unified-cli account disable <id>`). B keeps getting the
-  `403` while A's row exists, because there is no command that deletes an account; B can sign in only after the old
-  issuer is adopted (do that only when the `sub` values really are the same people) or when the IdP gives B a
-  different `sub`.
+  old issuer out of `adoptIssuers` and **delete A's account** (`unified-cli account delete <id>`, which also deletes A's
+  PATs and sessions). B's next login then creates a new account. Disabling A's account is not enough: it protects A's
+  PATs but B stays refused while A's row exists.
 
-**Existing sessions and PATs.** Sessions of an account bound to the old issuer end on their next refresh at the IdP
-(their refresh tokens belong to the old IdP). PATs are different: they keep resolving their grants from the stored
+**Existing sessions and PATs.** Sessions of an account bound to the old issuer end at their next refresh at the IdP
+(normally within about an hour; at the latest 24 hours after the IdP last vouched for them), because their refresh
+tokens belong to the old IdP. PATs are different: they keep resolving their grants from the stored
 account, as before, because the person who created them was authenticated by the old IdP. Switching issuers therefore
-does not revoke PATs. To cut off an old account, disable it (`unified-cli account disable <id>`), which refuses all its
-PATs and sessions at once, or revoke its PATs (`unified-cli token list`, then `unified-cli token delete <id>`; this
-needs `token.manage`, which sees every user's tokens).
+does not revoke PATs. To cut off an old account at once, disable it (`unified-cli account disable <id>`), which
+refuses all its PATs and sessions immediately, or delete it (`unified-cli account delete <id>`), or revoke its PATs
+(`unified-cli token list`, then `unified-cli token delete <id>`; this needs `token.manage`, which sees every user's tokens).
 
 Before re-enabling an account for a different person (`unified-cli account enable <id>`), revoke its PATs: re-enabling
-reactivates the previous owner's PATs, which then act with the new person's grants.
+reactivates the previous owner's PATs, which then act with the new person's grants. Deleting the account avoids this.
 
-Before you switch IdPs, list the accounts (`unified-cli account list`), decide per case above, and disable every old
-human account you do not adopt. A disabled account that a login maps to refuses that person with
+Before you switch IdPs, list the accounts (`unified-cli account list`), decide per case above, and delete or disable
+every old human account you do not adopt. A disabled account that a login maps to refuses that person with
 `forbidden: account disabled`. For the exact messages, see
 [Troubleshooting](../troubleshooting/controller-and-database.md#login-refused-this-account-belongs-to-a-different-identity-provider).
 

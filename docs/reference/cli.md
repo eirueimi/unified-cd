@@ -750,6 +750,14 @@ unified-cli account list [--kind human|service]
 
 Prints `ID KIND NAME EMAIL DISABLED LAST SEEN ISSUER`. ISSUER is the OIDC issuer a human account is bound to (`-` for a service account). See [Switching identity providers](../operator-manual/authentication.md#switching-identity-providers). A human account's name is its email (or `sub`); a service account's name is its name in `serviceAccounts`.
 
+### account delete
+
+```
+unified-cli account delete <id>
+```
+
+Deletes a human account together with its sessions and PATs; this cannot be undone. Service accounts (declared in `serviceAccounts`) and the account the request is made as are refused (`400`). The person's next SSO login creates a new account. Use it when an old IdP's account must not be inherited by a different person with the same `sub`; see [Switching identity providers](../operator-manual/authentication.md#switching-identity-providers). Needs `account.manage`; audited as `account.delete`.
+
 ### account disable / enable
 
 ```
