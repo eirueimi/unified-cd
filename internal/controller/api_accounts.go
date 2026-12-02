@@ -110,8 +110,8 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msgDeleteSelf, http.StatusBadRequest)
 		return
 	}
-	// The row and its PATs and sessions are gone after the delete, so record who
-	// was deleted first. Never a token or a token hash.
+	// The row and its PATs and sessions are gone after the delete, so read what
+	// the audit record needs first (counts are a snapshot). Never a token or hash.
 	pats, err := s.store.ListPATsByAccount(r.Context(), acct.ID)
 	if err != nil {
 		slog.Error("count account pats for delete failed", "account", acct.ID, "error", err)
@@ -124,10 +124,6 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "account store error", http.StatusInternalServerError)
 		return
 	}
-	setAuditDetails(r, map[string]any{
-		"accountId": acct.ID, "oidcSub": acct.OIDCSub, "email": acct.Email, "issuer": acct.OIDCIssuer,
-		"disabled": acct.DisabledAt != nil, "patCount": len(pats), "sessionCount": sessions,
-	})
 	ok, err := s.store.DeleteHumanAccount(r.Context(), acct.ID)
 	if err != nil {
 		slog.Error("delete account failed", "account", acct.ID, "error", err)
@@ -138,6 +134,11 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "account not found", http.StatusNotFound)
 		return
 	}
+	// Only a delete that happened is recorded as one.
+	setAuditDetails(r, map[string]any{
+		"accountId": acct.ID, "oidcSub": acct.OIDCSub, "email": acct.Email, "issuer": acct.OIDCIssuer,
+		"disabled": acct.DisabledAt != nil, "patCount": len(pats), "sessionCount": sessions,
+	})
 	actor := ""
 	if p, ok := principalFromContext(r.Context()); ok {
 		actor = p.AccountID

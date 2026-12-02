@@ -254,7 +254,7 @@ func TestWarnForeignIssuerAccounts(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// Nothing foreign: no warning (bound to the current issuer, adopted, unbound).
+	// Nothing foreign: no warning (bound to the current issuer, or adopted).
 	f.s.oidcCfg.AdoptIssuers = []string{oldIssuerForTest}
 	seed("cur", cur)
 	seed("adopted", oldIssuerForTest)

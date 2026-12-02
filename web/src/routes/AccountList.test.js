@@ -95,7 +95,7 @@ describe('AccountList', () => {
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     const msg = confirmSpy.mock.calls[0][0];
     expect(msg).toContain('alice@example.com');
-    expect(msg).toMatch(/tokens and sessions/);
+    expect(msg).toMatch(/PATs and sessions/);
     expect(msg).toMatch(/sign in again as a new account/);
     await waitFor(() => {
       expect(deleteCalls().map((c) => c.url)).toEqual(['http://localhost:8080/api/v1/accounts/h1']);
