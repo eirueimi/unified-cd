@@ -410,6 +410,7 @@ func TestHandleMe_ServiceAccountPATShape(t *testing.T) {
 	assert.Equal(t, "viewer", m["role"])
 	assert.Equal(t, "pat", m["kind"])
 	assert.Equal(t, "v", m["name"])
+	assert.Equal(t, serviceAccountByName(t, pg, "v").ID, m["accountId"])
 	assert.NotContains(t, m, "sub")
 	assert.NotContains(t, m, "email")
 	perms := m["permissions"].(map[string]any)

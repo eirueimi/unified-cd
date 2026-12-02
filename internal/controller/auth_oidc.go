@@ -997,6 +997,10 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	if p.Email != "" {
 		out["email"] = p.Email
 	}
+	if p.AccountID != "" {
+		// Lets the Web UI recognise the caller's own row in the account list.
+		out["accountId"] = p.AccountID
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 
