@@ -121,8 +121,7 @@ func TestRefusedIdentityDoesNotTouchForeignIssuerAccount(t *testing.T) {
 // stored account (documented behaviour).
 func TestForeignIssuerAccountPATsKeepWorking(t *testing.T) {
 	f := newBrowserFixture(t, true)
-	// The helper binds the account to authzTestIssuer, which is not the
-	// fixture's configured issuer, so the account is foreign here.
+	f.seedForeignAccount(t)
 	createOwnedPATForTest(t, f.st, ownedPATInput{Name: "p", TokenHash: HashToken("old-pat"),
 		Owner: ownerIdentity{Sub: "u1", Email: "u1@example.com", Claims: []string{"admins"}}})
 	acct, err := f.st.GetHumanAccountBySub(t.Context(), "u1")
