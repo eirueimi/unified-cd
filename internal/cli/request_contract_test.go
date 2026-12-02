@@ -271,6 +271,8 @@ func contractRows(t *testing.T) []contractRow {
 			status: map[string]int{"POST /api/v1/accounts/a1/disable": http.StatusNoContent}, want: []string{post + " /api/v1/accounts/a1/disable"}},
 		{name: "account enable", leaf: "account enable", args: []string{"account", "enable", "a1"},
 			status: map[string]int{"POST /api/v1/accounts/a1/enable": http.StatusNoContent}, want: []string{post + " /api/v1/accounts/a1/enable"}},
+		{name: "account delete", leaf: "account delete", args: []string{"account", "delete", "a1"},
+			status: map[string]int{"DELETE /api/v1/accounts/a1": http.StatusNoContent}, want: []string{del + " /api/v1/accounts/a1"}},
 		{name: "serviceaccount list", leaf: "serviceaccount list", args: []string{"serviceaccount", "list"}, want: []string{get + " /api/v1/accounts?kind=service"}},
 
 		// audit

@@ -643,6 +643,11 @@ type Store interface {
 	SyncServiceAccounts(ctx context.Context, names []string) error
 	ListAccounts(ctx context.Context) ([]Account, error)
 	SetAccountDisabled(ctx context.Context, id string, disabled bool) error
+	// BindLegacyHumanAccounts sets the issuer of human accounts that have none
+	// and returns how many it bound. DeleteHumanAccount removes a human account
+	// with its sessions and PATs (cascade); false when there is none.
+	BindLegacyHumanAccounts(ctx context.Context, issuer string) (int64, error)
+	DeleteHumanAccount(ctx context.Context, id string) (bool, error)
 	CreatePAT(ctx context.Context, in NewPAT) (*PAT, error)
 	ListPATsByAccount(ctx context.Context, accountID string) ([]PAT, error)
 	// CountPATsByAccount returns the PAT count per account id (absent = 0).

@@ -114,7 +114,7 @@ func TestAuthzExplain_EmailCaseFoldingMatchesLogin(t *testing.T) {
 	resp, _ = explain(t, s, "tok-admin", api.AuthzExplainRequest{User: "alice@example.com"})
 	assert.False(t, resp.LoginAllowed, "an account whose e-mail was not verified is matched exactly")
 
-	_, err := pg.UpsertHumanAccount(context.Background(), "sub-u", authzTestIssuer, nil, "alice@example.com", true, nil)
+	_, err := pg.UpsertHumanAccount(context.Background(), "sub-u", "", nil, "alice@example.com", true, nil)
 	require.NoError(t, err)
 	resp, _ = explain(t, s, "tok-admin", api.AuthzExplainRequest{User: "alice@example.com"})
 	assert.True(t, resp.LoginAllowed, "a verified account folds, like its login does")

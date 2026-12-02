@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,7 +18,10 @@ const (
 	msgAccountDisabled = "forbidden: account disabled"
 	// msgAccountIssuerMismatch is the 403 body when the account belongs to an
 	// OIDC issuer other than the configured one.
-	msgAccountIssuerMismatch = "forbidden: this account belongs to a different identity provider; an administrator must add the old issuer to oidc.adoptIssuers or disable the old account"
+	msgAccountIssuerMismatch = "forbidden: this account belongs to a different identity provider; an administrator must add the old issuer to oidc.adoptIssuers (same person) or delete the old account (different person)"
+	// cliErrIssuerMismatch is the error code a CLI browser login receives for
+	// msgAccountIssuerMismatch (instead of the generic access_denied).
+	cliErrIssuerMismatch = "account_issuer_mismatch"
 	// msgAccountStoreError is the 500 body when the account lookup itself
 	// failed (the same answer ServerAuth gives a failed account upsert).
 	msgAccountStoreError = "account store error"
@@ -60,6 +64,9 @@ type idTokenAccounts struct {
 	// refused records when the claims snapshot of a refused sub was last
 	// refreshed, so a refused bearer client cannot cause a write per request.
 	refused map[string]time.Time
+	// mismatch records when a sub was last refused for belonging to a foreign
+	// issuer, so a refused bearer client costs no database round trip per request.
+	mismatch map[string]time.Time
 }
 
 type idTokenAccount struct {
@@ -169,22 +176,66 @@ func (s *Server) accountIdentityGrantsFor(a *store.Account, claims []string) (ro
 
 // adoptIssuersForAccounts is the configured list of former issuers whose
 // accounts may be rebound to the current issuer.
+//
+// Until BindLegacyAccounts has bound the unbound rows of migration 036 the list
+// also holds "", so an account without an issuer is still adopted by the
+// configured one; after that an empty issuer counts as foreign like any other.
 func (s *Server) adoptIssuersForAccounts() []string {
-	if s != nil && s.oidcCfg != nil {
+	if s == nil || s.oidcCfg == nil {
+		return nil
+	}
+	if s.legacyBound.Load() {
 		return s.oidcCfg.AdoptIssuers
 	}
+	return append([]string{""}, s.oidcCfg.AdoptIssuers...)
+}
+
+// BindLegacyAccounts binds every human account that has no issuer (rows made by
+// migration 036) to the configured issuer. Run once at controller start with
+// OIDC configured; it is idempotent and safe on several replicas. Afterwards an
+// empty stored issuer no longer matches a login.
+func (s *Server) BindLegacyAccounts(ctx context.Context) error {
+	if s == nil || s.oidcCfg == nil || s.oidcCfg.Issuer == "" {
+		return nil
+	}
+	n, err := s.store.BindLegacyHumanAccounts(ctx, s.oidcCfg.Issuer)
+	if err != nil {
+		return err
+	}
+	s.legacyBound.Store(true)
+	slog.Info("bound human accounts without an issuer to the configured issuer", "count", n, "issuer", s.oidcCfg.Issuer)
 	return nil
+}
+
+// WarnAdoptIssuers logs adoptIssuers entries that cannot do what the operator
+// meant: one equal to the configured issuer (pointless) and one that differs
+// from it only by a trailing slash or letter case (the comparison is exact).
+func (s *Server) WarnAdoptIssuers() {
+	if s == nil || s.oidcCfg == nil {
+		return
+	}
+	cur := s.oidcCfg.Issuer
+	for _, e := range s.oidcCfg.AdoptIssuers {
+		switch {
+		case e == cur:
+			slog.Warn("oidc.adoptIssuers lists the configured issuer; the entry has no effect", "entry", e)
+		case strings.EqualFold(strings.TrimRight(e, "/"), strings.TrimRight(cur, "/")):
+			slog.Warn("oidc.adoptIssuers entry differs from oidc.issuer only by a trailing slash or letter case; issuers are compared exactly, so it matches no account bound to the other spelling",
+				"entry", e, "issuer", cur)
+		}
+	}
 }
 
 // upsertHuman writes (or refreshes) the human account of an admitted OIDC
 // identity. An account bound to a foreign issuer is left untouched and the
 // error is a *store.ErrAccountIssuerMismatch (see isIssuerMismatch); an account
-// rebound from an adoptIssuers entry is logged once.
+// rebound from an adoptIssuers entry is logged (concurrent first logins of the
+// same account can each log it).
 func (s *Server) upsertHuman(ctx context.Context, sub, email string, emailVerified bool, claims []string) (*store.Account, error) {
 	acct, err := s.store.UpsertHumanAccount(ctx, sub, s.issuerForAccounts(), s.adoptIssuersForAccounts(), email, emailVerified, claims)
 	if err != nil {
 		var mm *store.ErrAccountIssuerMismatch
-		if errors.As(err, &mm) && s.issuerWarn.allow(mm.AccountID, time.Now()) {
+		if errors.As(err, &mm) && s.issuerWarn.allow(mm.AccountID, s.now()) {
 			slog.Warn("login refused: account belongs to a different OIDC issuer",
 				"account", mm.AccountID, "storedIssuer", mm.StoredIssuer, "configuredIssuer", mm.Issuer)
 		}
@@ -248,9 +299,21 @@ func (s *Server) idTokenAccount(ctx context.Context, sub, email string, emailVer
 		c.mu.Unlock()
 		return e.acct, nil
 	}
+	if last, ok := c.mismatch[sub]; ok && now.Sub(last) < idTokenAccountTTL {
+		c.mu.Unlock()
+		return nil, &store.ErrAccountIssuerMismatch{}
+	}
 	c.mu.Unlock()
 	acct, err := s.upsertHuman(ctx, sub, email, emailVerified, claims)
 	if err != nil {
+		if isIssuerMismatch(err) {
+			c.mu.Lock()
+			if c.mismatch == nil || len(c.mismatch) >= idTokenAccountCacheMax {
+				c.mismatch = map[string]time.Time{}
+			}
+			c.mismatch[sub] = now
+			c.mu.Unlock()
+		}
 		return nil, err
 	}
 	c.mu.Lock()

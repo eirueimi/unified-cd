@@ -120,6 +120,9 @@ func browserLogin(ctx context.Context, cmd *cobra.Command, serverURL, configPath
 		return fmt.Errorf("browser login cancelled: %w", ctx.Err())
 	}
 
+	if res.errCode == "account_issuer_mismatch" {
+		return errors.New("browser login was refused: the account belongs to a different identity provider; an administrator must add the old issuer to oidc.adoptIssuers (same person) or delete the old account (different person)")
+	}
 	if res.errCode != "" {
 		return fmt.Errorf("browser login was refused: %s", res.errCode)
 	}

@@ -1,10 +1,14 @@
 package controller
 
 import (
+	"context"
 	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/eirueimi/unified-cd/internal/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -130,9 +134,112 @@ func TestForeignIssuerAccountPATsKeepWorking(t *testing.T) {
 	assert.Equal(t, http.StatusOK, f.getAs("old-pat", "/api/v1/jobs").Code)
 }
 
-func TestIssuerMismatchWarningIsRateLimited(t *testing.T) {
-	var l overageLimiter
+// upsertCountingStore counts UpsertHumanAccount calls.
+type upsertCountingStore struct {
+	store.Store
+	n atomic.Int32
+}
+
+func (c *upsertCountingStore) UpsertHumanAccount(ctx context.Context, sub, issuer string, adopt []string, email string, emailVerified bool, claims []string) (*store.Account, error) {
+	c.n.Add(1)
+	return c.Store.UpsertHumanAccount(ctx, sub, issuer, adopt, email, emailVerified, claims)
+}
+
+func TestCLIBrowserLoginIssuerMismatchHasOwnErrorCode(t *testing.T) {
+	f := newBrowserFixture(t, true)
+	f.seedForeignAccount(t)
+	state, cb := f.confirmedState(t)
+	rec := f.callbackWith(callbackForState(state), cb)
+	require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
+	assert.Equal(t, "http://127.0.0.1:5555/callback?error=account_issuer_mismatch", rec.Header().Get("Location"))
+	assert.Equal(t, int32(0), f.st.created.Load(), "no code is issued")
+	after, err := f.st.GetHumanAccountBySub(t.Context(), "u1")
+	require.NoError(t, err)
+	assert.Equal(t, oldIssuerForTest, after.OIDCIssuer)
+}
+
+func TestUpsertHumanWarnsOncePerIntervalAndLogsAdoption(t *testing.T) {
+	f := newBrowserFixture(t, true)
+	f.s.legacyBound.Store(true)
 	now := time.Now()
-	assert.True(t, l.allow("acct", now))
-	assert.False(t, l.allow("acct", now.Add(time.Second)))
+	f.s.clock = func() time.Time { return now }
+	f.seedForeignAccount(t)
+	buf := captureSlog(t)
+	warns := func() int { return strings.Count(buf.String(), "login refused: account belongs to a different OIDC issuer") }
+
+	for i := 0; i < 3; i++ {
+		_, err := f.s.upsertHuman(t.Context(), "u1", "u1@example.com", true, []string{"admins"})
+		require.True(t, isIssuerMismatch(err))
+	}
+	assert.Equal(t, 1, warns(), "one WARN per account per interval")
+	assert.Contains(t, buf.String(), "storedIssuer="+oldIssuerForTest)
+	now = now.Add(overageWarnInterval + time.Second)
+	_, err := f.s.upsertHuman(t.Context(), "u1", "u1@example.com", true, []string{"admins"})
+	require.True(t, isIssuerMismatch(err))
+	assert.Equal(t, 2, warns())
+
+	f.s.oidcCfg.AdoptIssuers = []string{oldIssuerForTest}
+	_, err = f.s.upsertHuman(t.Context(), "u1", "u1@example.com", true, []string{"admins"})
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(buf.String(), "account adopted from issuer"))
+}
+
+func TestBearerRefusalIsCachedForTheTTL(t *testing.T) {
+	f := newBrowserFixture(t, true)
+	cs := &upsertCountingStore{Store: f.s.store}
+	f.s.store = cs
+	now := time.Now()
+	f.s.clock = func() time.Time { return now }
+	f.seedForeignAccount(t)
+	tok := f.idToken([]string{"admins"})
+
+	for i := 0; i < 3; i++ {
+		require.Equal(t, http.StatusForbidden, f.getAs(tok, "/api/v1/jobs").Code)
+	}
+	assert.Equal(t, int32(1), cs.n.Load(), "later refusals are answered from the cache")
+	now = now.Add(idTokenAccountTTL + time.Second)
+	require.Equal(t, http.StatusForbidden, f.getAs(tok, "/api/v1/jobs").Code)
+	assert.Equal(t, int32(2), cs.n.Load())
+
+	// Adopting makes the next request succeed once the cached refusal expires.
+	f.s.oidcCfg.AdoptIssuers = []string{oldIssuerForTest}
+	now = now.Add(idTokenAccountTTL + time.Second)
+	assert.Equal(t, http.StatusOK, f.getAs(tok, "/api/v1/jobs").Code)
+}
+
+func TestBindLegacyAccountsMakesEmptyIssuerForeign(t *testing.T) {
+	f := newBrowserFixture(t, true)
+	_, err := f.st.UpsertHumanAccount(t.Context(), "u1", "", nil, "u1@example.com", true, nil)
+	require.NoError(t, err)
+	_, err = f.st.UpsertHumanAccount(t.Context(), "u2", "", nil, "u2@example.com", true, nil)
+	require.NoError(t, err)
+	buf := captureSlog(t)
+
+	require.NoError(t, f.s.BindLegacyAccounts(t.Context()))
+	assert.Contains(t, buf.String(), "count=2")
+	for _, sub := range []string{"u1", "u2"} {
+		a, err := f.st.GetHumanAccountBySub(t.Context(), sub)
+		require.NoError(t, err)
+		assert.Equal(t, f.idp.URL, a.OIDCIssuer)
+	}
+	code, body := f.webLogin(t)
+	require.Equal(t, http.StatusFound, code, body)
+
+	// A row without issuer that appears after the binding is foreign.
+	_, err = f.st.UpsertHumanAccount(t.Context(), "u3", "", nil, "u3@example.com", true, nil)
+	require.NoError(t, err)
+	_, err = f.s.upsertHuman(t.Context(), "u3", "u3@example.com", true, nil)
+	assert.True(t, isIssuerMismatch(err), "got %v", err)
+}
+
+func TestWarnAdoptIssuers(t *testing.T) {
+	f := newBrowserFixture(t, false)
+	cur := f.s.oidcCfg.Issuer
+	f.s.oidcCfg.AdoptIssuers = []string{cur, cur + "/", strings.ToUpper(cur), "https://elsewhere.example.com"}
+	buf := captureSlog(t)
+	f.s.WarnAdoptIssuers()
+	out := buf.String()
+	assert.Contains(t, out, "lists the configured issuer")
+	assert.Equal(t, 2, strings.Count(out, "only by a trailing slash or letter case"))
+	assert.NotContains(t, out, "elsewhere.example.com")
 }

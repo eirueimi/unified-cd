@@ -81,6 +81,26 @@ func TestAccountDisableEnable(t *testing.T) {
 	assert.Contains(t, out.String(), "disabled")
 }
 
+func TestAccountDelete(t *testing.T) {
+	tr := &captureTransport{responseFor: func(string) (int, []byte) { return http.StatusNoContent, nil }}
+	cmd, out := newTestAccountCmd(tr, false)
+	cmd.SetArgs([]string{"delete", "a1"})
+	require.NoError(t, cmd.Execute())
+	require.Len(t, tr.records, 1)
+	assert.Equal(t, http.MethodDelete, tr.records[0].method)
+	assert.Equal(t, "/api/v1/accounts/a1", tr.records[0].path)
+	assert.Equal(t, "Bearer tok", tr.records[0].authorization)
+	assert.Contains(t, out.String(), "deleted")
+
+	tr = &captureTransport{responseFor: func(string) (int, []byte) { return http.StatusBadRequest, []byte("an account cannot delete itself") }}
+	cmd, _ = newTestAccountCmd(tr, false)
+	cmd.SetArgs([]string{"delete", "me"})
+	cmd.SilenceUsage, cmd.SilenceErrors = true, true
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Equal(t, "server error: an account cannot delete itself", err.Error())
+}
+
 func TestAccountDisableServerError(t *testing.T) {
 	const msg = "service accounts are enabled and disabled in serviceAccounts"
 	tr := &captureTransport{responseFor: func(string) (int, []byte) { return http.StatusBadRequest, []byte(msg) }}

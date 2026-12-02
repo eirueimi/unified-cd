@@ -25,6 +25,7 @@ func newAccountCmdWithClient(resolve func() (Config, error), httpClient *http.Cl
 	cmd.AddCommand(newAccountListCmd(resolve, httpClient, ""))
 	cmd.AddCommand(newAccountToggleCmd(resolve, httpClient, "disable", "Disable a human account"))
 	cmd.AddCommand(newAccountToggleCmd(resolve, httpClient, "enable", "Enable a human account"))
+	cmd.AddCommand(newAccountDeleteCmd(resolve, httpClient))
 	return cmd
 }
 
@@ -115,6 +116,32 @@ func newAccountToggleCmd(resolve func() (Config, error), httpClient *http.Client
 				return fmt.Errorf("server error: %s", string(b))
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "account %s %sd\n", args[0], verb)
+			return nil
+		},
+	}
+}
+
+// newAccountDeleteCmd returns "account delete <id>".
+func newAccountDeleteCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
+	return &cobra.Command{
+		Use:   "delete <id>",
+		Short: "Delete a human account together with its sessions and PATs",
+		Long: "Delete a human account together with its sessions and PATs. This cannot be undone. " +
+			"Service accounts and the account of the caller are refused.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := resolve()
+			if err != nil {
+				return err
+			}
+			b, status, err := accountRequest(cmd.Context(), httpClient, cfg, http.MethodDelete, "/api/v1/accounts/"+url.PathEscape(args[0]))
+			if err != nil {
+				return err
+			}
+			if status != http.StatusNoContent && status != http.StatusOK {
+				return fmt.Errorf("server error: %s", string(b))
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "account %s deleted\n", args[0])
 			return nil
 		},
 	}

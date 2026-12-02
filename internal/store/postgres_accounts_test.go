@@ -230,11 +230,14 @@ func TestUpsertHumanAccountIssuerBinding(t *testing.T) {
 		assert.Empty(t, b.AdoptedFrom)
 	})
 
-	t.Run("legacy empty issuer is adopted silently", func(t *testing.T) {
+	t.Run("empty stored issuer is refused unless adopt lists the empty string", func(t *testing.T) {
 		pg := NewTestPostgres(t)
 		_, err := pg.UpsertHumanAccount(ctx, "s", "", nil, "a@example.com", false, nil)
 		require.NoError(t, err)
-		b, err := pg.UpsertHumanAccount(ctx, "s", cur, nil, "a@example.com", false, nil)
+		_, err = pg.UpsertHumanAccount(ctx, "s", cur, nil, "a@example.com", false, nil)
+		var mm *ErrAccountIssuerMismatch
+		require.True(t, errors.As(err, &mm), "got %v", err)
+		b, err := pg.UpsertHumanAccount(ctx, "s", cur, []string{""}, "a@example.com", false, nil)
 		require.NoError(t, err)
 		assert.Equal(t, cur, b.OIDCIssuer)
 		assert.Empty(t, b.AdoptedFrom, "an empty stored issuer is not reported as an adoption")
@@ -302,7 +305,7 @@ func TestUpsertHumanAccountIssuerBinding(t *testing.T) {
 				if i%2 == 1 {
 					iss = cur
 				}
-				_, results[i] = pg.UpsertHumanAccount(ctx, "s", iss, nil, "a@example.com", false, nil)
+				_, results[i] = pg.UpsertHumanAccount(ctx, "s", iss, []string{""}, "a@example.com", false, nil)
 			}(i)
 		}
 		wg.Wait()
@@ -323,4 +326,67 @@ func TestUpsertHumanAccountIssuerBinding(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestBindLegacyHumanAccounts(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	_, err := pg.UpsertHumanAccount(ctx, "legacy1", "", nil, "a@example.com", false, nil)
+	require.NoError(t, err)
+	_, err = pg.UpsertHumanAccount(ctx, "legacy2", "", nil, "b@example.com", false, nil)
+	require.NoError(t, err)
+	_, err = pg.UpsertHumanAccount(ctx, "bound", "https://old.example.com", nil, "c@example.com", false, nil)
+	require.NoError(t, err)
+
+	n, err := pg.BindLegacyHumanAccounts(ctx, "https://idp.example.com")
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, n)
+	n, err = pg.BindLegacyHumanAccounts(ctx, "https://other.example.com")
+	require.NoError(t, err)
+	assert.EqualValues(t, 0, n, "idempotent: nothing left to bind")
+	for sub, want := range map[string]string{"legacy1": "https://idp.example.com", "legacy2": "https://idp.example.com", "bound": "https://old.example.com"} {
+		a, err := pg.GetHumanAccountBySub(ctx, sub)
+		require.NoError(t, err)
+		assert.Equal(t, want, a.OIDCIssuer, sub)
+	}
+	// With an empty issuer nothing is bound.
+	_, err = pg.UpsertHumanAccount(ctx, "late", "", nil, "d@example.com", false, nil)
+	require.NoError(t, err)
+	n, err = pg.BindLegacyHumanAccounts(ctx, "")
+	require.NoError(t, err)
+	assert.EqualValues(t, 0, n)
+}
+
+func TestDeleteHumanAccount(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	acc, err := pg.UpsertHumanAccount(ctx, "sub1", "", nil, "a@example.com", false, nil)
+	require.NoError(t, err)
+	pat, err := pg.CreatePAT(ctx, NewPAT{Name: "p", TokenHash: "h", AccountID: acc.ID, Permissions: []string{"job.read"}, CreatedBy: "x"})
+	require.NoError(t, err)
+	_, err = pg.CreateSession(ctx, acc.ID, "th", "sub1", "a@example.com", "", []string{"g"}, []byte("d"), []byte("c"), time.Now().Add(time.Hour), time.Now().Add(2*time.Hour), time.Now(), false)
+	require.NoError(t, err)
+
+	ok, err := pg.DeleteHumanAccount(ctx, "not-a-uuid")
+	require.NoError(t, err)
+	assert.False(t, ok)
+	require.NoError(t, pg.SyncServiceAccounts(ctx, []string{"svc"}))
+	svc := accountByName(t, pg, "svc")
+	ok, err = pg.DeleteHumanAccount(ctx, svc.ID)
+	require.NoError(t, err)
+	assert.False(t, ok, "a service account is never deleted")
+
+	ok, err = pg.DeleteHumanAccount(ctx, acc.ID)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	got, err := pg.GetAccount(ctx, acc.ID)
+	require.NoError(t, err)
+	assert.Nil(t, got)
+	p, err := pg.GetPATByHash(ctx, "h")
+	assert.True(t, p == nil || err != nil, "the PAT %v went with the account", pat.ID)
+	sess, err := pg.GetSessionByHash(ctx, "th")
+	assert.True(t, sess == nil || err != nil, "the session went with the account")
+	// The sub is free again.
+	_, err = pg.UpsertHumanAccount(ctx, "sub1", "https://idp.example.com", nil, "b@example.com", false, nil)
+	require.NoError(t, err)
 }
