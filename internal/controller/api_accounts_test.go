@@ -43,7 +43,16 @@ func TestAccountsListAndDisable(t *testing.T) {
 	assert.Equal(t, "h@example.com", h.Email)
 	assert.False(t, h.Disabled)
 	assert.Equal(t, 1, h.PATCount)
-	assert.NotEmpty(t, h.Issuer, "a human account reports the issuer it is bound to")
+	assert.Empty(t, h.Issuer, "the test helper creates a legacy row without an issuer")
+	_, err := pg.UpsertHumanAccount(t.Context(), "bound-sub", "https://idp.example.com", nil, "bound@example.com", false, nil)
+	require.NoError(t, err)
+	var boundIssuer string
+	for _, a := range listAccountsAs(t, s, "secret", "?kind=human") {
+		if a.Email == "bound@example.com" {
+			boundIssuer = a.Issuer
+		}
+	}
+	assert.Equal(t, "https://idp.example.com", boundIssuer, "a bound human account reports its issuer")
 	assert.Equal(t, 1, byName[testAdminAccount].PATCount)
 	assert.Equal(t, 0, byName[authz.BuiltinAdminAccount].PATCount)
 
