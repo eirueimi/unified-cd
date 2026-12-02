@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"log/slog"
 	"net/http"
 
 	"github.com/eirueimi/unified-cd/internal/api"
@@ -93,7 +94,8 @@ const (
 func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	acct, err := s.store.GetAccount(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		slog.Error("get account for delete failed", "error", err)
+		http.Error(w, "account store error", http.StatusInternalServerError)
 		return
 	}
 	if acct == nil {
@@ -110,7 +112,8 @@ func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	ok, err := s.store.DeleteHumanAccount(r.Context(), acct.ID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		slog.Error("delete account failed", "account", acct.ID, "error", err)
+		http.Error(w, "account store error", http.StatusInternalServerError)
 		return
 	}
 	if !ok {

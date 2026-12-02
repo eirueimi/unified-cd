@@ -756,7 +756,7 @@ Prints `ID KIND NAME EMAIL DISABLED LAST SEEN ISSUER`. ISSUER is the OIDC issuer
 unified-cli account delete <id>
 ```
 
-Deletes a human account together with its sessions and PATs; this cannot be undone. Service accounts (declared in `serviceAccounts`) and the account the request is made as are refused (`400`). The person's next SSO login creates a new account. Use it when an old IdP's account must not be inherited by a different person with the same `sub`; see [Switching identity providers](../operator-manual/authentication.md#switching-identity-providers). Needs `account.manage`; audited as `account.delete`.
+Deletes a human account together with its sessions and PATs; this cannot be undone. Service accounts (declared in `serviceAccounts`) and the account the request is made as are refused (`400`). The person's next SSO login creates a new account. On a replica other than the one that handled the request, a bearer id_token already cached for the deleted account can still be accepted for up to 1 minute, while a refused one can keep being refused for up to 1 minute; PATs and sessions stop at once everywhere. Use it when an old IdP's account must not be inherited by a different person with the same `sub`; see [Switching identity providers](../operator-manual/authentication.md#switching-identity-providers). Needs `account.manage`; audited as `account.delete`.
 
 ### account disable / enable
 

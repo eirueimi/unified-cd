@@ -217,7 +217,7 @@ The controller logs one JSON line per refused account, at most once every 10 min
 
 **Cause**
 
-The account for this `sub` is bound to another issuer than the configured `oidc.issuer`, usually after `oidc.issuer` was changed. The refusal stops a different person with a colliding `sub` from inheriting the account's PATs. The account is not modified. An account that had no issuer is bound to the issuer configured when this version first started, so such a row can also show up here when `oidc.issuer` was changed in the same step as the upgrade.
+The account for this `sub` is bound to another issuer than the configured `oidc.issuer`, usually after `oidc.issuer` was changed. The refusal stops a different person with a colliding `sub` from inheriting the account's PATs. The account is not modified. An account that had no issuer is bound to the issuer configured when this version first started. If `oidc.issuer` was changed in the same step as the upgrade, those old accounts were bound to the **new** issuer, so this refusal does not protect them: a person with a colliding `sub` inherits such an account silently. Check `unified-cli account list` (ISSUER column) and delete accounts that belong to other people.
 
 **Fix**
 
