@@ -1,7 +1,8 @@
 <script>
   import { onMount } from 'svelte';
   import AuthSetup from '../components/AuthSetup.svelte';
-  import { apiFetch } from '../lib/api.js';
+  import { apiFetch, grants, currentUser } from '../lib/api.js';
+  import { allows } from '../lib/authz.js';
   import { fmtTime } from '../lib/utils.js';
 
   let accounts = [], loading = true, error = '', actionError = '';
@@ -30,6 +31,22 @@
       await load();
     } catch (e) { actionError = e.message; }
   }
+
+  // Deleting removes the account with its PATs and sessions. It is not a ban: the
+  // person can sign in again and gets a new, enabled account.
+  async function remove(a) {
+    if (!confirm(`Delete the account ${a.name}?
+
+Its PATs and sessions are deleted with it. A deleted account is not blocked: the person can sign in again as a new account. To keep someone out, keep the account disabled instead.`)) return;
+    actionError = '';
+    try {
+      await apiFetch(`/api/v1/accounts/${encodeURIComponent(a.id)}`, { method: 'DELETE' });
+      await load();
+    } catch (e) { actionError = e.message; }
+  }
+
+  // Permissive while grants load, like the other controls; the server decides.
+  $: canManage = allows($grants, 'account.manage');
 
   onMount(load);
 </script>
@@ -67,6 +84,9 @@
                 <button class="btn" on:click={() => enable(a)}>Enable</button>
               {:else}
                 <button class="btn btn-danger" on:click={() => disable(a)}>Disable</button>
+              {/if}
+              {#if canManage && a.id !== $currentUser?.accountId}
+                <button class="btn btn-danger" aria-label={`Delete ${a.name}`} on:click={() => remove(a)}>Delete</button>
               {/if}
             {/if}
           </td>

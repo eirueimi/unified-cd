@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -242,4 +243,52 @@ func TestWarnAdoptIssuers(t *testing.T) {
 	assert.Contains(t, out, "lists the configured issuer")
 	assert.Equal(t, 2, strings.Count(out, "only by a trailing slash or letter case"))
 	assert.NotContains(t, out, "elsewhere.example.com")
+}
+
+func TestWarnForeignIssuerAccounts(t *testing.T) {
+	f := newBrowserFixture(t, false)
+	cur := f.s.oidcCfg.Issuer
+	ctx := t.Context()
+	seed := func(sub, issuer string) {
+		_, err := f.st.UpsertHumanAccount(ctx, sub, issuer, nil, sub+"@example.com", true, nil)
+		require.NoError(t, err)
+	}
+
+	// Nothing foreign: no warning (bound to the current issuer, or adopted).
+	f.s.oidcCfg.AdoptIssuers = []string{oldIssuerForTest}
+	seed("cur", cur)
+	seed("adopted", oldIssuerForTest)
+	buf := captureSlog(t)
+	f.s.WarnForeignIssuerAccounts(ctx)
+	assert.Empty(t, buf.String())
+
+	seed("s1", cur+"/")
+	seed("s2", cur+"/")
+	seed("c1", strings.ToUpper(cur))
+	seed("o1", "https://elsewhere.example.com")
+	buf = captureSlog(t)
+	f.s.WarnForeignIssuerAccounts(ctx)
+	out := buf.String()
+	assert.Equal(t, 1, strings.Count(out, "level=WARN"), "one warning in all")
+	assert.Contains(t, out, "issuers are compared exactly; these accounts will be refused at login; add the old issuer to oidc.adoptIssuers or fix oidc.issuer")
+	assert.Contains(t, out, "accounts=4")
+	assert.Contains(t, out, cur+"/ (2 accounts, differs only by trailing slash or letter case)")
+	assert.Contains(t, out, strings.ToUpper(cur)+" (1 account, differs only by trailing slash or letter case)")
+	assert.Contains(t, out, "https://elsewhere.example.com (1 account)")
+	assert.NotContains(t, out, oldIssuerForTest)
+}
+
+func TestWarnForeignIssuerAccountsCapsTheList(t *testing.T) {
+	f := newBrowserFixture(t, false)
+	ctx := t.Context()
+	for i := 0; i < 7; i++ {
+		_, err := f.st.UpsertHumanAccount(ctx, fmt.Sprintf("u%d", i), fmt.Sprintf("https://idp%d.example.com", i), nil, "", true, nil)
+		require.NoError(t, err)
+	}
+	buf := captureSlog(t)
+	f.s.WarnForeignIssuerAccounts(ctx)
+	out := buf.String()
+	assert.Contains(t, out, "accounts=7")
+	assert.Equal(t, 5, strings.Count(out, ".example.com ("), "at most 5 issuers listed")
+	assert.Contains(t, out, "2 more")
 }

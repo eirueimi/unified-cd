@@ -150,6 +150,45 @@ func (p *Postgres) DeleteHumanAccount(ctx context.Context, id string) (bool, err
 	return tag.RowsAffected() > 0, nil
 }
 
+// CountAccountSessions returns the number of sessions of the account (0 for an
+// unknown or malformed id).
+func (p *Postgres) CountAccountSessions(ctx context.Context, accountID string) (int, error) {
+	var n int
+	err := p.pool.QueryRow(ctx, `SELECT count(*) FROM sessions WHERE account_id = $1::uuid`, accountID).Scan(&n)
+	if err != nil {
+		if isInvalidTextRepresentation(err) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("count account sessions: %w", err)
+	}
+	return n, nil
+}
+
+// ForeignIssuerHumanAccounts groups the human accounts whose stored issuer is
+// non-empty, differs from issuer and is not listed in adopt. Those are the
+// accounts a login at issuer refuses. Largest group first, then by issuer.
+func (p *Postgres) ForeignIssuerHumanAccounts(ctx context.Context, issuer string, adopt []string) ([]IssuerAccountCount, error) {
+	if adopt == nil {
+		adopt = []string{}
+	}
+	rows, err := p.pool.Query(ctx, `SELECT oidc_issuer, count(*) FROM accounts
+		WHERE kind = 'human' AND oidc_issuer <> '' AND oidc_issuer <> $1 AND NOT (oidc_issuer = ANY($2::text[]))
+		GROUP BY oidc_issuer ORDER BY count(*) DESC, oidc_issuer`, issuer, adopt)
+	if err != nil {
+		return nil, fmt.Errorf("foreign issuer human accounts: %w", err)
+	}
+	defer rows.Close()
+	var out []IssuerAccountCount
+	for rows.Next() {
+		var c IssuerAccountCount
+		if err := rows.Scan(&c.Issuer, &c.Count); err != nil {
+			return nil, fmt.Errorf("foreign issuer human accounts: %w", err)
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 // RefreshHumanAccountClaims updates the email and claims of the human account
 // for sub and nothing else. It never inserts: an identity that was never
 // admitted leaves no row. It returns nil, nil when the account does not exist

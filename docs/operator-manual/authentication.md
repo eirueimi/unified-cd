@@ -265,6 +265,17 @@ Pick the case that matches your switch:
   PATs and sessions). B's next login then creates a new account. Disabling A's account is not enough: it protects A's
   PATs but B stays refused while A's row exists.
 
+!!! warning "Deleting is not a ban"
+    A deleted account leaves no block behind. If the IdP still admits the person, their next login creates a new,
+    enabled account, even when the deleted account was disabled. To keep someone out, keep their account
+    **disabled** (or remove them from the IdP or from the permissions); delete an account only to clean up, or to
+    free its `sub` for a different person as above.
+
+At startup, after the accounts without an issuer are bound, the controller counts the human accounts whose stored issuer is
+neither the configured `oidc.issuer` nor listed in `oidc.adoptIssuers`. If there are any, it logs one warning that names
+up to five of those issuers and marks the ones that differ from `oidc.issuer` only by a trailing slash or letter case;
+see [Troubleshooting](../troubleshooting/controller-and-database.md#login-refused-this-account-belongs-to-a-different-identity-provider).
+
 **Existing sessions and PATs.** Sessions of an account bound to the old issuer end at their next refresh at the IdP
 (normally within about an hour; at the latest 24 hours after the IdP last vouched for them), because their refresh
 tokens belong to the old IdP. PATs are different: they keep resolving their grants from the stored
@@ -485,7 +496,8 @@ The session belongs to the person's human account; a disabled account is refused
 The Web UI reads the caller's effective permissions from `GET /api/v1/auth/me`, which answers
 for any authenticated principal (PAT, OIDC bearer or session) and returns `name`, `kind`, `role`
 (empty for a user admitted only by folder grants), `permissions` (`global` list and a `folders` map
-containing only folders where a grant matched the caller) and, when known, `sub` and `email`.
+containing only folders where a grant matched the caller) and, when known, `sub`, `email` and
+`accountId` (the id of the caller's account, which the Accounts page uses to hide its Delete button on your own row).
 
 ### CLI login (device flow)
 

@@ -69,7 +69,7 @@ Each recorded entry contains:
 | `permission` | The permission the request was checked against (for example `run.trigger`); empty when no decision applied |
 | `scope` | The job name for a folder-scopable decision; empty for a global decision and for a refusal before any job was looked at |
 | `grantedBy` | A short description of the first grant that allowed the request; empty on a denial |
-| `details` | Optional structured context (a JSON object). `gitcredential.token_issue` rows carry it (see [GitHub App job tokens](#github-app-job-tokens)) and successful `token.create` rows carry `{"patId", "name"}` (see [Actor identity](#actor-identity)), and `objects.presign` rows carry it (see [Object URL requests](#object-url-requests)); absent on every other row |
+| `details` | Optional structured context (a JSON object). `gitcredential.token_issue` rows carry it (see [GitHub App job tokens](#github-app-job-tokens)) and successful `token.create` rows carry `{"patId", "name"}` (see [Actor identity](#actor-identity)), and `objects.presign` rows carry it (see [Object URL requests](#object-url-requests)), and successful `account.delete` rows carry `{"accountId", "oidcSub", "email", "issuer", "disabled", "patCount", "sessionCount"}` of the deleted account (its row, PATs and sessions are gone afterwards, so this is the only record of whose they were; the PAT and session counts are a snapshot taken just before the delete); absent on every other row |
 
 ### Actor identity
 

@@ -169,10 +169,19 @@ func TestAccountsDelete(t *testing.T) {
 	logs, err := pg.ListAuditLogs(t.Context(), 20, 0)
 	require.NoError(t, err)
 	var deleted string
+	var details map[string]any
 	for _, l := range logs {
-		if l.Action == "account.delete" {
+		if l.Action == "account.delete" && l.Resource == humanAcct.ID && l.Status == http.StatusNoContent {
 			deleted = l.Resource
+			require.NoError(t, json.Unmarshal(l.Details, &details))
 		}
 	}
 	assert.Equal(t, humanAcct.ID, deleted, "the delete was audited with the account id")
+	// The audit middleware adds the acting service account; the rest is the handler's.
+	delete(details, "account")
+	// The account row is gone after the delete; the audit log keeps these details.
+	assert.Equal(t, map[string]any{
+		"accountId": humanAcct.ID, "oidcSub": humanAcct.OIDCSub, "email": humanAcct.Email,
+		"issuer": humanAcct.OIDCIssuer, "disabled": false, "patCount": float64(1), "sessionCount": float64(0),
+	}, details)
 }

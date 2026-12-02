@@ -390,3 +390,54 @@ func TestDeleteHumanAccount(t *testing.T) {
 	_, err = pg.UpsertHumanAccount(ctx, "sub1", "https://idp.example.com", nil, "b@example.com", false, nil)
 	require.NoError(t, err)
 }
+
+func TestCountAccountSessions(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	acc, err := pg.UpsertHumanAccount(ctx, "sub1", "", nil, "a@example.com", false, nil)
+	require.NoError(t, err)
+	n, err := pg.CountAccountSessions(ctx, acc.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+	for _, h := range []string{"t1", "t2"} {
+		_, err = pg.CreateSession(ctx, acc.ID, h, "sub1", "a@example.com", "", []string{"g"}, []byte("d"), []byte("c"), time.Now().Add(time.Hour), time.Now().Add(2*time.Hour), time.Now(), false)
+		require.NoError(t, err)
+	}
+	n, err = pg.CountAccountSessions(ctx, acc.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	n, err = pg.CountAccountSessions(ctx, "not-a-uuid")
+	require.NoError(t, err)
+	assert.Equal(t, 0, n)
+}
+
+func TestForeignIssuerHumanAccounts(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	const cur = "https://idp.example.com"
+	for _, a := range []struct{ sub, issuer string }{
+		{"cur", cur},
+		{"unbound", ""},
+		{"slash1", cur + "/"},
+		{"slash2", cur + "/"},
+		{"case", "https://IDP.example.com"},
+		{"adopted", "https://old.example.com"},
+		{"other", "https://other.example.com"},
+	} {
+		_, err := pg.UpsertHumanAccount(ctx, a.sub, a.issuer, nil, a.sub+"@example.com", false, nil)
+		require.NoError(t, err)
+	}
+	require.NoError(t, pg.SyncServiceAccounts(ctx, []string{"svc"}))
+
+	got, err := pg.ForeignIssuerHumanAccounts(ctx, cur, []string{"https://old.example.com"})
+	require.NoError(t, err)
+	assert.Equal(t, []IssuerAccountCount{
+		{Issuer: cur + "/", Count: 2},
+		{Issuer: "https://IDP.example.com", Count: 1},
+		{Issuer: "https://other.example.com", Count: 1},
+	}, got, "the bound, unbound and adopted accounts are not foreign")
+
+	got, err = pg.ForeignIssuerHumanAccounts(ctx, cur, nil)
+	require.NoError(t, err)
+	assert.Len(t, got, 4)
+}

@@ -64,6 +64,7 @@ Every credential belongs to an account (see [Authentication](../operator-manual/
 | `the built-in admin service account is enabled while SSO is configured; set serviceAccounts.admin.enabled: false once SSO works` (warning) | SSO is configured and `admin` is still enabled. Once an SSO admin can sign in, set `serviceAccounts.admin.enabled: false`; `<controller binary> admin recover --enable-admin` is the way back in. |
 | `bound human accounts without an issuer to the configured issuer` (info, attribute `count`) | Expected once, on the first start of this version with OIDC configured: accounts that had no issuer now belong to the configured `oidc.issuer`. See [Switching identity providers](../operator-manual/authentication.md#switching-identity-providers). |
 | `oidc.adoptIssuers lists the configured issuer; the entry has no effect` / `oidc.adoptIssuers entry differs from oidc.issuer only by a trailing slash or letter case; ...` (warning) | Remove the entry, or spell it exactly as the old `oidc.issuer` was spelled (issuers are compared byte for byte). |
+| `human accounts are bound to an issuer that differs from oidc.issuer and is not in oidc.adoptIssuers; issuers are compared exactly; these accounts will be refused at login; add the old issuer to oidc.adoptIssuers or fix oidc.issuer` (warning, attributes `accounts`, `configuredIssuer`, `storedIssuers`) | Logged once at startup. `accounts` people cannot sign in until you act. `storedIssuers` lists up to five stored issuers with their account counts and marks those that differ from `oidc.issuer` only by a trailing slash or letter case (then `oidc.issuer` was probably respelled: restore the old spelling, or add the old one to `oidc.adoptIssuers`). See [Login refused](#login-refused-this-account-belongs-to-a-different-identity-provider). |
 | `personal access tokens expire within 7 days` (warning, attributes `count` and `ids`; also the gauge `unifiedcd_pats_expiring_soon`) | Rotate those PATs; see `unified-cli token list` for the dates. PATs of accounts disabled in the database and PATs minted by `admin recover` are not counted; PATs of the built-in `admin` are counted even while the configuration disables it. |
 | `bootstrap: create PAT (the initial token is already consumed; use '<controller binary> admin recover')` (error log) | The exchange consumed the initial token but the PAT could not be created. Run `<controller binary> admin recover`. |
 
@@ -219,9 +220,17 @@ The controller logs one JSON line per refused account, at most once every 10 min
 
 The account for this `sub` is bound to another issuer than the configured `oidc.issuer`, usually after `oidc.issuer` was changed. The refusal stops a different person with a colliding `sub` from inheriting the account's PATs. The account is not modified. An account that had no issuer is bound to the issuer configured when this version first started. If `oidc.issuer` was changed in the same step as the upgrade, those old accounts were bound to the **new** issuer, so this refusal does not protect them: a person with a colliding `sub` inherits such an account silently. Check `unified-cli account list` (ISSUER column) and delete accounts that belong to other people.
 
+At startup the controller also logs one warning for all such accounts, before anyone tries to sign in:
+
+```
+human accounts are bound to an issuer that differs from oidc.issuer and is not in oidc.adoptIssuers; issuers are compared exactly; these accounts will be refused at login; add the old issuer to oidc.adoptIssuers or fix oidc.issuer
+```
+
+Its `storedIssuers` attribute lists up to five stored issuers with their account counts and flags those that differ from `oidc.issuer` only by a trailing slash or letter case.
+
 **Fix**
 
-Take `storedIssuer` from the log line. If the `sub` values are the same people (for example a renamed Keycloak realm), add it to `oidc.adoptIssuers` (env `UNIFIED_OIDC_ADOPT_ISSUERS`) and restart the controller; the next login adopts the account. If it is a different person, delete the old account with `unified-cli account delete <id>` (the id is the `account` field; it also deletes that account's PATs and sessions); the person's next login creates a new account. Disabling the old account is not a fix: it keeps refusing the new person. See [Switching identity providers](../operator-manual/authentication.md#switching-identity-providers).
+Take `storedIssuer` from the log line. If the `sub` values are the same people (for example a renamed Keycloak realm), add it to `oidc.adoptIssuers` (env `UNIFIED_OIDC_ADOPT_ISSUERS`) and restart the controller; the next login adopts the account. If it is a different person, delete the old account with `unified-cli account delete <id>` (the id is the `account` field; it also deletes that account's PATs and sessions); the person's next login creates a new account (deleting is not a ban: it also lets a person you disabled sign in again). Disabling the old account is not a fix: it keeps refusing the new person. See [Switching identity providers](../operator-manual/authentication.md#switching-identity-providers).
 
 ## Web SSO login ends in `sign-in was not started in this browser`
 

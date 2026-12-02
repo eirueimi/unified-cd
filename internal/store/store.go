@@ -135,6 +135,12 @@ type AuditEntry struct {
 	Details map[string]any
 }
 
+// IssuerAccountCount is the number of human accounts bound to Issuer.
+type IssuerAccountCount struct {
+	Issuer string
+	Count  int
+}
+
 // WebhookReceiver holds the configuration of a webhook receiver.
 type WebhookReceiver struct {
 	ID        string
@@ -648,6 +654,12 @@ type Store interface {
 	// with its sessions and PATs (cascade); false when there is none.
 	BindLegacyHumanAccounts(ctx context.Context, issuer string) (int64, error)
 	DeleteHumanAccount(ctx context.Context, id string) (bool, error)
+	// CountAccountSessions returns how many sessions the account holds.
+	CountAccountSessions(ctx context.Context, accountID string) (int, error)
+	// ForeignIssuerHumanAccounts groups the human accounts bound to an issuer
+	// that is non-empty, differs from issuer and is not in adopt: the accounts
+	// a login at issuer refuses. Largest group first.
+	ForeignIssuerHumanAccounts(ctx context.Context, issuer string, adopt []string) ([]IssuerAccountCount, error)
 	CreatePAT(ctx context.Context, in NewPAT) (*PAT, error)
 	ListPATsByAccount(ctx context.Context, accountID string) ([]PAT, error)
 	// CountPATsByAccount returns the PAT count per account id (absent = 0).
