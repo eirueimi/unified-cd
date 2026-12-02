@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"log/slog"
 	"net/http"
 
 	"github.com/eirueimi/unified-cd/internal/api"
@@ -43,7 +44,7 @@ func (s *Server) handleListAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, api.Account{
 			ID: a.ID, Kind: a.Kind, Name: name, Email: a.Email, Disabled: a.DisabledAt != nil,
-			CreatedAt: a.CreatedAt, LastSeenAt: a.LastSeenAt, PATCount: counts[a.ID],
+			CreatedAt: a.CreatedAt, LastSeenAt: a.LastSeenAt, PATCount: counts[a.ID], Issuer: a.OIDCIssuer,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -82,6 +83,47 @@ func (s *Server) setAccountDisabled(w http.ResponseWriter, r *http.Request, disa
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// Bodies of a refused delete.
+const (
+	msgDeleteSelf           = "an account cannot delete itself"
+	msgServiceAccountDelete = "service accounts are declared in serviceAccounts and cannot be deleted"
+)
+
+// handleDeleteAccount deletes a human account with its sessions and PATs. It
+// refuses service accounts and the account of the caller.
+func (s *Server) handleDeleteAccount(w http.ResponseWriter, r *http.Request) {
+	acct, err := s.store.GetAccount(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		slog.Error("get account for delete failed", "error", err)
+		http.Error(w, "account store error", http.StatusInternalServerError)
+		return
+	}
+	if acct == nil {
+		http.Error(w, "account not found", http.StatusNotFound)
+		return
+	}
+	if acct.Kind == store.AccountKindService {
+		http.Error(w, msgServiceAccountDelete, http.StatusBadRequest)
+		return
+	}
+	if p, ok := principalFromContext(r.Context()); ok && p.AccountID == acct.ID {
+		http.Error(w, msgDeleteSelf, http.StatusBadRequest)
+		return
+	}
+	ok, err := s.store.DeleteHumanAccount(r.Context(), acct.ID)
+	if err != nil {
+		slog.Error("delete account failed", "account", acct.ID, "error", err)
+		http.Error(w, "account store error", http.StatusInternalServerError)
+		return
+	}
+	if !ok {
+		http.Error(w, "account not found", http.StatusNotFound)
+		return
+	}
+	s.evictIDTokenAccount(acct.OIDCSub)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // evictIDTokenAccount removes the cached id_token account row of sub.
 func (s *Server) evictIDTokenAccount(sub string) {
 	if sub == "" {
@@ -90,5 +132,6 @@ func (s *Server) evictIDTokenAccount(sub string) {
 	c := &s.idAccounts
 	c.mu.Lock()
 	delete(c.entries, sub)
+	delete(c.mismatch, sub)
 	c.mu.Unlock()
 }

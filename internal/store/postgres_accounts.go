@@ -29,6 +29,9 @@ type Account struct {
 	DisabledAt *time.Time
 	CreatedAt  time.Time
 	LastSeenAt *time.Time
+	// AdoptedFrom is set only on the result of UpsertHumanAccount: the issuer
+	// the account was bound to before this call rewrote it. Never stored.
+	AdoptedFrom string
 }
 
 // NewPAT is the input of CreatePAT. Role may be empty when Permissions
@@ -58,31 +61,109 @@ func scanAccount(row rowScanner) (Account, error) {
 	return a, err
 }
 
+// ErrAccountIssuerMismatch is returned by UpsertHumanAccount when the account
+// for the sub is bound to an OIDC issuer other than the configured one (and not
+// listed for adoption). Use errors.As to read the details.
+type ErrAccountIssuerMismatch struct {
+	AccountID    string
+	StoredIssuer string
+	Issuer       string
+}
+
+func (e *ErrAccountIssuerMismatch) Error() string {
+	return fmt.Sprintf("account %s belongs to issuer %q, not %q", e.AccountID, e.StoredIssuer, e.Issuer)
+}
+
 // UpsertHumanAccount inserts the human account for sub, or updates its email,
-// claims and last_seen_at. It never clears disabled_at. An empty issuer does
-// not overwrite a stored one.
-func (p *Postgres) UpsertHumanAccount(ctx context.Context, sub, issuer, email string, emailVerified bool, claims []string) (*Account, error) {
-	const q = `INSERT INTO accounts (kind, oidc_sub, oidc_issuer, email, email_verified, claims, last_seen_at)
+// claims and last_seen_at. It never clears disabled_at.
+//
+// The account is bound to the issuer that created it. An existing account is
+// updated only when its stored issuer is equal to issuer or listed in adopt
+// (an empty string in adopt matches an unbound legacy row); the stored issuer is then rewritten to issuer (Account.
+// AdoptedFrom is set when that replaced a different, non-empty issuer). Any
+// other stored issuer leaves the row untouched and returns
+// *ErrAccountIssuerMismatch. The check and the write are one statement, so a
+// concurrent login cannot slip between them. An empty issuer disables the
+// check and does not overwrite a stored one.
+func (p *Postgres) UpsertHumanAccount(ctx context.Context, sub, issuer string, adopt []string, email string, emailVerified bool, claims []string) (*Account, error) {
+	if adopt == nil {
+		// pgx encodes a nil slice as SQL NULL, which would make ANY() match nothing.
+		adopt = []string{}
+	}
+	const q = `WITH old AS (SELECT oidc_issuer FROM accounts WHERE kind = 'human' AND oidc_sub = $1)
+		INSERT INTO accounts (kind, oidc_sub, oidc_issuer, email, email_verified, claims, last_seen_at)
 		VALUES ('human', $1, $2, $3, $4, $5, now())
 		ON CONFLICT (oidc_sub) WHERE kind = 'human' DO UPDATE SET
 			oidc_issuer = CASE WHEN EXCLUDED.oidc_issuer = '' THEN accounts.oidc_issuer ELSE EXCLUDED.oidc_issuer END,
 			email = EXCLUDED.email, email_verified = EXCLUDED.email_verified, claims = EXCLUDED.claims, last_seen_at = now()
-		RETURNING ` + accountColumns
-	a, err := scanAccount(p.pool.QueryRow(ctx, q, sub, issuer, email, emailVerified, claims))
+		WHERE EXCLUDED.oidc_issuer = '' OR accounts.oidc_issuer = EXCLUDED.oidc_issuer OR accounts.oidc_issuer = ANY($6::text[])
+		RETURNING ` + accountColumns + `, COALESCE((SELECT oidc_issuer FROM old), '')`
+	var prev string
+	row := p.pool.QueryRow(ctx, q, sub, issuer, email, emailVerified, claims, adopt)
+	var a Account
+	err := row.Scan(&a.ID, &a.Kind, &a.Name, &a.OIDCSub, &a.OIDCIssuer, &a.Email, &a.EmailVerified, &a.Claims, &a.DisabledAt, &a.CreatedAt, &a.LastSeenAt, &prev)
+	if errors.Is(err, pgx.ErrNoRows) {
+		cur, gerr := p.GetHumanAccountBySub(ctx, sub)
+		if gerr != nil {
+			return nil, gerr
+		}
+		if cur == nil {
+			return nil, fmt.Errorf("upsert human account: no row written for sub")
+		}
+		return nil, &ErrAccountIssuerMismatch{AccountID: cur.ID, StoredIssuer: cur.OIDCIssuer, Issuer: issuer}
+	}
 	if err != nil {
 		return nil, fmt.Errorf("upsert human account: %w", err)
+	}
+	if prev != "" && a.OIDCIssuer != prev {
+		a.AdoptedFrom = prev
 	}
 	return &a, nil
 }
 
+// BindLegacyHumanAccounts sets the issuer of every human account that has none
+// (rows created by migration 036 for PAT owners who never signed in again). It
+// is idempotent and safe to run on several replicas at once; it returns the
+// number of rows bound.
+func (p *Postgres) BindLegacyHumanAccounts(ctx context.Context, issuer string) (int64, error) {
+	if issuer == "" {
+		return 0, nil
+	}
+	tag, err := p.pool.Exec(ctx, `UPDATE accounts SET oidc_issuer = $1 WHERE kind = 'human' AND oidc_issuer = ''`, issuer)
+	if err != nil {
+		return 0, fmt.Errorf("bind legacy human accounts: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// DeleteHumanAccount deletes the human account with the given id; its sessions
+// and PATs go with it (ON DELETE CASCADE). It reports false when there is no
+// such human account.
+func (p *Postgres) DeleteHumanAccount(ctx context.Context, id string) (bool, error) {
+	tag, err := p.pool.Exec(ctx, `DELETE FROM accounts WHERE id = $1::uuid AND kind = 'human'`, id)
+	if err != nil {
+		if isInvalidTextRepresentation(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("delete human account: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
 // RefreshHumanAccountClaims updates the email and claims of the human account
 // for sub and nothing else. It never inserts: an identity that was never
-// admitted leaves no row. It returns nil, nil when the account does not exist.
-func (p *Postgres) RefreshHumanAccountClaims(ctx context.Context, sub, email string, emailVerified bool, claims []string) (*Account, error) {
+// admitted leaves no row. It returns nil, nil when the account does not exist
+// or is bound to a foreign issuer (see UpsertHumanAccount; the stored issuer is
+// never rewritten here).
+func (p *Postgres) RefreshHumanAccountClaims(ctx context.Context, sub, issuer string, adopt []string, email string, emailVerified bool, claims []string) (*Account, error) {
+	if adopt == nil {
+		adopt = []string{}
+	}
 	const q = `UPDATE accounts SET email = $2, email_verified = $4, claims = $3
 		WHERE kind = 'human' AND oidc_sub = $1
+		AND ($5 = '' OR oidc_issuer = $5 OR oidc_issuer = ANY($6::text[]))
 		RETURNING ` + accountColumns
-	a, err := scanAccount(p.pool.QueryRow(ctx, q, sub, email, claims, emailVerified))
+	a, err := scanAccount(p.pool.QueryRow(ctx, q, sub, email, claims, emailVerified, issuer, adopt))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"os"
 	"regexp"
 	"sort"
@@ -145,6 +146,11 @@ type ControllerOIDCConfig struct {
 	// browser login and the CLI device flow (openid is prepended if missing and the
 	// automatic rolesClaim scope is not added). Entries must not contain whitespace.
 	Scopes []string `yaml:"scopes"`
+	// AdoptIssuers lists former OIDC issuers whose human accounts this
+	// controller may take over: an account bound to a listed issuer is rebound
+	// to Issuer on its next login. Accounts bound to any other issuer are
+	// refused. Env: UNIFIED_OIDC_ADOPT_ISSUERS (comma-separated).
+	AdoptIssuers []string `yaml:"adoptIssuers"`
 	// SessionMaxLifetime is the absolute lifetime of a web session: it never
 	// outlives login time plus this value, however often it is refreshed
 	// (default 168h; at least 1h). Env: UNIFIED_OIDC_SESSION_MAX_LIFETIME.
@@ -712,6 +718,10 @@ func ControllerEffective(filePath string) (*ControllerConfig, error) {
 			RolesClaim:         os.Getenv("UNIFIED_OIDC_ROLES_CLAIM"),
 			DefaultRole:        os.Getenv("UNIFIED_OIDC_DEFAULT_ROLE"),
 			Scopes:             SplitCSV(os.Getenv("UNIFIED_OIDC_SCOPES")),
+			AdoptIssuers:       SplitCSV(os.Getenv("UNIFIED_OIDC_ADOPT_ISSUERS")),
+		}
+		if err := validateAdoptIssuers(eff.OIDC.AdoptIssuers, "UNIFIED_OIDC_ADOPT_ISSUERS"); err != nil {
+			return nil, err
 		}
 		if err := validateOIDCScopes(eff.OIDC.Scopes); err != nil {
 			return nil, err
@@ -874,6 +884,12 @@ func ControllerEffective(filePath string) (*ControllerConfig, error) {
 		if len(file.OIDC.Scopes) > 0 {
 			eff.OIDC.Scopes = file.OIDC.Scopes
 		}
+		if len(file.OIDC.AdoptIssuers) > 0 {
+			eff.OIDC.AdoptIssuers = file.OIDC.AdoptIssuers
+		}
+		if err := validateAdoptIssuers(eff.OIDC.AdoptIssuers, "oidc.adoptIssuers"); err != nil {
+			return nil, err
+		}
 		if err := validateOIDCScopes(eff.OIDC.Scopes); err != nil {
 			return nil, err
 		}
@@ -1027,6 +1043,19 @@ func validateOIDCDevice(o *ControllerOIDCConfig) error {
 	for _, k := range oidcReservedAuthParams {
 		if _, ok := o.AuthParams[k]; ok {
 			return fmt.Errorf("oidc.authParams must not set %q: the controller sets it itself", k)
+		}
+	}
+	return nil
+}
+
+// validateAdoptIssuers rejects an adoptIssuers entry that is not an absolute
+// http(s) URL. Entries are compared byte for byte with the issuer stored on an
+// account, so no normalisation is applied.
+func validateAdoptIssuers(issuers []string, name string) error {
+	for _, iss := range issuers {
+		u, err := url.Parse(iss)
+		if iss == "" || err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return fmt.Errorf("%s entry %q must be an absolute http(s) issuer URL", name, iss)
 		}
 	}
 	return nil

@@ -155,7 +155,7 @@ func TestServiceAccountTokenPermission(t *testing.T) {
 	addPermServicePAT(t, s, pg, "issuer", "issuer-token", authz.ServiceAccountToken)
 
 	// A human's PAT and the built-in admin's PAT must stay out of reach.
-	human, err := pg.UpsertHumanAccount(context.Background(), "sub-1", "https://issuer.example", "h@example.com", false, nil)
+	human, err := pg.UpsertHumanAccount(context.Background(), "sub-1", "https://issuer.example", nil, "h@example.com", false, nil)
 	require.NoError(t, err)
 	humanPAT, err := pg.CreatePAT(context.Background(), store.NewPAT{Name: "human-pat", TokenHash: HashToken("human-token"), AccountID: human.ID})
 	require.NoError(t, err)

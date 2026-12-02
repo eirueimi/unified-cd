@@ -292,6 +292,19 @@ func TestLoginBrowser_CallbackDeliversErrorCode(t *testing.T) {
 	assert.Equal(t, callbackResult{errCode: "server_error"}, <-results, "a non-token error code is replaced")
 }
 
+func TestLoginBrowser_IssuerMismatchHasItsOwnMessage(t *testing.T) {
+	f := newFakeBrowserController(t, true)
+	f.loopbackErr = "account_issuer_mismatch"
+	stubBrowser(t)
+	path := filepath.Join(t.TempDir(), "cfg.yaml")
+	_, _, err := runLoginCmd(t, "--browser", "--server", f.srv.URL, "--config", path)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "belongs to a different identity provider")
+	assert.NotContains(t, err.Error(), "access_denied")
+	cfg, _ := LoadConfig(path)
+	assert.Empty(t, cfg.Token)
+}
+
 func TestLoginBrowser_RefusedLoginStopsAndSavesNothing(t *testing.T) {
 	f := newFakeBrowserController(t, true)
 	f.loopbackErr = "access_denied"

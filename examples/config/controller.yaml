@@ -84,6 +84,10 @@ agentAuth:
 #   # For Dex use [openid, email, profile, groups, offline_access]:
 #   # Dex issues a refresh token only for offline_access. openid is added if missing. Env: UNIFIED_OIDC_SCOPES (comma-separated).
 #   # scopes: [openid, email, profile]
+#   # Optional: former issuer URLs whose human accounts this controller may take over after you
+#   # change issuer (for example a renamed Keycloak realm). Accounts bound to any other issuer are
+#   # refused at login. Env: UNIFIED_OIDC_ADOPT_ISSUERS (comma-separated).
+#   # adoptIssuers: [https://kc.example.com/realms/old]
 #   # Optional: absolute lifetime of a web session (default 168h = 7 days, minimum 1h). A session
 #   # also expires after 24h without a request, and is re-checked at the IdP about hourly while in
 #   # use (it ends if the IdP has not vouched for it for 24h). Env: UNIFIED_OIDC_SESSION_MAX_LIFETIME.

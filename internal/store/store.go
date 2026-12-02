@@ -628,11 +628,14 @@ type Store interface {
 	// UpsertHumanAccount never clears disabled_at. SyncServiceAccounts ensures
 	// a row per name plus "admin", re-enables listed names and disables the
 	// other service rows except "admin".
-	UpsertHumanAccount(ctx context.Context, sub, issuer, email string, emailVerified bool, claims []string) (*Account, error)
+	// An existing account is updated only while its stored issuer is empty,
+	// equal to issuer or listed in adopt; otherwise *ErrAccountIssuerMismatch.
+	UpsertHumanAccount(ctx context.Context, sub, issuer string, adopt []string, email string, emailVerified bool, claims []string) (*Account, error)
 	// RefreshHumanAccountClaims updates only the email and claims snapshot of
 	// the existing human account for sub (no insert, no last_seen_at change,
-	// disabled_at untouched). It returns nil, nil when there is no such account.
-	RefreshHumanAccountClaims(ctx context.Context, sub, email string, emailVerified bool, claims []string) (*Account, error)
+	// disabled_at untouched). It returns nil, nil when there is no such account
+	// or it is bound to a foreign issuer (same rule as UpsertHumanAccount).
+	RefreshHumanAccountClaims(ctx context.Context, sub, issuer string, adopt []string, email string, emailVerified bool, claims []string) (*Account, error)
 	GetAccount(ctx context.Context, id string) (*Account, error)
 	GetHumanAccountBySub(ctx context.Context, sub string) (*Account, error)
 	// GetHumanAccountByEmail prefers an enabled account, then the most recently seen.
@@ -640,6 +643,11 @@ type Store interface {
 	SyncServiceAccounts(ctx context.Context, names []string) error
 	ListAccounts(ctx context.Context) ([]Account, error)
 	SetAccountDisabled(ctx context.Context, id string, disabled bool) error
+	// BindLegacyHumanAccounts sets the issuer of human accounts that have none
+	// and returns how many it bound. DeleteHumanAccount removes a human account
+	// with its sessions and PATs (cascade); false when there is none.
+	BindLegacyHumanAccounts(ctx context.Context, issuer string) (int64, error)
+	DeleteHumanAccount(ctx context.Context, id string) (bool, error)
 	CreatePAT(ctx context.Context, in NewPAT) (*PAT, error)
 	ListPATsByAccount(ctx context.Context, accountID string) ([]PAT, error)
 	// CountPATsByAccount returns the PAT count per account id (absent = 0).

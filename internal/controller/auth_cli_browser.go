@@ -353,8 +353,14 @@ func (s *Server) completeCLIBrowserLogin(w http.ResponseWriter, r *http.Request,
 	if status, msg := s.admitOIDCClaims(r.Context(), claims); status != 0 {
 		// A refusal is reported to the waiting CLI too; a server error is not
 		// a refusal and keeps the plain error page.
-		if status == http.StatusForbidden && redirectCLIBrowserError(w, st, "access_denied") {
-			return
+		if status == http.StatusForbidden {
+			code := "access_denied"
+			if msg == msgAccountIssuerMismatch {
+				code = cliErrIssuerMismatch
+			}
+			if redirectCLIBrowserError(w, st, code) {
+				return
+			}
 		}
 		http.Error(w, msg, status)
 		return

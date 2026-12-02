@@ -19,7 +19,7 @@ func tokenHash(token string) string {
 // (created on first use).
 func testPATAccountID(t testing.TB, pg *Postgres) string {
 	t.Helper()
-	acc, err := pg.UpsertHumanAccount(context.Background(), "test-pat-owner", "", "owner@example.com", false, nil)
+	acc, err := pg.UpsertHumanAccount(context.Background(), "test-pat-owner", "", nil, "owner@example.com", false, nil)
 	require.NoError(t, err)
 	return acc.ID
 }

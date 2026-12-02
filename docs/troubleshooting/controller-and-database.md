@@ -62,6 +62,8 @@ Every credential belongs to an account (see [Authentication](../operator-manual/
 | `UNIFIED_INITIAL_ADMIN_TOKEN is too short: use at least 24 characters` (the controller exits) | A provided initial token needs at least 24 characters. Use `uci_$(openssl rand -hex 20)`. |
 | `UNIFIED_INITIAL_ADMIN_TOKEN is the published development value; set your own value or UNIFIED_DEV_MODE=1 for a throwaway setup` (the controller exits) | The value is the fixed one from the repo-root `docker-compose.yaml`, which anyone can read. Set your own value, or set `UNIFIED_DEV_MODE=1` for a throwaway stack. |
 | `the built-in admin service account is enabled while SSO is configured; set serviceAccounts.admin.enabled: false once SSO works` (warning) | SSO is configured and `admin` is still enabled. Once an SSO admin can sign in, set `serviceAccounts.admin.enabled: false`; `<controller binary> admin recover --enable-admin` is the way back in. |
+| `bound human accounts without an issuer to the configured issuer` (info, attribute `count`) | Expected once, on the first start of this version with OIDC configured: accounts that had no issuer now belong to the configured `oidc.issuer`. See [Switching identity providers](../operator-manual/authentication.md#switching-identity-providers). |
+| `oidc.adoptIssuers lists the configured issuer; the entry has no effect` / `oidc.adoptIssuers entry differs from oidc.issuer only by a trailing slash or letter case; ...` (warning) | Remove the entry, or spell it exactly as the old `oidc.issuer` was spelled (issuers are compared byte for byte). |
 | `personal access tokens expire within 7 days` (warning, attributes `count` and `ids`; also the gauge `unifiedcd_pats_expiring_soon`) | Rotate those PATs; see `unified-cli token list` for the dates. PATs of accounts disabled in the database and PATs minted by `admin recover` are not counted; PATs of the built-in `admin` are counted even while the configuration disables it. |
 | `bootstrap: create PAT (the initial token is already consumed; use '<controller binary> admin recover')` (error log) | The exchange consumed the initial token but the PAT could not be created. Run `<controller binary> admin recover`. |
 
@@ -98,7 +100,9 @@ Every credential belongs to an account (see [Authentication](../operator-manual/
 | `PATs for the built-in admin account can only be obtained through the initial token or the recovery command` | 400 | `--account admin` from another account. Use `unified-cli bootstrap` or `<controller binary> admin recover`. |
 | `creating a token for another account requires the token.manage or serviceaccount.token permission` | 403 | `--account` without either permission. |
 | `service accounts are enabled and disabled in serviceAccounts` | 400 | `account disable` / `account enable` on a service account. Edit the controller config and restart. |
-| `account not found` | 404 | An unknown account id for `account disable` / `account enable`. |
+| `account not found` | 404 | An unknown account id for `account disable` / `account enable` / `account delete`. |
+| `service accounts are declared in serviceAccounts and cannot be deleted` | 400 | `account delete` on a service account. Remove it from the controller config instead. |
+| `an account cannot delete itself` | 400 | `account delete` with the id of the account the request is made as. Use another admin. |
 
 ### Recovery command (`<controller binary> admin recover`)
 
@@ -193,6 +197,32 @@ For SSO: nothing in `userMap` / `roleMap` / `defaultRole` produced a role **and*
 
 Map the user's group or email to a role or a grant, or set `defaultRole`; give a service account `permissions` in `serviceAccounts`; then restart the controller.
 
+## Login refused: `this account belongs to a different identity provider`
+
+**Symptom**
+
+An SSO login or an OIDC bearer id_token request (including the first API call after a CLI device-flow login) gets `403` with
+
+```
+forbidden: this account belongs to a different identity provider; an administrator must add the old issuer to oidc.adoptIssuers (same person) or delete the old account (different person)
+```
+
+`unified-cli login --browser` ends with `browser login was refused: the account belongs to a different identity provider; ...` (the redirect carries the error code `account_issuer_mismatch`, not `access_denied`).
+
+The controller logs one JSON line per refused account, at most once every 10 minutes:
+
+```json
+{"time":"...","level":"WARN","msg":"login refused: account belongs to a different OIDC issuer","account":"<account id>","storedIssuer":"<old issuer>","configuredIssuer":"<oidc.issuer>"}
+```
+
+**Cause**
+
+The account for this `sub` is bound to another issuer than the configured `oidc.issuer`, usually after `oidc.issuer` was changed. The refusal stops a different person with a colliding `sub` from inheriting the account's PATs. The account is not modified. An account that had no issuer is bound to the issuer configured when this version first started. If `oidc.issuer` was changed in the same step as the upgrade, those old accounts were bound to the **new** issuer, so this refusal does not protect them: a person with a colliding `sub` inherits such an account silently. Check `unified-cli account list` (ISSUER column) and delete accounts that belong to other people.
+
+**Fix**
+
+Take `storedIssuer` from the log line. If the `sub` values are the same people (for example a renamed Keycloak realm), add it to `oidc.adoptIssuers` (env `UNIFIED_OIDC_ADOPT_ISSUERS`) and restart the controller; the next login adopts the account. If it is a different person, delete the old account with `unified-cli account delete <id>` (the id is the `account` field; it also deletes that account's PATs and sessions); the person's next login creates a new account. Disabling the old account is not a fix: it keeps refusing the new person. See [Switching identity providers](../operator-manual/authentication.md#switching-identity-providers).
+
 ## Web SSO login ends in `sign-in was not started in this browser`
 
 **Symptom**
@@ -271,6 +301,7 @@ One of these appears with `unified-cli login`, `login --browser`, or any command
 - 503 `browser login requires the controller key manager`: the one-time codes are encrypted, so the controller needs its key manager (`UNIFIED_CONTROLLER_KEY_FILE`, or Vault/OpenBao Transit; see [Secrets](../user-guide/secrets.md#setting-unified_controller_key_file-required)).
 - 400 on `start` or a refused loopback redirect: the redirect target must be `http://127.0.0.1:<port>/callback` or `http://[::1]:<port>/callback` and the challenge must be a base64url SHA-256 value. Anything else is refused, including `localhost`. A browser on another machine than the CLI cannot reach the CLI's loopback listener (for example over SSH, or a Windows browser opened from WSL when WSL does not forward localhost); use the device flow there.
 - Timeout after 5 minutes: the browser never returned to the CLI. Most often the confirmation page was never accepted, or the browser could not reach the CLI's loopback port (SSH sessions and some WSL setups, where the browser is not on the CLI's machine; use the device flow there). Run `unified-cli login --browser` again.
+- `browser login was refused: the account belongs to a different identity provider; ...` (error code `account_issuer_mismatch`): see [Login refused: `this account belongs to a different identity provider`](#login-refused-this-account-belongs-to-a-different-identity-provider).
 - `browser login was refused: <code>`: the user has no role (`access_denied`; the web login would show `403 forbidden: no role assigned`) or the IdP returned that OAuth error. Check the controller's roles and the IdP, then run `login --browser` again.
 - `this identity provider does not advertise a device authorization endpoint ...` (device login): the IdP's discovery document has no `device_authorization_endpoint`, so the device flow cannot work. It is not an outage (an unreachable IdP still fails as before: `device authentication error: server returned 502` via the relay, `OIDC provider discovery error: ...` on the direct path). Use `unified-cli login --browser`, which needs `oidc.clientSecret` on the controller.
 - Browser login: the IdP shows a PKCE error (for example `code_challenge` missing or invalid) or the callback answers the fixed body `token exchange failed` (the IdP's error code, for example `invalid_grant`, is only in the controller log, in the `WARN` line `oidc callback: token exchange failed`): the controller sends an S256 PKCE challenge to the IdP and the matching verifier at the code exchange. An IdP client that rejects PKCE parameters is not expected; check the client's PKCE setting (Keycloak "Proof Key for Code Exchange Code Challenge Method": S256 or empty).

@@ -3,6 +3,7 @@ package controller
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -43,6 +44,16 @@ func TestAccountsListAndDisable(t *testing.T) {
 	assert.Equal(t, "h@example.com", h.Email)
 	assert.False(t, h.Disabled)
 	assert.Equal(t, 1, h.PATCount)
+	assert.Empty(t, h.Issuer, "the test helper creates a legacy row without an issuer")
+	_, err := pg.UpsertHumanAccount(t.Context(), "bound-sub", "https://idp.example.com", nil, "bound@example.com", false, nil)
+	require.NoError(t, err)
+	var boundIssuer string
+	for _, a := range listAccountsAs(t, s, "secret", "?kind=human") {
+		if a.Email == "bound@example.com" {
+			boundIssuer = a.Issuer
+		}
+	}
+	assert.Equal(t, "https://idp.example.com", boundIssuer, "a bound human account reports its issuer")
 	assert.Equal(t, 1, byName[testAdminAccount].PATCount)
 	assert.Equal(t, 0, byName[authz.BuiltinAdminAccount].PATCount)
 
@@ -116,4 +127,52 @@ func TestDisableEvictsIDTokenAccountCache(t *testing.T) {
 	rec = doAs(t, s, http.MethodGet, "/api/v1/jobs", bearer("h@example.com"), nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 	assert.Equal(t, forbiddenAccountDisabled, rec.Body.String())
+}
+
+func TestAccountsDelete(t *testing.T) {
+	s, pg := newAuthzTestServer(t, authz.Legacy{UserMap: map[string]string{"h@example.com": "viewer", "boss@example.com": "admin"}}, "")
+	addRoleServicePAT(t, s, pg, testAdminAccount, "secret", "admin")
+	addRoleServicePAT(t, s, pg, "dev", "dev-token", "developer")
+	human := createOwnedPATForTest(t, pg, ownedPATInput{Name: "h-pat", TokenHash: HashToken("h-pat-tok"),
+		Owner: ownerIdentity{Sub: "h@example.com", Email: "h@example.com", Claims: []string{}}, Role: "viewer"})
+	humanAcct := accountOf(t, pg, human)
+	boss := createOwnedPATForTest(t, pg, ownedPATInput{Name: "boss-pat", TokenHash: HashToken("boss-pat-tok"),
+		Owner: ownerIdentity{Sub: "boss@example.com", Email: "boss@example.com", Claims: []string{}}, Role: "admin"})
+	bossAcct := accountOf(t, pg, boss)
+	del := func(token, id string) *httptest.ResponseRecorder {
+		return doAs(t, s, http.MethodDelete, "/api/v1/accounts/"+id, token, nil)
+	}
+
+	// Only account.manage may delete.
+	assert.Equal(t, http.StatusForbidden, del("dev-token", humanAcct.ID).Code)
+	// Service accounts, the caller's own account and unknown ids are refused.
+	svc := serviceAccountByName(t, pg, "dev")
+	rec := del("secret", svc.ID)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, msgServiceAccountDelete+"\n", rec.Body.String())
+	rec = del("boss-pat-tok", bossAcct.ID)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Equal(t, msgDeleteSelf+"\n", rec.Body.String())
+	assert.Equal(t, http.StatusNotFound, del("secret", "00000000-0000-0000-0000-000000000000").Code)
+	assert.Equal(t, http.StatusNotFound, del("secret", "not-a-uuid").Code)
+
+	// Deleting a human removes the account with its PATs.
+	require.Equal(t, http.StatusOK, doAs(t, s, http.MethodGet, "/api/v1/jobs", "h-pat-tok", nil).Code)
+	rec = del("secret", humanAcct.ID)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	assert.NotEqual(t, http.StatusOK, doAs(t, s, http.MethodGet, "/api/v1/jobs", "h-pat-tok", nil).Code)
+	got, err := pg.GetAccount(t.Context(), humanAcct.ID)
+	require.NoError(t, err)
+	assert.Nil(t, got)
+	assert.Equal(t, http.StatusNotFound, del("secret", humanAcct.ID).Code)
+
+	logs, err := pg.ListAuditLogs(t.Context(), 20, 0)
+	require.NoError(t, err)
+	var deleted string
+	for _, l := range logs {
+		if l.Action == "account.delete" {
+			deleted = l.Resource
+		}
+	}
+	assert.Equal(t, humanAcct.ID, deleted, "the delete was audited with the account id")
 }

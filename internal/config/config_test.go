@@ -455,6 +455,40 @@ func TestControllerOIDCScopes_RejectsWhitespaceEntry(t *testing.T) {
 	assert.Contains(t, err.Error(), "oidc.scopes")
 }
 
+func TestControllerOIDCAdoptIssuers(t *testing.T) {
+	t.Setenv("UNIFIED_OIDC_ISSUER", "https://idp.example.com")
+	t.Setenv("UNIFIED_OIDC_CLIENT_ID", "c")
+	t.Setenv("UNIFIED_OIDC_ADOPT_ISSUERS", " https://old.example.com/realms/a, ,https://older.example.com ")
+	eff, err := config.ControllerEffective("")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"https://old.example.com/realms/a", "https://older.example.com"}, eff.OIDC.AdoptIssuers)
+
+	// The file replaces the env list; the env list stays when the file omits it.
+	path := writeFile(t, "oidc:\n  adoptIssuers: [https://file.example.com]\n")
+	eff, err = config.ControllerEffective(path)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"https://file.example.com"}, eff.OIDC.AdoptIssuers)
+	path = writeFile(t, "oidc:\n  rolesClaim: groups\n")
+	eff, err = config.ControllerEffective(path)
+	require.NoError(t, err)
+	assert.Len(t, eff.OIDC.AdoptIssuers, 2)
+}
+
+func TestControllerOIDCAdoptIssuers_RejectsInvalid(t *testing.T) {
+	for _, bad := range []string{"old.example.com", "ftp://old.example.com", "https://", "not a url"} {
+		path := writeFile(t, "oidc:\n  issuer: https://idp.example.com\n  clientId: c\n  adoptIssuers: [\""+bad+"\"]\n")
+		_, err := config.ControllerEffective(path)
+		require.Error(t, err, bad)
+		assert.Contains(t, err.Error(), "oidc.adoptIssuers")
+	}
+	t.Setenv("UNIFIED_OIDC_ISSUER", "https://idp.example.com")
+	t.Setenv("UNIFIED_OIDC_CLIENT_ID", "c")
+	t.Setenv("UNIFIED_OIDC_ADOPT_ISSUERS", "old.example.com")
+	_, err := config.ControllerEffective("")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "UNIFIED_OIDC_ADOPT_ISSUERS")
+}
+
 func TestParseTrustedProxies(t *testing.T) {
 	got, err := config.ParseTrustedProxies([]string{"10.0.0.0/8", "192.0.2.7", " 2001:db8::/32 ", "::ffff:198.51.100.1"})
 	require.NoError(t, err)

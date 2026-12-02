@@ -91,6 +91,7 @@ covers it.
 - [A job or run returns 404 although the caller expects to read it](controller-and-database.md#a-job-or-run-returns-404-although-the-caller-expects-to-read-it)
 - [`403 forbidden: no permissions` / `token owner has no permissions`](controller-and-database.md#403-forbidden-no-permissions-token-owner-has-no-permissions)
 - [`403 forbidden: no role` / `forbidden: no role assigned`](controller-and-database.md#403-forbidden-no-role-forbidden-no-role-assigned)
+- [Login refused: `this account belongs to a different identity provider`](controller-and-database.md#login-refused-this-account-belongs-to-a-different-identity-provider)
 - [Web SSO users are signed out after a few days, or `session refresh failed` / `could not refresh a web session` in the log](controller-and-database.md#web-sso-users-are-signed-out-or-session-refresh-fails)
 - [`token refresh failed: ...`, no refresh token, `login --browser` failures](controller-and-database.md#cli-login-and-token-refresh-problems)
 - [Token creation is refused: `cannot create a token`](controller-and-database.md#token-creation-is-refused-cannot-create-a-token)

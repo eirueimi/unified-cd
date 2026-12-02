@@ -80,7 +80,7 @@ func TestRefusedBearerRefreshesClaimsSnapshotThrottled(t *testing.T) {
 	assert.Nil(t, acct.DisabledAt)
 
 	// Throttle: a second refused request within a minute does not write again.
-	_, err = f.st.UpsertHumanAccount(t.Context(), "u1", acct.OIDCIssuer, "u1@example.com", false, []string{"marker"})
+	_, err = f.st.UpsertHumanAccount(t.Context(), "u1", acct.OIDCIssuer, nil, "u1@example.com", false, []string{"marker"})
 	require.NoError(t, err)
 	now = now.Add(30 * time.Second)
 	require.Equal(t, http.StatusForbidden, f.getAs(refused, "/api/v1/jobs").Code)

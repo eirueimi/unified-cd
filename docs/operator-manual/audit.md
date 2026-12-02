@@ -31,6 +31,7 @@ recorded, allowed or denied, for the following actions. A **denied read** is rec
 | `token.delete` | `DELETE /api/v1/tokens/{id}` |
 | `account.disable` | `POST /api/v1/accounts/{id}/disable` |
 | `account.enable` | `POST /api/v1/accounts/{id}/enable` |
+| `account.delete` | `DELETE /api/v1/accounts/{id}` |
 | `webhook.apply` | `POST /api/v1/webhooks` |
 | `webhook.delete` | `DELETE /api/v1/webhooks/{name}` |
 | `vars.apply` | `POST /api/v1/vars` |
