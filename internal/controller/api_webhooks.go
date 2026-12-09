@@ -316,12 +316,18 @@ func (s *Server) handleWebhookIngress(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// Snapshot the named PodTemplate into the run spec, mirroring
+	// createRunFromJob, so capability inference sees the merged pod.
+	runSpec, err = s.resolveRunPodTemplate(r.Context(), runSpec, &jobSpec)
+	if err != nil {
+		s.countWebhookEvent(name, "error")
+		http.Error(w, err.Error(), podTemplateErrStatus(err))
+		return
+	}
 	// Infer the capability a run of this spec needs from an agent (native /
-	// container / pod), mirroring handleTriggerRun. A podTemplate that uses
-	// features the host agent's claim pod cannot honor can only run on
-	// Kubernetes, so RequiredCaps yields "pod" for it — the agent-side
-	// capability match (ClaimNextRun) then restricts the run to a
-	// pod-capable agent instead of the old blanket "kubernetes" label pin.
+	// container / pod / podtemplate), mirroring createRunFromJob: a merged
+	// pod with a Kubernetes-only field yields "pod", which restricts the run
+	// to a pod-capable agent.
 	requiredCaps := dsl.RequiredCaps(jobSpec)
 
 	// Create the Run.

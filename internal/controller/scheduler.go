@@ -188,7 +188,6 @@ func checkAndFireSchedules(ctx context.Context, st store.Store, now time.Time) {
 			var displayName string
 			runSpec := job.Spec
 			if serr == nil {
-				requiredCaps = dsl.RequiredCaps(jobSpec)
 				var selErr error
 				agentSelector, selErr = dsl.ExpandAgentSelector(jobSpec.AgentSelector, params)
 				if selErr != nil {
@@ -233,6 +232,17 @@ func checkAndFireSchedules(ctx context.Context, st store.Store, now time.Time) {
 					slog.Warn("checkAndFireSchedules: secret name resolution failed", "schedule", sc.Name, "error", err)
 					continue
 				}
+				// Snapshot the named PodTemplate before inferring routing, as the
+				// API and webhook paths do. A missing template or an invalid
+				// container reference is a deterministic job error, so skip the
+				// fire and leave last_fired_at untouched; the schedule fires
+				// once the template is declared.
+				runSpec, err = resolvePodTemplate(ctx, st, runSpec, &jobSpec)
+				if err != nil {
+					slog.Warn("checkAndFireSchedules: podTemplate resolution failed, skipping fire", "schedule", sc.Name, "job", sc.JobName, "error", err)
+					continue
+				}
+				requiredCaps = dsl.RequiredCaps(jobSpec)
 			}
 			scheduledAt := next
 			_, err := st.CreateRun(ctx, sc.JobName, params, runSpec, agentSelector, requiredCaps, "schedule:"+sc.Name, displayName, store.RunOrigin{Trigger: api.TriggerSchedule, JobLabels: job.Labels, JobAnnotations: job.Annotations, ScheduledAt: &scheduledAt})

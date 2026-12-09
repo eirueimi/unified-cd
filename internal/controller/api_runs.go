@@ -79,16 +79,20 @@ func (s *Server) createRunFromJob(ctx context.Context, jobName string, reqParams
 	if err != nil {
 		return nil, http.StatusBadRequest, err.Error()
 	}
+	// Snapshot the named PodTemplate (if any) into the run spec first, so the
+	// capability inference below classifies the merged pod, not an empty one.
+	runSpec, err = s.resolveRunPodTemplate(ctx, runSpec, &spec)
+	if err != nil {
+		return nil, podTemplateErrStatus(err), err.Error()
+	}
 	// Infer the capability a run of this spec needs from an agent (native /
-	// container / pod). A podTemplate that uses features the host agent's
-	// claim pod cannot honor (named template, override, pod-level spec beyond
-	// containers, or a host-unsupported container field) can only run on
-	// Kubernetes, so RequiredCaps yields "pod" for it — the agent-side
+	// container / pod). A merged pod (the snapshot plus the job's override)
+	// that uses a field the host agent's claim pod cannot honor can only run
+	// on Kubernetes, so RequiredCaps yields "pod" for it — the agent-side
 	// capability match (ClaimNextRun) then restricts the run to a
-	// pod-capable agent instead of the old blanket "kubernetes" label pin. A
-	// host-runnable podTemplate (e.g. plain name/image containers, a
-	// workspace.mountPath) yields "container" and is left to route by the author's agentSelector, so it
-	// can run on a standard agent too.
+	// pod-capable agent. A host-runnable pod yields "container" and is left
+	// to route by the author's agentSelector, so it can run on a standard
+	// agent too. A named template additionally requires "podtemplate".
 	requiredCaps := dsl.RequiredCaps(spec)
 	run, err := s.store.CreateRun(ctx, job.Name, params, runSpec, agentSelector, requiredCaps, triggeredBy, displayName, store.RunOrigin{Trigger: trigger, JobLabels: job.Labels, JobAnnotations: job.Annotations})
 	if err != nil {
@@ -170,6 +174,9 @@ func (s *Server) handleReplayRun(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// The snapshot in the stored spec is kept as it is, so only routing is
+	// recomputed: a replay runs the pod the original run was created with,
+	// even if the PodTemplate resource has been re-applied since.
 	requiredCaps := dsl.RequiredCaps(spec)
 	run, err := s.store.CreateRun(r.Context(), orig.JobName, params, runSpec, agentSelector, requiredCaps, "replay:"+id, displayName, store.RunOrigin{Trigger: api.TriggerReplay, JobLabels: orig.JobLabels, JobAnnotations: orig.JobAnnotations})
 	if err != nil {

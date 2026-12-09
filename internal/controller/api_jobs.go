@@ -249,6 +249,23 @@ func (s *Server) serveJobSchedulability(w http.ResponseWriter, r *http.Request, 
 		http.Error(w, "invalid stored spec: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// Resolve the named PodTemplate the way a run does, so the report
+	// classifies the merged pod. A missing template makes the job
+	// unschedulable rather than an error: the job may be applied before the
+	// template is.
+	if _, rerr := s.resolveRunPodTemplate(r.Context(), job.Spec, &spec); rerr != nil {
+		var nd *podTemplateNotDeclaredError
+		if errors.As(rerr, &nd) {
+			writeJSON(w, http.StatusOK, Schedulability{RequiredCaps: dsl.RequiredCaps(spec), Selector: spec.AgentSelector, Reason: rerr.Error()})
+			return
+		}
+		if podTemplateErrStatus(rerr) == http.StatusInternalServerError {
+			http.Error(w, rerr.Error(), http.StatusInternalServerError)
+			return
+		}
+		// An invalid container reference is not a scheduling question; the
+		// snapshot is already on spec, so evaluate it as is.
+	}
 	agents, err := s.store.ListAgents(r.Context())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
