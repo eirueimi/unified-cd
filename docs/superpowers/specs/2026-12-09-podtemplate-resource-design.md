@@ -34,6 +34,8 @@ through a new agent-side policy.
   still governs the job's own content.
 - No Kubernetes-only features on the host agent (Secrets, ConfigMaps, PVCs, init containers).
 - No per-agent variants of a template. A name means one definition everywhere.
+- No `agentSelector` on a template (owner decision). Placement stays on the job's
+  `spec.agentSelector`; the template only decides host-capable versus Kubernetes-only (rule "A").
 
 ## Anti-goals
 
