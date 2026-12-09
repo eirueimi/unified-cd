@@ -240,20 +240,18 @@ func TestResolveGitPendingRuns_MergedTemplateContainerResolvesOK(t *testing.T) {
 	assert.NotEqual(t, api.RunFailed, got.Status, "a merged-container uses job must resolve successfully")
 }
 
-// TestResolveGitPendingRuns_NamedPodTemplateDefersContainerValidation: a caller
-// spec with a NAMED podTemplate (podTemplate.name → containers live in agent
-// config, invisible to the controller) plus a step targeting one of those
-// agent-config containers must NOT be failed at resolution — container
-// references are only checkable at pod build time on the agent.
-func TestResolveGitPendingRuns_NamedPodTemplateDefersContainerValidation(t *testing.T) {
+// TestResolveGitPendingRuns_NamedPodTemplateContainerFromSnapshotResolvesOK: a
+// caller spec with a NAMED podTemplate whose run snapshot defines "builder",
+// plus a step targeting it, is validated against the snapshot and not failed.
+func TestResolveGitPendingRuns_NamedPodTemplateContainerFromSnapshotResolvesOK(t *testing.T) {
 	pg := storetest.NewTestPostgres(t)
 	_, _ = pg.UpsertJob(t.Context(), "j", "unified-cd/v1", []byte(`{}`), store.JobMeta{})
-	specJSON := []byte(`{"podTemplate":{"name":"golang"},"steps":[{"name":"build","container":"builder","run":"go build"},{"name":"tpl","uses":{"job":"git://github.com/org/repo/job.yaml@v1"}}]}`)
+	specJSON := []byte(`{"podTemplate":{"name":"golang","resolved":{"template":{"containers":[{"name":"builder","image":"golang:1"}]}}},"steps":[{"name":"build","container":"builder","run":"go build"},{"name":"tpl","uses":{"job":"git://github.com/org/repo/job.yaml@v1"}}]}`)
 	run, err := pg.CreateRun(t.Context(), "j", nil, specJSON, nil, nil, "", "", store.RunOrigin{})
 	require.NoError(t, err)
 
 	// Steps-only template: it supplies no containers; "builder" comes from the
-	// named podTemplate's agent-side config.
+	// named podTemplate's resolved snapshot.
 	tmpl := []byte("apiVersion: unified-cd/v1\nkind: JobTemplate\nmetadata: {name: tmpl}\nspec:\n  steps:\n    - {name: s, run: echo hi}\n")
 	resolver := gittemplate.NewResolver(contentFetcher{yaml: tmpl}, nil)
 	bo := newFailureBackoff(time.Minute, time.Hour, 10_000)
@@ -261,7 +259,7 @@ func TestResolveGitPendingRuns_NamedPodTemplateDefersContainerValidation(t *test
 
 	got, err := pg.GetRun(t.Context(), run.ID)
 	require.NoError(t, err)
-	assert.NotEqual(t, api.RunFailed, got.Status, "a named-podTemplate job must defer container validation to pod build, not fail at resolution")
+	assert.NotEqual(t, api.RunFailed, got.Status, "a step targeting a container in the resolved snapshot must not fail at resolution")
 }
 
 // TestResolveGitPendingRuns_OverrideContainerNotFailed: a caller spec with an

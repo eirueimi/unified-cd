@@ -423,15 +423,13 @@ func resolveGitPendingRuns(ctx context.Context, st store.Store, resolver *gittem
 			failResolved("forbidden step container target", verr)
 			continue
 		}
-		// A named podTemplate (podTemplate.name) references a template whose
-		// containers live in agent config — the controller cannot see them, so
-		// container references cannot be validated here. They are validated at
-		// pod build time on the agent instead.
-		if rspec.PodTemplate == nil || rspec.PodTemplate.Name == "" {
-			if verr := dsl.ValidateContainerReferences(rspec); verr != nil {
-				failResolved("invalid container reference", verr)
-				continue
-			}
+		// Container references are validated against the merged pod, which for
+		// a named podTemplate is the run's resolved snapshot plus the job's
+		// override and any uses: contributions. This is the first point where
+		// that pod is complete: apply defers named-template jobs to here.
+		if verr := dsl.ValidateContainerReferences(rspec); verr != nil {
+			failResolved("invalid container reference", verr)
+			continue
 		}
 		// bo.Success is deferred until the UpdateRunSpec write actually lands.
 		// Marking success right after a successful resolve (before the write)

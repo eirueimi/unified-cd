@@ -182,11 +182,11 @@ func checkNeedsInEntries(entries []any, prefix string) error {
 //   - any step (or parallel sub-step) in Steps or Finally is a uses: step — the
 //     template's pod-shape merge may satisfy references at resolution time, so
 //     validation defers to the controller's post-resolution sweeper; or
-//   - podTemplate names an agent-side template (podTemplate.name) — its
-//     containers live in agent config, invisible to both apply and resolution,
-//     and are validated only at pod build time on the agent.
+//   - podTemplate names a PodTemplate resource (podTemplate.name) — its
+//     containers come from the controller's snapshot taken at run creation, so
+//     validation defers to the post-resolution check on the resolved run.
 func specDefersContainerValidation(spec Spec) bool {
-	// A named podTemplate's containers are defined in agent config.
+	// A named podTemplate's containers are only known once the run's snapshot exists.
 	if spec.PodTemplate != nil && spec.PodTemplate.Name != "" {
 		return true
 	}

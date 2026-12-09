@@ -308,6 +308,9 @@ func mergeContribution(spec *dsl.Spec, contrib podContribution) error {
 	if len(contrib.containers) == 0 && len(contrib.volumes) == 0 {
 		return nil
 	}
+	if spec.PodTemplate != nil && spec.PodTemplate.Name != "" {
+		return mergeContributionIntoOverride(spec.PodTemplate, contrib)
+	}
 	if spec.PodTemplate == nil {
 		spec.PodTemplate = &dsl.JobPodTemplate{}
 	}
@@ -318,6 +321,57 @@ func mergeContribution(spec *dsl.Spec, contrib podContribution) error {
 		return err
 	}
 	return mergeDefs(spec.PodTemplate, "volumes", contrib.volumes)
+}
+
+// mergeContributionIntoOverride gap-fills a named pod template's override with
+// the contribution. Names are compared against the effective pod (the
+// snapshot with the caller's override applied), so a definition the template
+// or the caller already provides is deduplicated when equal and a resolve
+// error when different. New names are appended to the override; pt.Spec stays
+// untouched because EffectivePodTemplate ignores it for a named template.
+func mergeContributionIntoOverride(pt *dsl.JobPodTemplate, contrib podContribution) error {
+	eff := dsl.EffectivePodTemplate(pt)
+	if pt.Override == nil {
+		pt.Override = &dsl.PodSpecPatch{}
+	}
+	var err error
+	if pt.Override.Containers, err = gapFillDefs("containers", dsl.PodTemplateContainers(eff), pt.Override.Containers, contrib.containers); err != nil {
+		return err
+	}
+	pt.Override.Volumes, err = gapFillDefs("volumes", dsl.PodTemplateVolumes(eff), pt.Override.Volumes, contrib.volumes)
+	return err
+}
+
+// gapFillDefs appends to target the defs whose names are absent from effective.
+// A name present in effective with an equal definition is skipped; with a
+// different one it is a resolve error. Duplicate names within defs are
+// compared against each other as they are appended.
+func gapFillDefs(key string, effective, target, defs []map[string]any) ([]map[string]any, error) {
+	existing := map[string]map[string]any{}
+	for _, d := range effective {
+		if n := dsl.DefName(d); n != "" {
+			existing[n] = d
+		}
+	}
+	for _, d := range defs {
+		name := dsl.DefName(d)
+		if name == "" {
+			continue
+		}
+		if prev, ok := existing[name]; ok {
+			eq, err := jsonEqual(prev, d)
+			if err != nil {
+				return nil, wrapResolveError(fmt.Errorf("compare %s %q: %w", strings.TrimSuffix(key, "s"), name, err))
+			}
+			if !eq {
+				return nil, newResolveError("%s %q is defined differently by the caller (or another uses template) and a uses template; rename one or align their definitions", strings.TrimSuffix(key, "s"), name)
+			}
+			continue
+		}
+		existing[name] = d
+		target = append(target, d)
+	}
+	return target, nil
 }
 
 // mergeDefs gap-fills named definition maps into pt.Spec[key].
