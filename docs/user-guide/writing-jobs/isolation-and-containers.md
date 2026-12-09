@@ -259,6 +259,10 @@ standard agent and the k8s-agent:
   Kubernetes agent — the run is pinned there rather than having the entry
   silently dropped on the standard agent. See the [migration
   guide](../../operator-manual/migrations/podtemplate-subfield-routing.md).
+- **`podTemplate.name` must be a DNS-1123 label.** A job that names a PodTemplate resource is
+  checked at apply time: a name that can never be a PodTemplate (uppercase, underscores, spaces,
+  leading `-`, longer than 63 characters) fails `apply` with `podTemplate.name is invalid: ...`
+  instead of failing later at run creation.
 - **Every container needs a `name`.** A `podTemplate` container with no
   `name` is a **hard error at job start on both backends**
   (`podTemplate container at index N has no name`) — add a `name` to every
@@ -313,7 +317,8 @@ mounts of them, a `workspace.mountPath`, a host-honoured `securityContext`). A h
 `podTemplate` can run on **either** a standard agent or a k8s-agent with no
 hand-written selector required to make that work, whether it is inline or a named
 PodTemplate; a Kubernetes-only `podTemplate` is routed to a k8s-agent only. A run that
-names a PodTemplate also needs an agent that advertises `podtemplate`. When a run stays
+names a PodTemplate, or whose pod declares `volumes` or container `volumeMounts`, also needs an
+agent that advertises `podtemplate`. When a run stays
 `Queued` because it is Kubernetes-only, the reason names the first field that made it
 so, for example `requires a Kubernetes agent: podTemplate "deploy" sets
 serviceAccountName`. This is judged on the spec that

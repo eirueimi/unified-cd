@@ -987,7 +987,12 @@ non-zero without deleting, because each such job's next run would fail:
 PodTemplate "gpu" is named by 2 applied job(s); their next run will fail with: PodTemplate "gpu" is not declared. Re-run with --yes to delete it anyway
 ```
 
-Pass `--yes` to delete it anyway.
+Pass `--yes` to delete it anyway. After a successful delete the command prints how many applied
+jobs named the template:
+
+```
+pod template deleted: gpu (it was named by 2 applied job(s))
+```
 
 ---
 

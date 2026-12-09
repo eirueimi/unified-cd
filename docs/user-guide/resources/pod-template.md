@@ -45,9 +45,9 @@ spec:
 
 Unknown fields are rejected. At apply time the controller also checks that:
 
-- there is no duplicate container name, and no container is named `unified-artifact` or `ucd-shim`;
+- there is no duplicate container name, and no container or `initContainers` entry is named `unified-artifact` or `ucd-shim`;
 - no volume is named `workspace` or `ucd-tools`;
-- every `volumeMounts[].name` refers to a volume declared in `spec.template.volumes`;
+- every `volumeMounts[].name`, in `containers` and in `initContainers`, refers to a volume declared in `spec.template.volumes`;
 - the pod `securityContext` and container images pass the same checks as a job's inline `podTemplate`;
 - `spec` is at most **64 KiB** of JSON. A larger template is refused with `spec is <n> bytes of JSON; the limit is 65536 (64 KiB)`.
 
@@ -64,7 +64,7 @@ The controller classifies the pod a run will build (the template, plus the job's
 
 This is a binary rule: either a host agent can honour every field, or the run goes only to a Kubernetes agent. Nothing is silently dropped on a host agent.
 
-- A **portable** run needs `container` (plus `securitycontext` when a security context is set) and `podtemplate`. A host agent with a container runtime or a Kubernetes agent can claim it.
+- A **portable** run that names a template needs `container` (plus `securitycontext` when a security context is set) and `podtemplate`. A host agent with a container runtime or a Kubernetes agent can claim it. An inline `podTemplate.spec` needs `podtemplate` only when it declares `volumes` or container `volumeMounts`, so an agent from before this release (which would drop them) never claims it.
 - A **Kubernetes-only** run needs `pod` and `podtemplate`. Only a Kubernetes agent can claim it. If none is registered, the run stays `Queued` and says why, for example `requires a Kubernetes agent: podTemplate "deploy" sets serviceAccountName`.
 
 `unified-cli podtemplate list` and `get`, and the Web UI, show the class of each template. That stored class is advisory: routing is recomputed for every run from the merged pod. See [Capabilities and routing](../../operator-manual/agents.md#capabilities-and-routing).

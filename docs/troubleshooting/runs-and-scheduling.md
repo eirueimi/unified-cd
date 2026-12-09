@@ -107,7 +107,9 @@ capability [pod]. Runs will stay Queued until a matching agent registers.
 
 This is a stronger, more specific version of the generic ["Run stays Queued
 forever"](#run-stays-queued-forever) symptom above. Every job now has an
-inferred capability requirement — `native`, `container`, or `pod` — derived
+inferred capability requirement — `native`, `container`, or `pod`, plus
+`securitycontext` when the pod sets a security context, and `podtemplate` when the job names a
+PodTemplate or its pod declares `volumes` or container `volumeMounts` — derived
 from its spec (see [Capabilities and
 routing](../operator-manual/agents.md#capabilities-and-routing)), on top of any hand-written
 `agentSelector`. The banner means the controller checked the **current
@@ -133,8 +135,9 @@ The `Reason` field (and banner text) tells you which half failed:
   honours, and none is registered. See [Run stays Queued: `requires a Kubernetes
   agent`](#run-stays-queued-requires-a-kubernetes-agent).
 - `no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a
-  podTemplate` — the job names a PodTemplate, and every agent that could otherwise run it predates
-  the resource. See the same entry.
+  podTemplate or declare pod volumes` — the job names a PodTemplate or its pod declares `volumes` or
+  `volumeMounts`, and every agent that could otherwise run it predates the resource. This is also the
+  reason when the only Kubernetes agent registered is too old. See the same entry.
 - `PodTemplate "<name>" is not declared` — the job names a PodTemplate that does not exist. See
   [Run creation fails: PodTemplate is not declared](#run-creation-fails-podtemplate-is-not-declared).
 - `no registered agent matches labels [...]` — at least one agent has the
@@ -191,11 +194,11 @@ requires a Kubernetes agent: podTemplate "deploy" sets serviceAccountName
 requires a Kubernetes agent: podTemplate.spec sets nodeSelector
 ```
 
-A job whose template can run on a host agent but names a PodTemplate, when every agent that
-could take it is older than the PodTemplate resource, shows:
+A job that names a PodTemplate, or whose pod declares `volumes` or container `volumeMounts`, when
+every agent that could take it is older than the PodTemplate resource, shows:
 
 ```
-no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate
+no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate or declare pod volumes
 ```
 
 **Cause**
@@ -209,16 +212,17 @@ for the job's override, `podTemplate.spec` for an inline spec). No Kubernetes ag
 or none of those that are registered advertises `podtemplate`. See [PodTemplate: which agent runs a
 job](../user-guide/resources/pod-template.md#which-agent-runs-a-job-that-names-a-template).
 
-The `podtemplate` reason appears while agents are being upgraded: a run that names a template needs
-an agent that advertises `podtemplate` (see [Capabilities and
-routing](../operator-manual/agents.md#capabilities-and-routing)), so old agents never claim it and
-the run waits in the queue.
+The `podtemplate` reason appears while agents are being upgraded: a run that names a template, or
+whose pod declares `volumes` or `volumeMounts`, needs an agent that advertises `podtemplate` (see
+[Capabilities and routing](../operator-manual/agents.md#capabilities-and-routing)), so old agents
+never claim it (they would drop those fields) and the run waits in the queue. It is reported before
+`requires a Kubernetes agent` whenever a Kubernetes agent is registered but too old.
 
 **Fix**
 
 - Register a Kubernetes agent, and upgrade it to a version that supports PodTemplate if it is
-  already running (the reason can still say `requires a Kubernetes agent` while the only Kubernetes
-  agent is too old).
+  already running (while the only Kubernetes agent is too old, the reason is the `podtemplate`
+  one above).
 - Or remove the field from the template or the job, so the pod is portable and a host agent can
   run it.
 - Upgrade the agents to a version with `podtemplate` support. Upgrade the controller first, then the

@@ -35,16 +35,21 @@ config still has a `podTemplates:` key refuses to start, and a chart values file
 3. **Then upgrade the agents** and remove `podTemplates:` from their config. A Kubernetes agent
    refuses to start while the key is present.
 
-Why this order. A run that names a template needs the new `podtemplate` capability, which only an
-upgraded agent advertises, so an old agent never claims it: during the rollout, runs that name a
-template wait in the queue until an upgraded agent is available (the reason says
-`no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate`).
-An old agent that is already running keeps working for everything else.
+Why this order. A run that names a template, or whose pod declares `volumes` or container
+`volumeMounts`, needs the new `podtemplate` capability, which only an upgraded agent advertises, so an
+old agent never claims it: during the rollout, such runs wait in the queue until an upgraded agent is
+available (the reason says
+`no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate or declare pod volumes`).
+An old agent that is already running keeps working for everything else. The second case matters
+because an old host agent drops pod `volumes` and `volumeMounts` silently; keeping those runs off it is
+what stops a job that used to be pinned to Kubernetes from losing its volumes on an old host agent.
 
 A **new agent against an old controller** is refused at registration. The controller answers
-`400 unknown capability: podtemplate`; the response body is the only place the text appears, and the
-agent log shows `permanent error, giving up retry` with `status=400` before it exits. Upgrade the controller and
-restart the agent. An agent that does get a claim for a template name with no snapshot (a run
+`400 unknown capability: podtemplate`. The text is in the response body, so it appears wherever the
+agent reports the failure: the standard (host) agent logs it as `error=unknown capability: podtemplate`
+on a `permanent error, giving up retry` line with `status=400` (that line is the host agent's only; the
+Kubernetes agent returns the registration error directly, with no retry wrapper, and exits). Upgrade the
+controller and restart the agent. An agent that does get a claim for a template name with no snapshot (a run
 created before the controller upgrade and claimed after) fails the run with:
 
 ```
@@ -140,8 +145,10 @@ A job that names a template keeps its YAML. Four things about how it runs change
   Add an `agentSelector` if you want to keep a job on one kind of agent.
 - **An inline `emptyDir` with `volumeMounts` is now host-runnable.** A job whose inline
   `podTemplate.spec` declares only `emptyDir` volumes and mounts them used to require a Kubernetes agent
-  (a `volumeMounts` field was Kubernetes-only). It now requires `container`, so a host agent with a
-  container runtime can claim it, and the agent mounts a per-run directory for each `emptyDir`.
+  (a `volumeMounts` field was Kubernetes-only). It now requires `container` and `podtemplate`, so a host
+  agent with a container runtime that has been upgraded can claim it, and the agent mounts a per-run
+  directory for each `emptyDir`. A host agent that predates this release does not advertise `podtemplate`,
+  so it never claims such a run (it would drop the volumes without saying so).
   An `emptyDir` with `sizeLimit` or `medium: Memory` is still Kubernetes-only. If such a job must stay on
   Kubernetes, select it with an `agentSelector` such as `kind:kubernetes`.
 - **`podTemplate.name` and `podTemplate.spec` together are rejected.** `apply` refuses it with:
@@ -159,7 +166,8 @@ A job that names a template keeps its YAML. Four things about how it runs change
 Re-applying or deleting a template affects **new runs only**: a run keeps the definition it was
 created with, and a replay keeps it too. Deleting a template that jobs still name makes the next
 run of each of them fail with `PodTemplate "<name>" is not declared`; `unified-cli podtemplate delete`
-warns and asks for `--yes` when applied jobs name it.
+warns and asks for `--yes` when applied jobs name it, and prints how many applied jobs named the
+template once it is deleted.
 
 ## What you will see
 
@@ -214,8 +222,11 @@ agent`](../../troubleshooting/runs-and-scheduling.md#run-stays-queued-requires-a
 
 ```
 requires a Kubernetes agent: podTemplate "deploy" sets serviceAccountName
-no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate
+no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate or declare pod volumes
 ```
+
+The second reason also covers a Kubernetes-only template when the only Kubernetes agent registered is
+too old to advertise `podtemplate`.
 
 Each has its own troubleshooting entry: [Agents and
 enrollment](../../troubleshooting/agents-and-enrollment.md#a-kubernetes-agent-fails-at-startup-with-podtemplates-is-no-longer-supported),

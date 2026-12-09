@@ -427,7 +427,7 @@ author:
 | `container` | Can run a step inside an isolated container | Standard agent (when a container runtime — docker/podman/nerdctl — is detected), Kubernetes agent (always) |
 | `pod` | Can build a Kubernetes Pod | Kubernetes agent (always) |
 | `securitycontext` | Can honour a job's `securityContext` (`runAsUser`, `fsGroup`, ...) the way Kubernetes does | Standard agent, only when its startup probe passes (see [Job isolation notes](../reference/configuration.md#job-isolation-notes)). The controller adds it to every agent that advertises `pod`; the Kubernetes agent does not report it itself. |
-| `podtemplate` | Can build a pod from a named [PodTemplate](../user-guide/resources/pod-template.md)'s controller snapshot | Standard agent, whenever a container runtime is detected, and the Kubernetes agent (always). A job that names a PodTemplate is routed only to agents that advertise it, so an agent that predates the resource never claims it. |
+| `podtemplate` | Understands this release's pod schema: a named [PodTemplate](../user-guide/resources/pod-template.md)'s controller snapshot, and pod `volumes` with container `volumeMounts` | Standard agent, whenever a container runtime is detected, and the Kubernetes agent (always). A job that names a PodTemplate, or whose pod declares `volumes` or `volumeMounts`, is routed only to agents that advertise it, so an agent that predates the resource (and would drop those fields) never claims it. |
 
 The standard agent reports `["native"]`, or `["native", "container", "podtemplate"]` once it
 detects a container runtime at startup, plus `securitycontext` when its startup
@@ -488,7 +488,9 @@ works out which capability a run of it needs:
   (`envFrom`, `ports`, a `volumeMounts` entry for anything but an `emptyDir` volume, ...) →
   `pod`. See [PodTemplate](../user-guide/resources/pod-template.md#which-agent-runs-a-job-that-names-a-template).
 - `spec.podTemplate` names a template (`podTemplate.name`) → the capability above **plus**
-  `podtemplate`, so an agent that predates the resource never claims it.
+  `podtemplate`, so an agent that predates the resource never claims it. A pod routed to
+  `container` that declares any pod `volumes` or container `volumeMounts` (an inline `emptyDir`, for
+  example) needs `podtemplate` too, for the same reason: an agent from before this release drops them.
 - `spec.podTemplate` sets a `securityContext` (pod level, container level, or
   both) whose fields and values the standard agent honours — the identity fields
   `runAsUser`, `runAsGroup`, `runAsNonRoot`, `supplementalGroups`, `fsGroup`,
@@ -1249,9 +1251,15 @@ may declare pod-level `emptyDir` volumes and mount them with `volumeMounts`. The
 creates one directory per volume, mode `0777` like the workspace, under a per-claim directory
 `<workspace-dir>/.ucd-emptydir-<random>` (mode `0700`, outside `working<N>` so the workspace
 garbage collector never walks it). It bind-mounts each into every container that mounts it, and
-removes the whole directory with the claim pod. With `reuse: true` the directories live as long as
+removes the whole directory with the claim pod. If the agent cannot resolve its workspace base
+directory, the claim fails (`workspace base directory could not be resolved`) instead of placing the
+directory under a path the garbage collector walks. With `reuse: true` the directories live as long as
 the pooled pod, as an `emptyDir` lives as long as a reused Kubernetes Pod. A directory an agent
-crash left behind is removed at the next start once it is an hour old. `emptyDir.sizeLimit` and
+crash left behind is removed at the next start once it is an hour old. That sweep has no liveness
+check across agents: when several agents share one `workspace-dir`, an agent that restarts also removes
+an `emptyDir` directory of another agent's pod that is older than an hour (a run longer than an hour, or
+a pooled pod idle that long). Give every agent its own `workspace-dir` if runs or pooled pods can
+outlive an hour. `emptyDir.sizeLimit` and
 `medium: Memory` are not honoured on the host, so a pod that sets either is routed to a Kubernetes
 agent. A mount of an undeclared volume, or one that sets anything beyond `name`, `mountPath` and
 `readOnly`, is Kubernetes-only too.

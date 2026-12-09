@@ -325,9 +325,11 @@ still sets `agent.config.podTemplates` fails `helm template` / `helm install` wi
 
 ### An agent exits after an upgrade with `status=400` and `unknown capability: podtemplate`
 
-**Symptom:** a new host agent or Kubernetes agent exits shortly after start. Its log ends with
-`permanent error, giving up retry` and `status=400`, and it claims no jobs. The controller's response
-body, which the agent log does not show, is `unknown capability: podtemplate`.
+**Symptom:** a new host agent or Kubernetes agent exits shortly after start and claims no jobs. A host
+agent's log ends with `permanent error, giving up retry`, `status=400` and
+`error=unknown capability: podtemplate` (the controller's response body). A Kubernetes agent has no retry
+wrapper: it reports the registration error itself and exits, with the same
+`unknown capability: podtemplate` text.
 
 **Cause:** the controller is older than the agent. The new agent advertises the `podtemplate`
 capability, and a controller that predates the PodTemplate resource rejects the registration. A 4xx
