@@ -13,6 +13,11 @@ const (
 	// a Kubernetes agent has it by construction (pod implies it, see
 	// NormalizeCapabilities).
 	CapSecurityContext = "securitycontext"
+	// CapPodTemplate: the job selects a named PodTemplate resource. The
+	// controller resolves the template and sends the snapshot in the claim, so
+	// only an agent that understands the snapshot may claim the run; an older
+	// agent would ignore it and build the wrong pod.
+	CapPodTemplate = "podtemplate"
 )
 
 // NormalizeCapabilities returns caps with the implied capabilities added:
@@ -49,31 +54,41 @@ func LegacyAgentCapabilities() []string {
 
 // ValidCapability reports whether s is a known capability string.
 func ValidCapability(s string) bool {
-	return s == CapNative || s == CapContainer || s == CapPod || s == CapSecurityContext
+	return s == CapNative || s == CapContainer || s == CapPod || s == CapSecurityContext || s == CapPodTemplate
 }
 
-// RequiredCaps infers the single capability a run of spec needs from an agent:
-//   - native: true                 -> native (host process)
-//   - no podTemplate (isolated)    -> container
-//   - podTemplate host can't honor -> pod   (PodTemplateNeedsKubernetes, from 8ca1567)
-//   - podTemplate host CAN honor   -> container
-//   - ... and it sets a securityContext (pod or container level, HasSecurityContext)
-//     -> container + securitycontext: only an agent that proved it delivers
-//     those semantics (a host agent after its startup probe, or a Kubernetes
-//     agent) may claim it
+// RequiredCaps infers the capabilities a run of spec needs from an agent:
+//   - native: true                 -> [native] (host process; native takes
+//     precedence, a native job never runs in a container/pod)
+//   - merged pod is Kubernetes-only -> [pod] (KubernetesOnlyReason)
+//   - otherwise                    -> [container], plus securitycontext when
+//     the merged pod sets a securityContext (pod or container level): only an
+//     agent that proved it delivers those semantics (a host agent after its
+//     startup probe, or a Kubernetes agent) may claim it
+//   - ... then podtemplate is appended when the job names a PodTemplate
+//     resource, whatever the routing above decided.
 //
-// native takes precedence: a native job never runs in a container/pod.
+// The merged pod is the controller's snapshot with the job's override applied
+// (effectivePod). A named template without a snapshot classifies as an empty
+// base and still requires podtemplate.
 func RequiredCaps(spec Spec) []string {
-	switch {
-	case spec.Native:
+	if spec.Native {
 		return []string{CapNative}
-	case spec.PodTemplate != nil && PodTemplateNeedsKubernetes(spec.PodTemplate):
-		return []string{CapPod}
-	case HasSecurityContext(spec.PodTemplate):
-		return []string{CapContainer, CapSecurityContext}
-	default:
-		return []string{CapContainer}
 	}
+	pt := spec.PodTemplate
+	var caps []string
+	switch {
+	case KubernetesOnlyReason(pt) != "":
+		caps = []string{CapPod}
+	case HasSecurityContext(effectivePod(pt)):
+		caps = []string{CapContainer, CapSecurityContext}
+	default:
+		caps = []string{CapContainer}
+	}
+	if pt != nil && pt.Name != "" {
+		caps = append(caps, CapPodTemplate)
+	}
+	return caps
 }
 
 // RequiredVolumes returns the candidate volume names each of a job's volumes

@@ -281,7 +281,7 @@ func TestCheckAndFireSchedules_PersistsRequiredCaps(t *testing.T) {
 
 	t.Run("kubernetes-only podTemplate infers pod capability", func(t *testing.T) {
 		lastFired := testNow.Add(-25 * time.Hour)
-		podSpec := []byte(`{"podTemplate":{"spec":{"containers":[{"name":"job","image":"busybox","volumeMounts":[]}]}},` +
+		podSpec := []byte(`{"podTemplate":{"spec":{"containers":[{"name":"job","image":"busybox","ports":[]}]}},` +
 			`"steps":[{"name":"s","run":"echo x"}]}`)
 		m := &mockScheduleFireStore{
 			schedules: []store.Schedule{

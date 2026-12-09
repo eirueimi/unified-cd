@@ -219,22 +219,25 @@ func validateStepTargetedWorkingDir(spec Spec) error {
 
 // ValidateContainerReferences checks that every step's container: reference in
 // spec resolves to a real target: empty (defaults to the primary container), the
-// primary container name, or a container defined in spec.PodTemplate — including
-// spec.PodTemplate.Override.Containers, which defines REAL containers merged
-// into the pod at build time (see internal/k8sagent/podbuilder.go
-// mergeContainers), not just spec.PodTemplate's base container list.
+// primary container name, or a container defined in the merged pod
+// (EffectivePodTemplate: the controller's snapshot with the override applied)
+// — including spec.PodTemplate.Override.Containers, which defines REAL
+// containers merged into the pod at build time, and which is added directly
+// while the template is not yet resolved.
 // Scope-tagged steps (ScopeID set) run in their own scope pod, not the
 // caller's pod, so their container is not checked here. Returns a descriptive
 // error on the first invalid reference. Intended to run on a fully-resolved
 // spec (after uses merge).
 func ValidateContainerReferences(spec Spec) error {
 	defined := map[string]bool{}
-	for _, c := range PodTemplateContainers(spec.PodTemplate) {
+	for _, c := range PodTemplateContainers(EffectivePodTemplate(spec.PodTemplate)) {
 		if n := DefName(c); n != "" {
 			defined[n] = true
 		}
 	}
-	if spec.PodTemplate != nil && spec.PodTemplate.Override != nil {
+	// A resolved template already carries the override in its merged pod. An
+	// unresolved one does not, so its override containers are added here.
+	if pt := spec.PodTemplate; pt != nil && pt.Override != nil && (pt.Name == "" || pt.Resolved == nil) {
 		for _, c := range spec.PodTemplate.Override.Containers {
 			if n := DefName(c); n != "" {
 				defined[n] = true

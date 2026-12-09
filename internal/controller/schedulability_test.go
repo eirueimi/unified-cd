@@ -42,8 +42,10 @@ func TestEvaluateSchedulability(t *testing.T) {
 // banner never reports satisfiable a pod job that the claim would never hand it.
 func TestEvaluateSchedulability_NullCapabilitiesAgentIsAHostAgent(t *testing.T) {
 	legacy := agent(nil, nil)
-	podSpec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Name: "agent-side-template"}}
-	require.Equal(t, []string{dsl.CapPod}, dsl.RequiredCaps(podSpec))
+	podSpec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Name: "k8s-template", Resolved: &dsl.ResolvedPodTemplate{
+		Template: map[string]any{"serviceAccountName": "ci"},
+	}}}
+	require.Equal(t, []string{dsl.CapPod, dsl.CapPodTemplate}, dsl.RequiredCaps(podSpec))
 
 	s := EvaluateSchedulability(podSpec, []api.AgentInfo{legacy}, nil)
 	assert.False(t, s.Satisfiable)

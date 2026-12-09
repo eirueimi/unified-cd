@@ -21,7 +21,7 @@ import (
 // older agent that sends no capabilities leaves the column as it was.
 func TestAgentAPI_Claim_RestoresCapabilitiesOnARecreatedRow(t *testing.T) {
 	s, pg := newTestServer(t)
-	const podSpec = `{"podTemplate":{"spec":{"containers":[{"name":"c","image":"alpine"}],"volumes":[{"name":"v","emptyDir":{}}]}}}`
+	const podSpec = `{"podTemplate":{"spec":{"containers":[{"name":"c","image":"alpine","ports":[]}]}}}`
 	_, err := pg.UpsertJob(t.Context(), "pj", "unified-cd/v1", []byte(podSpec), store.JobMeta{})
 	require.NoError(t, err)
 	run, err := pg.CreateRun(t.Context(), "pj", nil, []byte(podSpec), nil, dsl.RequiredCaps(mustSpec(t, podSpec)), "", "", store.RunOrigin{})
@@ -93,7 +93,7 @@ func TestResolveGitPendingRuns_TemplateThatNeedsKubernetesMovesTheRunToPod(t *te
 	run, err := pg.CreateRun(ctx, "j", nil, submitted, nil, []string{dsl.CapContainer}, "", "", store.RunOrigin{})
 	require.NoError(t, err)
 
-	tmpl := []byte("apiVersion: unified-cd/v1\nkind: JobTemplate\nmetadata: {name: tmpl}\nspec:\n  podTemplate:\n    spec:\n      containers: [{name: tools, image: alpine:3, volumeMounts: [{name: cache, mountPath: /c}]}]\n      volumes: [{name: cache, emptyDir: {}}]\n  steps:\n    - {name: s, container: tools, run: echo hi}\n")
+	tmpl := []byte("apiVersion: unified-cd/v1\nkind: JobTemplate\nmetadata: {name: tmpl}\nspec:\n  podTemplate:\n    spec:\n      containers: [{name: tools, image: alpine:3, ports: [{containerPort: 80}]}]\n  steps:\n    - {name: s, container: tools, run: echo hi}\n")
 	resolver := gittemplate.NewResolver(contentFetcher{yaml: tmpl}, nil)
 	bo := newFailureBackoff(time.Minute, time.Hour, 10_000)
 	resolveGitPendingRuns(ctx, pg, resolver, nil, bo, time.Hour)

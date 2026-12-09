@@ -286,12 +286,40 @@ spec:
 	require.Contains(t, err.Error(), "scope")
 }
 
-func TestResolveSpec_MergedK8sOnlyContainer_FlipsRouting(t *testing.T) {
+// A merged container that mounts a merged emptyDir volume is portable: the
+// host agent honours it.
+func TestResolveSpec_MergedEmptyDirMount_StaysPortable(t *testing.T) {
 	specJSON := mustMarshalSpec(dsl.Spec{
 		Steps: []dsl.StepEntry{{Name: "u", Uses: &dsl.UsesStep{Job: "git://github.com/org/repo/tmpl.yaml@v1"}}},
 	})
 	s, err := resolveToSpec(t, &stubFetcher{data: []byte(tmplWithToolsAndVolume)}, specJSON)
 	require.NoError(t, err)
+	require.Empty(t, dsl.KubernetesOnlyReason(s.PodTemplate))
+}
+
+const tmplWithPortsContainer = `
+apiVersion: unified-cd/v1
+kind: JobTemplate
+metadata: {name: tmpl}
+spec:
+  podTemplate:
+    spec:
+      containers:
+        - name: db
+          image: postgres:16
+          ports: [{containerPort: 5432}]
+  steps:
+    - name: run_in_db
+      container: db
+      run: echo hi
+`
+
+func TestResolveSpec_MergedK8sOnlyContainer_FlipsRouting(t *testing.T) {
+	specJSON := mustMarshalSpec(dsl.Spec{
+		Steps: []dsl.StepEntry{{Name: "u", Uses: &dsl.UsesStep{Job: "git://github.com/org/repo/tmpl.yaml@v1"}}},
+	})
+	s, err := resolveToSpec(t, &stubFetcher{data: []byte(tmplWithPortsContainer)}, specJSON)
+	require.NoError(t, err)
 	require.True(t, dsl.PodTemplateNeedsKubernetes(s.PodTemplate),
-		"a merged container with volumeMounts (and pod volumes) must make the podTemplate require kubernetes")
+		"a merged container with ports must make the podTemplate require kubernetes")
 }

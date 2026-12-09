@@ -16,11 +16,12 @@ func TestRequiredCaps(t *testing.T) {
 	}}}
 	assert.Equal(t, []string{"container"}, RequiredCaps(Spec{PodTemplate: hostPT}))
 
-	// k8s-only podTemplate (named agent template) -> pod
-	k8sPT := &JobPodTemplate{Name: "golang", Spec: map[string]any{"containers": []any{
-		map[string]any{"name": "job", "image": "golang:1.22"},
+	// k8s-only podTemplate (a snapshot setting serviceAccountName) -> pod, plus
+	// podtemplate because the job names a resource
+	k8sPT := &JobPodTemplate{Name: "golang", Resolved: &ResolvedPodTemplate{Template: map[string]any{
+		"serviceAccountName": "ci",
 	}}}
-	assert.Equal(t, []string{"pod"}, RequiredCaps(Spec{PodTemplate: k8sPT}))
+	assert.Equal(t, []string{"pod", "podtemplate"}, RequiredCaps(Spec{PodTemplate: k8sPT}))
 
 	// podTemplate carrying resources.requests -> pod (the host has no request
 	// concept and silently drops it; see PodTemplateNeedsKubernetes).

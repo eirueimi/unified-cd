@@ -64,7 +64,7 @@ func TestWebhookIngress_PersistsRequiredCaps(t *testing.T) {
 	t.Run("kubernetes-only podTemplate requires pod capability, not a kubernetes label", func(t *testing.T) {
 		s, pg := newTestServer(t)
 		podSpec := `{"agentSelector":["kind:docker"],` +
-			`"podTemplate":{"spec":{"containers":[{"name":"job","image":"busybox","volumeMounts":[]}]}},` +
+			`"podTemplate":{"spec":{"containers":[{"name":"job","image":"busybox","ports":[]}]}},` +
 			`"steps":[{"name":"s","run":"echo x"}]}`
 		_, _ = pg.UpsertJob(t.Context(), "podjob-k8sonly-hook", "unified-cd/v1", []byte(podSpec), store.JobMeta{})
 		spec, _ := json.Marshal(map[string]any{

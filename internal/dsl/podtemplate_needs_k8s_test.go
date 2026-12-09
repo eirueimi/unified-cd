@@ -74,16 +74,30 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 			false,
 		},
 		{
-			"container volumeMounts is host-unsupported",
+			"container mount of a volume the pod does not declare is host-unsupported",
 			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
-				container(map[string]any{"name": "job", "image": "x", "volumeMounts": []any{}}),
+				container(map[string]any{"name": "job", "image": "x", "volumeMounts": []any{
+					map[string]any{"name": "cache", "mountPath": "/cache"},
+				}}),
 			}}}),
 			true,
 		},
 		{
-			"named agent-side template requires k8s",
-			tmpl(JobPodTemplate{Name: "golang", Spec: map[string]any{"containers": []any{
+			"a name alone does not require k8s: the snapshot decides",
+			tmpl(JobPodTemplate{Name: "golang"}),
+			false,
+		},
+		{
+			"named template whose snapshot is host-portable does not require k8s",
+			tmpl(JobPodTemplate{Name: "golang", Resolved: &ResolvedPodTemplate{Template: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "x"}),
+			}}}}),
+			false,
+		},
+		{
+			"named template whose snapshot sets serviceAccountName requires k8s",
+			tmpl(JobPodTemplate{Name: "golang", Resolved: &ResolvedPodTemplate{Template: map[string]any{
+				"serviceAccountName": "ci",
 			}}}),
 			true,
 		},
@@ -296,7 +310,7 @@ func TestPodTemplateNeedsKubernetes_SecurityContext(t *testing.T) {
 		}}, true},
 		{"honoured securityContext but another pinned container field pins", &JobPodTemplate{Spec: map[string]any{
 			"securityContext": map[string]any{"fsGroup": 1000},
-			"containers":      []any{map[string]any{"name": "job", "image": "x", "volumeMounts": []any{}}},
+			"containers":      []any{map[string]any{"name": "job", "image": "x", "ports": []any{}}},
 		}}, true},
 	}
 	for _, tc := range cases {
