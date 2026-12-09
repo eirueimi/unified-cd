@@ -1,5 +1,7 @@
 package dsl
 
+import "time"
+
 // MaxPodTemplateSpecBytes caps the JSON size of a PodTemplate's spec (64 KiB).
 const MaxPodTemplateSpecBytes = 64 << 10
 
@@ -28,4 +30,15 @@ type PodTemplateSpec struct {
 	// Template is the Kubernetes PodSpec subset: containers, volumes,
 	// serviceAccountName, nodeSelector, and so on.
 	Template map[string]any `yaml:"template,omitempty" json:"template,omitempty"`
+}
+
+// ResolvedPodTemplate is the snapshot of a named PodTemplate that the
+// controller attaches to a job's podTemplate when it creates a run. It is
+// never read from job YAML; it travels in the claim so every agent builds the
+// same pod. UpdatedAt records the resource version the run was created from.
+type ResolvedPodTemplate struct {
+	Workspace          *WorkspaceConfig `yaml:"workspace,omitempty" json:"workspace,omitempty"`
+	WorkspaceSizeLimit string           `yaml:"workspaceSizeLimit,omitempty" json:"workspaceSizeLimit,omitempty"`
+	Template           map[string]any   `yaml:"template,omitempty" json:"template,omitempty"`
+	UpdatedAt          time.Time        `yaml:"updatedAt" json:"updatedAt"`
 }

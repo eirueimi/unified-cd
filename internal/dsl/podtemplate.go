@@ -1,5 +1,7 @@
 package dsl
 
+import "fmt"
+
 // HostSupportedContainerFields lists the podTemplate container keys the host
 // (standard) agent's claim pod honors. command/args are honored: the host
 // claim-pod builder (parseContainerDef in internal/agent/claim_pod.go) carries
@@ -168,4 +170,128 @@ func containerNeedsKubernetes(c map[string]any) bool {
 		}
 	}
 	return false
+}
+
+// CheckPodTemplateResolved reports an error when pt names a template but
+// carries no controller snapshot. An agent calls it before building a pod: a
+// controller that predates the PodTemplate resource sends only the name.
+func CheckPodTemplateResolved(pt *JobPodTemplate) error {
+	if pt != nil && pt.Name != "" && pt.Resolved == nil {
+		return fmt.Errorf("controller did not resolve podTemplate %s; upgrade the controller", pt.Name)
+	}
+	return nil
+}
+
+// EffectivePodTemplate returns the pod a run builds: the controller's snapshot
+// (pt.Resolved) with the job's override merged in. It returns pt itself when
+// there is nothing to merge: a nil pt, an unnamed pt without a snapshot, or a
+// named pt without a snapshot. An unnamed pt that carries a snapshot is
+// returned as a shallow copy with Resolved cleared. Otherwise the result keeps
+// Name, takes a deep copy of the snapshot template as Spec with the override
+// containers and volumes merged by name (an override entry replaces the
+// same-named entry and new names are appended), prefers the job's own
+// Workspace, and copies Reuse and CleanWorkspace. Override and Resolved are
+// nil in the result. pt is never mutated.
+func EffectivePodTemplate(pt *JobPodTemplate) *JobPodTemplate {
+	if pt == nil {
+		return nil
+	}
+	if pt.Name == "" {
+		if pt.Resolved == nil {
+			return pt
+		}
+		cp := *pt
+		cp.Resolved = nil
+		return &cp
+	}
+	if pt.Resolved == nil {
+		return pt
+	}
+	spec, _ := deepCopyValue(pt.Resolved.Template).(map[string]any)
+	if spec == nil {
+		spec = map[string]any{}
+	}
+	if pt.Override != nil {
+		mergeNamedList(spec, "containers", pt.Override.Containers)
+		mergeNamedList(spec, "volumes", pt.Override.Volumes)
+	}
+	ws := pt.Workspace
+	if ws == nil {
+		ws = pt.Resolved.Workspace
+	}
+	if ws != nil {
+		w := *ws
+		ws = &w
+	}
+	return &JobPodTemplate{
+		Name:           pt.Name,
+		Reuse:          pt.Reuse,
+		CleanWorkspace: pt.CleanWorkspace,
+		Workspace:      ws,
+		Spec:           spec,
+	}
+}
+
+// mergeNamedList merges patch into spec[key] by "name": a patch entry replaces
+// the same-named entry in place, and unmatched entries are appended. Patch
+// entries are deep-copied so the result shares nothing with the input.
+func mergeNamedList(spec map[string]any, key string, patch []map[string]any) {
+	if len(patch) == 0 {
+		return
+	}
+	list, _ := spec[key].([]any)
+	for _, p := range patch {
+		pc := deepCopyValue(p)
+		name := DefName(p)
+		replaced := false
+		if name != "" {
+			for i, raw := range list {
+				if m, ok := raw.(map[string]any); ok && DefName(m) == name {
+					list[i] = pc
+					replaced = true
+					break
+				}
+			}
+		}
+		if !replaced {
+			list = append(list, pc)
+		}
+	}
+	spec[key] = list
+}
+
+// deepCopyValue copies the map and slice structure of a decoded YAML or JSON
+// value; scalars are shared because they are immutable.
+func deepCopyValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		if x == nil {
+			return x
+		}
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = deepCopyValue(e)
+		}
+		return out
+	case []any:
+		if x == nil {
+			return x
+		}
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = deepCopyValue(e)
+		}
+		return out
+	case []map[string]any:
+		if x == nil {
+			return x
+		}
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = deepCopyValue(e)
+		}
+		return out
+	default:
+		return v
+	}
 }

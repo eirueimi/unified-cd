@@ -876,6 +876,29 @@
       },
       "type": "object"
     },
+    "ResolvedPodTemplate": {
+      "additionalProperties": false,
+      "description": "ResolvedPodTemplate is the snapshot of a named PodTemplate that the\ncontroller attaches to a job's podTemplate when it creates a run. It is\nnever read from job YAML; it travels in the claim so every agent builds the\nsame pod. UpdatedAt records the resource version the run was created from.",
+      "properties": {
+        "template": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "workspace": {
+          "$ref": "#/definitions/WorkspaceConfig"
+        },
+        "workspaceSizeLimit": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "updatedAt"
+      ],
+      "type": "object"
+    },
     "ResourceList": {
       "additionalProperties": false,
       "description": "ResourceList is a cpu/memory pair using Kubernetes quantity strings\n(e.g. \"500m\", \"1\", \"256Mi\", \"1Gi\").",

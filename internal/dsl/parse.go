@@ -233,6 +233,9 @@ func (j *Job) Validate() error {
 		}
 	}
 
+	if pt := j.Spec.PodTemplate; pt != nil && pt.Name != "" && pt.Spec != nil {
+		return fmt.Errorf("podTemplate.name and podTemplate.spec cannot both be set; use podTemplate.override to patch a named template")
+	}
 	if err := validatePodTemplateSecurityContext(j.Spec.PodTemplate); err != nil {
 		return err
 	}

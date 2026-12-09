@@ -564,6 +564,9 @@ type JobPodTemplate struct {
 	Workspace      *WorkspaceConfig `yaml:"workspace,omitempty" json:"workspace,omitempty"`
 	Override       *PodSpecPatch    `yaml:"override,omitempty" json:"override,omitempty"`
 	Spec           map[string]any   `yaml:"spec,omitempty" json:"spec,omitempty"`
+	// Resolved is the controller's snapshot of the named PodTemplate, set at
+	// run creation. It is not a job field: YAML cannot set it.
+	Resolved *ResolvedPodTemplate `yaml:"-" json:"resolved,omitempty"`
 }
 
 type WorkspaceConfig struct {

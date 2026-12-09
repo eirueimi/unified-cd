@@ -124,6 +124,17 @@ func mapPodTemplateImages(pt *JobPodTemplate, fn func(string) (string, error)) (
 		spec[key] = nl
 		out.Spec = spec
 	}
+	if pt.Resolved != nil {
+		tmpl, changed, err := mapResolvedImages(pt, fn)
+		if err != nil {
+			return nil, err
+		}
+		if changed {
+			res := *pt.Resolved
+			res.Template = tmpl
+			out.Resolved = &res
+		}
+	}
 	if pt.Override != nil {
 		nd, changed, err := mapContainerImages(pt.Override.Containers, "podTemplate.override container", fn)
 		if err != nil {
@@ -136,6 +147,50 @@ func mapPodTemplateImages(pt *JobPodTemplate, fn func(string) (string, error)) (
 		}
 	}
 	return &out, nil
+}
+
+// mapResolvedImages maps the container images in the controller's snapshot of
+// a named template (pt.Resolved.Template), copying on write like the inline
+// Spec. It returns the template to use and whether it changed.
+func mapResolvedImages(pt *JobPodTemplate, fn func(string) (string, error)) (map[string]any, bool, error) {
+	tmpl := pt.Resolved.Template
+	out := tmpl
+	changedAny := false
+	for _, key := range []string{"containers", "initContainers"} {
+		raw, _ := tmpl[key].([]any)
+		defs := make([]map[string]any, 0, len(raw))
+		idx := make([]int, 0, len(raw))
+		for i, r := range raw {
+			if d, ok := r.(map[string]any); ok {
+				defs = append(defs, d)
+				idx = append(idx, i)
+			}
+		}
+		label := fmt.Sprintf("podTemplate %q container", pt.Name)
+		if key == "initContainers" {
+			label = fmt.Sprintf("podTemplate %q initContainer", pt.Name)
+		}
+		nd, changed, err := mapContainerImages(defs, label, fn)
+		if err != nil {
+			return nil, false, err
+		}
+		if !changed {
+			continue
+		}
+		nl := append([]any(nil), raw...)
+		for j, i := range idx {
+			nl[i] = nd[j]
+		}
+		if !changedAny {
+			out = make(map[string]any, len(tmpl))
+			for k, v := range tmpl {
+				out[k] = v
+			}
+			changedAny = true
+		}
+		out[key] = nl
+	}
+	return out, changedAny, nil
 }
 
 // ExpandPodTemplateImages returns pt with every templated container image

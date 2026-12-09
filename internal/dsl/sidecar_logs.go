@@ -30,7 +30,7 @@ func SidecarContainerNames(pt *JobPodTemplate) []string {
 	if pt == nil {
 		return nil
 	}
-	containers, _ := pt.Spec["containers"].([]any)
+	containers, _ := EffectivePodTemplate(pt).Spec["containers"].([]any)
 	var out []string
 	for _, raw := range containers {
 		c, ok := raw.(map[string]any)
