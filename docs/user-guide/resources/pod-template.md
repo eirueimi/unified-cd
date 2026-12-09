@@ -84,6 +84,13 @@ The job's `override` replaces a template container or volume with the same name,
 
 `podTemplate.name` and `podTemplate.spec` cannot be set together on a job (use `override` to patch a named template); `apply` refuses it with `podTemplate.name and podTemplate.spec cannot both be set; use podTemplate.override to patch a named template`.
 
+### Do not put secrets in a template
+
+!!! warning "Template content is not secret"
+    Every holder of `podtemplate.read` (the viewer role and above) can read the whole template through the API and the Web UI. The controller also copies the template into the spec of every run that uses it, and anyone with `job.read` on the job can read that copy. The copy stays in the run's stored spec for as long as the run exists, even after you edit or delete the template (runs are kept forever unless the operator sets `UNIFIED_RUN_RETENTION_DAYS`).
+
+    Never put a secret value in `env[].value`, or anywhere else in the template. Reference a Kubernetes Secret instead: `env[].valueFrom.secretKeyRef`, `envFrom[].secretRef` or a Secret volume. These are Kubernetes-only fields, and the [`podTemplatePolicy`](../../operator-manual/kubernetes-integration.md#pod-template-policy), which the agent operator sets, must allow the Secret (`allowSecrets`). Or use [unified-cd secrets](../secrets.md) in the job.
+
 ### Who may use a template, and what protects the cluster
 
 Any job may name any template. There is no per-template allowlist: the gate is the Kubernetes agent's `podTemplatePolicy`, which is checked against the whole template before the pod is built. Its zero value is the most restrictive policy, so a template with a `serviceAccountName`, a Secret, a `hostPath` volume and so on is refused unless the agent operator allowed it. See [Pod template policy](../../operator-manual/kubernetes-integration.md#pod-template-policy). A host agent trusts the template, because only portable fields, which carry no host privilege, ever reach it.

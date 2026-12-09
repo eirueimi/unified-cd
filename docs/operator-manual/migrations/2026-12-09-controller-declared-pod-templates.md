@@ -25,6 +25,10 @@ config still has a `podTemplates:` key refuses to start, and a chart values file
 | A run held in the queue by a Kubernetes-only template said `no registered agent provides capability [pod]`. | It says which field did it, for example `requires a Kubernetes agent: podTemplate "deploy" sets serviceAccountName`. |
 | No permission for templates. | `podtemplate.read` (viewer and above) and `podtemplate.write` (admin bundle only); the catalogue has 32 permissions. |
 
+## Before you apply: move literal secrets out of the old templates
+
+Templates in an agent config were visible only to whoever could read that config. A `PodTemplate` is stored on the controller: every user with `podtemplate.read` (viewer and above) can read it, and the controller copies it into every run spec, readable with `job.read`, where it stays for as long as the run exists (forever unless `UNIFIED_RUN_RETENTION_DAYS` is set) even after the template changes. Before you apply a template, check the old agent templates for literal secret values (for example `env[].value` holding a password or token) and replace them with a Kubernetes Secret reference (`env[].valueFrom.secretKeyRef`, `envFrom[].secretRef` or a Secret volume, allowed by the agent operator's `podTemplatePolicy.allowSecrets`) or with unified-cd secrets in the job. If a literal secret was already applied, rotate it: the run history keeps a copy.
+
 ## Upgrade order
 
 1. **Upgrade the controller first.** It runs the new database migration (`042`, the `pod_templates`

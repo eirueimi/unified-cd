@@ -1247,6 +1247,8 @@ podTemplatePolicy:
   allowVolumeTypes: []
 ```
 
+A service account listed in `podTemplatePolicy.allowServiceAccounts` can be used by every job author, because any job may name any PodTemplate and there is no per-template allowlist. List only service accounts that every job author may use.
+
 At startup the agent logs one line, `k8s: pod template policy`, with the effective opt-ins
 (`allowed=none` when there are none), next to the `k8s: job pod policy` line. The block is decoded
 strictly and validated like `jobPodPolicy` (an unknown key is a startup error, reported as

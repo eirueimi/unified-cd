@@ -1,6 +1,7 @@
 package authz
 
 import (
+	"math/bits"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -77,4 +78,16 @@ func TestSetOperations(t *testing.T) {
 	require.Equal(t, s, s.With(SecretWrite).FolderPart())
 	require.Len(t, AllSet().FolderPart().Names(), 9)
 	require.False(t, Set(0).Has(Permission("bogus")))
+}
+
+// TestCatalogueFitsInSet fails when the catalogue outgrows the Set bit width.
+// Past that point With silently ignores the extra permissions (the shift
+// overflows to zero), so a new permission could never be granted.
+func TestCatalogueFitsInSet(t *testing.T) {
+	width := bits.Len64(uint64(^Set(0)))
+	require.LessOrEqual(t, len(All()), width, "catalogue has outgrown authz.Set; widen the type")
+	// The last permission must be grantable and held.
+	last := All()[len(All())-1]
+	require.True(t, Set(0).With(last).Has(last))
+	require.Len(t, AllSet().Names(), len(All()))
 }
