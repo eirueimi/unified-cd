@@ -1,5 +1,6 @@
 # Demonstrates: Pod reuse across runs to skip Pod startup (scheduling and image pulls)
 # Usage:
+#   unified-cd apply -f examples/resources/podtemplate.yaml   # declares the "golang" template
 #   unified-cd apply -f examples/jobs/k8s/pod-reuse.yaml
 #   unified-cd run trigger incremental-build
 #

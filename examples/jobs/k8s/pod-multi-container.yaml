@@ -1,5 +1,6 @@
 # Demonstrates: multiple containers in one Pod using podTemplate override
 # Usage:
+#   unified-cd apply -f examples/resources/podtemplate.yaml   # declares the "golang" template
 #   unified-cd apply -f examples/jobs/k8s/pod-multi-container.yaml
 #   unified-cd run trigger build-and-scan
 apiVersion: unified-cd/v1

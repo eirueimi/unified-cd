@@ -14,7 +14,7 @@ An open-source CI/CD tool (Jenkins alternative) written in Go.
 
 **GitHub:** https://github.com/eirueimi/unified-cd
 
-**Key features:** YAML-defined jobs · DAG step execution · Multi-platform agents (Linux, macOS, Windows, Kubernetes) · Ephemeral workspaces with controller-declared named volumes (`AgentVolume`) for data that must survive between runs · Secrets management · Webhook and cron triggers · High availability · Web UI · OIDC SSO with fine-grained, per-folder permissions · Internal accounts (human and service accounts, one-time initial admin token, bounded PAT lifetimes, offline admin recovery) · Run metadata (run link, status, failures, attempt) exposed to steps as `UNIFIED_RUN_*` env vars and `.Run` templates · Job-defined Prometheus metrics (`metrics:` counters, gauges and histograms served as `unifiedcd_job_*`)
+**Key features:** YAML-defined jobs · DAG step execution · Multi-platform agents (Linux, macOS, Windows, Kubernetes) · Ephemeral workspaces with controller-declared named volumes (`AgentVolume`) for data that must survive between runs · Named pod templates (`PodTemplate`) declared once on the controller and used by both host and Kubernetes agents · Secrets management · Webhook and cron triggers · High availability · Web UI · OIDC SSO with fine-grained, per-folder permissions · Internal accounts (human and service accounts, one-time initial admin token, bounded PAT lifetimes, offline admin recovery) · Run metadata (run link, status, failures, attempt) exposed to steps as `UNIFIED_RUN_*` env vars and `.Run` templates · Job-defined Prometheus metrics (`metrics:` counters, gauges and histograms served as `unifiedcd_job_*`)
 
 ---
 
@@ -183,14 +183,16 @@ The full documentation is published at **https://eirueimi.github.io/unified-cd/*
 
 ### Feature Guides
 - **[Authentication Guide](https://eirueimi.github.io/unified-cd/operator-manual/authentication/)** — accounts, the initial admin token, PATs, OIDC SSO (Dex), CLI login
-- **[Authorization Guide](https://eirueimi.github.io/unified-cd/operator-manual/authorization/)** — roles, the 30-permission catalogue, per-folder grants for separating teams, `authz show` / `explain`
+- **[Authorization Guide](https://eirueimi.github.io/unified-cd/operator-manual/authorization/)** — roles, the 32-permission catalogue, per-folder grants for separating teams, `authz show` / `explain`
 - **[Secrets Management Guide](https://eirueimi.github.io/unified-cd/user-guide/secrets/)** — create, reference, and encrypt secrets; log masking
 - **[Agent Labels and Routing](https://eirueimi.github.io/unified-cd/operator-manual/agents/)** — agentSelector, capability-based routing, hostname labels, Windows agents
-- **[Kubernetes Integration Guide](https://eirueimi.github.io/unified-cd/operator-manual/kubernetes-integration/)** — k8s-agent setup, podTemplate patterns, RBAC
+- **[Kubernetes Integration Guide](https://eirueimi.github.io/unified-cd/operator-manual/kubernetes-integration/)** — k8s-agent setup, podTemplate patterns, pod template policy, RBAC
 - **[High Availability Guide](https://eirueimi.github.io/unified-cd/operator-manual/high-availability/)** — controller redundancy, leader election, rolling deploys
 - **[Operations Guide](https://eirueimi.github.io/unified-cd/operator-manual/operations/)** — state layout, backup, recovery runbook, monitoring
 - **[Audit Log Guide](https://eirueimi.github.io/unified-cd/operator-manual/audit/)** — what's recorded/excluded, `GET /api/v1/audit`, `audit list`, retention
 - **[Volumes](https://eirueimi.github.io/unified-cd/user-guide/writing-jobs/volumes/)** — keep data between runs: controller-declared `AgentVolume`s, `spec.volumes`, modes, mount paths
+- **[PodTemplate](https://eirueimi.github.io/unified-cd/user-guide/resources/pod-template/)** — named pod shapes declared on the controller: containers, sidecars, volumes, routing to host or Kubernetes agents
+- **[Controller-Declared Pod Templates Migration](https://eirueimi.github.io/unified-cd/operator-manual/migrations/2026-12-09-controller-declared-pod-templates/)** — the k8s-agent `podTemplates:` config key is removed
 - **[Frontend Development Guide](https://eirueimi.github.io/unified-cd/contributing/frontend-development/)** — Svelte + Vite setup, hot reload, routing
 - **[Troubleshooting](https://eirueimi.github.io/unified-cd/troubleshooting/)** — symptom-indexed fixes for common failures
 - **[Ephemeral Workspaces and Named Volumes Migration](https://eirueimi.github.io/unified-cd/operator-manual/migrations/2026-10-20-named-volumes/)** — the workspace is no longer persistent by default, and its `pvc` block is removed

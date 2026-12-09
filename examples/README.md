@@ -2,7 +2,8 @@
 
 Runnable, self-contained examples for unified-cd. Each file applies cleanly on its own and its
 trigger works without applying any other file first (`jobs/volumes.yaml` also needs volumes
-declared with `resources/agentvolume.yaml`; see Notes).
+declared with `resources/agentvolume.yaml`, and the jobs in `jobs/k8s/` that name `golang` need
+`resources/podtemplate.yaml`; see Notes).
 
 ## Layout
 
@@ -12,7 +13,7 @@ declared with `resources/agentvolume.yaml`; see Notes).
   - `jobs/team-a/` — a job carrying `annotations.path: team-a`, showing the path-namespaced
     layout an AppSource derives from directory structure.
 - `config/` — sample controller / agent / k8s-agent configuration files.
-- `resources/` — non-job resources (`AppSource`, `GitCredential`, `AgentVolume`).
+- `resources/` — non-job resources (`AppSource`, `GitCredential`, `AgentVolume`, `PodTemplate`).
 
 ## Applying
 
@@ -45,6 +46,11 @@ path-namespaced via `annotations.path: team-a`. The canonical parameterized buil
   named volume declared on the controller (`kind: AgentVolume`, see
   `resources/agentvolume.yaml`) and mounted with `spec.volumes`. It runs only on an agent that
   receives those volumes; with none declared, the run stays Queued.
+- `jobs/k8s/pod-named.yaml`, `jobs/k8s/pod-multi-container.yaml` and `jobs/k8s/pod-reuse.yaml` select the `golang` pod
+  template by name. It is a `kind: PodTemplate` on the controller (`resources/podtemplate.yaml`);
+  apply that file first, or the run fails at creation with `PodTemplate "golang" is not declared`.
+  The template sets a `serviceAccountName`, so the Kubernetes agent must allow it in its
+  `podTemplatePolicy` (see `config/k8s-agent.yaml`).
 - `call:` examples (`call-job.yaml`) hold an agent slot while waiting on the jobs they call, so a
   single-agent fleet must allow ≥2 concurrent runs (`--max-concurrent 2`) or provide a second
   agent — otherwise the child runs stay Queued and the parent waits. `agent-routing.yaml` pins its
