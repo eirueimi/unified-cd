@@ -101,13 +101,20 @@ func podHasEphemeralStorage(pod *corev1.Pod) bool {
 
 // resolveWorkspaceSizeLimit returns the workspace size limit for a claim's
 // podTemplate (nil for none): the snapshot's value beats the global one. ok is
-// false when no limit is configured. A value that does not parse is reported
-// false too; Config.Validate rejects it at startup, so this is only a backstop
-// and must not silently apply a wrong number.
+// false when no limit is configured. A snapshot value that does not parse
+// falls back to the agent's global limit (fail closed: the run is never left
+// uncapped because of a bad template value); apply-time validation rejects such
+// a value, so this is only a backstop. An unparsable global value is reported
+// false; Config.Validate rejects it at startup.
 func resolveWorkspaceSizeLimit(cfg Config, jobTmpl *dsl.JobPodTemplate) (resource.Quantity, bool) {
 	q, ok, err := cfg.WorkspaceSizeLimitFor(jobTmpl)
 	if err != nil {
-		slog.Warn("k8s: ignoring invalid workspaceSizeLimit", "template", claimTemplateName(jobTmpl), "error", err)
+		slog.Warn("k8s: invalid workspaceSizeLimit; falling back to the agent's global limit", "template", claimTemplateName(jobTmpl), "error", err)
+		if jobTmpl != nil {
+			if gq, gok, gerr := cfg.WorkspaceSizeLimitFor(nil); gerr == nil {
+				return gq, gok
+			}
+		}
 		return resource.Quantity{}, false
 	}
 	return q, ok

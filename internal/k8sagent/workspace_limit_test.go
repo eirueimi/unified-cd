@@ -144,6 +144,18 @@ func TestResolveWorkspaceSizeLimit(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// An unparsable snapshot limit fails closed: the global cap still applies
+// instead of the run getting no cap at all.
+func TestResolveWorkspaceSizeLimit_BadSnapshotFallsBackToGlobal(t *testing.T) {
+	bad := &dsl.JobPodTemplate{Name: "bad", Resolved: &dsl.ResolvedPodTemplate{WorkspaceSizeLimit: "lots"}}
+	q, ok := resolveWorkspaceSizeLimit(Config{WorkspaceSizeLimit: "20Gi"}, bad)
+	require.True(t, ok, "the global cap must still apply")
+	assert.Equal(t, "20Gi", q.String())
+
+	_, ok = resolveWorkspaceSizeLimit(Config{}, bad)
+	assert.False(t, ok, "no global cap configured: nothing to fall back to")
+}
+
 func TestBuildAndCreate_AppliesConfiguredLimit(t *testing.T) {
 	pm := &fakePM{}
 	a := &K8sAgent{cfg: Config{Namespace: "default", PodImage: "busybox", WorkspaceSizeLimit: "20Gi"}, pm: pm}
