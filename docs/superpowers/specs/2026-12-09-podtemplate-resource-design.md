@@ -96,6 +96,13 @@ spec:
   default image as today), reserved names (`unified-artifact`, `ucd-shim`, volumes `workspace`,
   `ucd-tools`) refused, every `volumeMounts[].name` refers to a declared volume.
 - Web UI: a read-only list page like `AgentVolumeList.svelte` (my call; editing stays in YAML).
+- AppSource syncs `PodTemplate` like `AgentVolume` and `Vars` (owner decision): `applyResource` /
+  `deleteResource` in `internal/controller/appsource_apply.go` gain the kind, and the AppSource
+  docs list it. A synced template is written as the system, so `podtemplate.write` is not
+  consulted; anyone who can push to the repository can create or change templates, including ones
+  with `serviceAccountName`. `podTemplatePolicy` on the Kubernetes agent remains the gate. The
+  AppSource "push access places resources" warning names PodTemplate and recommends branch
+  protection / CODEOWNERS for the template directory.
 
 ### Field classes
 
