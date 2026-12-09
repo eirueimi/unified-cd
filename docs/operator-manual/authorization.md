@@ -87,7 +87,7 @@ A role resolved by `roleMap` / `userMap` / `defaultRole`, a PAT's `--role` ceili
 | `GET`/`POST`/`DELETE /api/v1/gitcredentials` | `gitcredential.read` / `gitcredential.write` / `gitcredential.write` | global |
 | `GET`/`POST`/`DELETE /api/v1/vars` | `vars.read` / `vars.write` / `vars.write` | global |
 | `GET`/`POST`/`DELETE /api/v1/agent-volumes` | `agentvolume.read` / `agentvolume.write` / `agentvolume.write` | global |
-| `GET`/`POST`/`DELETE /api/v1/pod-templates` | `podtemplate.read` / `podtemplate.write` / `podtemplate.write` | global |
+| `GET`/`POST`/`DELETE /api/v1/pod-templates`, `GET .../{name}` | `podtemplate.read` / `podtemplate.write` / `podtemplate.write` | global |
 | `GET`/`POST`/`DELETE /api/v1/webhooks` | `webhook.read` / `webhook.write` / `webhook.write` | global |
 | `GET`/`POST`/`DELETE /api/v1/appsources`, `POST .../sync` | `appsource.read` / `appsource.write` | global |
 | `POST /api/v1/tokens` | `token.create` | global |

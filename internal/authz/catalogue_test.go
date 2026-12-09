@@ -6,7 +6,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCatalogueHas30PermissionsInOrder(t *testing.T) {
+func TestCatalogueHas32PermissionsInOrder(t *testing.T) {
 	all := All()
 	require.Len(t, all, 32)
 	require.Equal(t, AccountManage, all[28])

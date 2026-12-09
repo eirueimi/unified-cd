@@ -109,8 +109,11 @@ func TestPodTemplateAPI_Authz(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, http.StatusOK, doReq(t, s, http.MethodGet, "/api/v1/pod-templates", "pt_view", nil))
+	assert.Equal(t, http.StatusForbidden, doReq(t, s, http.MethodDelete, "/api/v1/pod-templates/golang", "pt_view", nil))
+	assert.Equal(t, http.StatusUnauthorized, doReq(t, s, http.MethodGet, "/api/v1/pod-templates", "", nil))
 	assert.Equal(t, http.StatusForbidden, doReq(t, s, http.MethodPost, "/api/v1/pod-templates", "pt_view", body))
 	assert.Equal(t, http.StatusForbidden, doReq(t, s, http.MethodPost, "/api/v1/pod-templates", "pt_dev", body))
 	assert.Equal(t, http.StatusForbidden, doReq(t, s, http.MethodDelete, "/api/v1/pod-templates/golang", "pt_dev", nil))
 	assert.Equal(t, http.StatusOK, doReq(t, s, http.MethodPost, "/api/v1/pod-templates", "pt_admin", body))
+	assert.Equal(t, http.StatusOK, doReq(t, s, http.MethodGet, "/api/v1/pod-templates/golang", "pt_view", nil))
 }
