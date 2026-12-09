@@ -114,7 +114,7 @@ func resolveWorkspaceSizeLimit(cfg Config, tmplName string) (resource.Quantity, 
 }
 
 // claimTemplateName is the agent pod template name a claim asks for ("" for none).
-func claimTemplateName(pt *dsl.PodTemplate) string {
+func claimTemplateName(pt *dsl.JobPodTemplate) string {
 	if pt == nil {
 		return ""
 	}

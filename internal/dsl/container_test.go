@@ -47,7 +47,7 @@ func TestPodTemplateAccessors(t *testing.T) {
 	if got := PodTemplateVolumes(nil); got != nil {
 		t.Fatalf("nil template volumes: want nil, got %v", got)
 	}
-	pt := &PodTemplate{Spec: map[string]any{
+	pt := &JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "foo", "image": "x"},
 			"not-a-map", // skipped
@@ -70,7 +70,7 @@ func TestPodTemplateAccessors(t *testing.T) {
 }
 
 func TestValidateContainerReferences(t *testing.T) {
-	pt := &PodTemplate{Spec: map[string]any{"containers": []any{
+	pt := &JobPodTemplate{Spec: map[string]any{"containers": []any{
 		map[string]any{"name": "tools", "image": "x"},
 	}}}
 

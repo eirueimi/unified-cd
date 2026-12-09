@@ -88,7 +88,7 @@ type PodPool struct {
 // and only reached if the spec is unmarshalable (BuildPod would reject it
 // anyway). The primary (json.Marshal) path below marshals the whole SidecarSpec value,
 // so a new field on that struct is automatically part of the key.
-func poolKey(templateName string, agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.PodTemplate, fallbackImage string, sidecar SidecarSpec, shimImage string) string {
+func poolKey(templateName string, agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.JobPodTemplate, fallbackImage string, sidecar SidecarSpec, shimImage string) string {
 	return poolKeyWithLimit(templateName, agentTmpls, jobTmpl, fallbackImage, sidecar, shimImage, "")
 }
 
@@ -98,11 +98,11 @@ func poolKey(templateName string, agentTmpls map[string]AgentPodTemplate, jobTmp
 // workspaceSizeLimit and restarts, Restore must not re-adopt pods that carry
 // the old cap. A changed limit yields a new key; the old pods age out through
 // idle eviction. An unset limit leaves the key identical to poolKey's.
-func poolKeyWithLimit(templateName string, agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.PodTemplate, fallbackImage string, sidecar SidecarSpec, shimImage, workspaceLimit string) string {
+func poolKeyWithLimit(templateName string, agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.JobPodTemplate, fallbackImage string, sidecar SidecarSpec, shimImage, workspaceLimit string) string {
 	type canonicalShape struct {
 		TemplateName   string            `json:"templateName"`
 		AgentTemplate  *AgentPodTemplate `json:"agentTemplate,omitempty"`
-		JobTemplate    *dsl.PodTemplate  `json:"jobTemplate,omitempty"`
+		JobTemplate    *dsl.JobPodTemplate  `json:"jobTemplate,omitempty"`
 		FallbackImage  string            `json:"fallbackImage"`
 		Sidecar        SidecarSpec       `json:"sidecar"`
 		ShimImage      string            `json:"shimImage"`
@@ -207,7 +207,7 @@ func (p *PodPool) evictExpired(ctx context.Context) {
 // name alone) is what guarantees two unrelated jobs — e.g. two unnamed
 // inline templates with different images, or the same named template with
 // different overrides — are never handed each other's pod.
-func (p *PodPool) ClaimPod(ctx context.Context, runID, templateName string, agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.PodTemplate, fallbackImage string, sidecar SidecarSpec, shimImage string) (*PooledPod, error) {
+func (p *PodPool) ClaimPod(ctx context.Context, runID, templateName string, agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.JobPodTemplate, fallbackImage string, sidecar SidecarSpec, shimImage string) (*PooledPod, error) {
 	wsLimit := ""
 	if p.limitFor != nil {
 		if q, ok := p.limitFor(templateName); ok {
@@ -251,7 +251,7 @@ func (p *PodPool) ClaimPod(ctx context.Context, runID, templateName string, agen
 // given pool key (annoPoolKey) so Restore can re-adopt it after an agent
 // restart. BuildPod already sets annoPoolStatus/annoPoolTemplate on reuse
 // pods; only annoPoolKey is added here.
-func (p *PodPool) createPoolPod(ctx context.Context, runID, key string, agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.PodTemplate, fallbackImage string, sidecar SidecarSpec, shimImage string) (*PooledPod, error) {
+func (p *PodPool) createPoolPod(ctx context.Context, runID, key string, agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.JobPodTemplate, fallbackImage string, sidecar SidecarSpec, shimImage string) (*PooledPod, error) {
 	pod, err := BuildPod(runID, p.namespace, agentTmpls, jobTmpl, fallbackImage, sidecar, shimImage, nil)
 	if err != nil {
 		return nil, err

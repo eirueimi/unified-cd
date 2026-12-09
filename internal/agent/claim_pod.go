@@ -196,7 +196,7 @@ const primaryContainerName = "job"
 // would leak the first container — started, but no longer reachable via
 // Exec's name lookup, and never torn down by name), the first definition
 // for a given name wins and every later duplicate is dropped with a WARN.
-func claimContainerDefs(pt *dsl.PodTemplate, runnerImage string) ([]containerDef, error) {
+func claimContainerDefs(pt *dsl.JobPodTemplate, runnerImage string) ([]containerDef, error) {
 	var defs []containerDef
 	seen := map[string]bool{}
 	podSC := podSecurityContext(pt)
@@ -245,7 +245,7 @@ func claimContainerDefs(pt *dsl.PodTemplate, runnerImage string) ([]containerDef
 // claimContainerDefs' injection rule: false when pt already defines a container
 // named primaryContainerName, in which case RunnerImage is unused and may be
 // empty.
-func claimNeedsRunnerImage(pt *dsl.PodTemplate) bool {
+func claimNeedsRunnerImage(pt *dsl.JobPodTemplate) bool {
 	if pt == nil {
 		return true
 	}
@@ -313,7 +313,7 @@ type claimPodManager struct {
 	// way (e.g. from claimContainerDefs, which de-dups same-named containers)
 	// would let the host's ordinals diverge from the controller's for a
 	// malformed podTemplate with duplicate container names.
-	podTemplate *dsl.PodTemplate
+	podTemplate *dsl.JobPodTemplate
 }
 
 func newClaimPodManager(rt crt.ContainerRuntime, workDir, mountPath, pauseImage, runnerImage, toolsDir string) *claimPodManager {
@@ -380,7 +380,7 @@ func (m *claimPodManager) containerMounts() []crt.Mount {
 // travel in crt.ExecSpec.Env at Exec time. runLog and the fsGroup chown are
 // per start and are re-applied on a pool hit. Nothing else needs moving;
 // TestClaimPod_CreateSpecsCarryNoRunSpecificValues locks this in.
-func (m *claimPodManager) Start(ctx context.Context, pt *dsl.PodTemplate) error {
+func (m *claimPodManager) Start(ctx context.Context, pt *dsl.JobPodTemplate) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.podTemplate = pt

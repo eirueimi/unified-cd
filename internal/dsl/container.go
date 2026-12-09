@@ -111,7 +111,7 @@ func IsReservedVolumeName(name string) bool {
 // pt — including pt.Override's real, pod-build-merged containers/volumes
 // (see internal/k8sagent/podbuilder.go mergeContainers/mergeVolumes) — for
 // DNS-1123-label shape. Nil-safe.
-func validatePodTemplateNames(pt *PodTemplate) error {
+func validatePodTemplateNames(pt *JobPodTemplate) error {
 	for _, c := range PodTemplateContainers(pt) {
 		if err := ValidateDNS1123Label(DefName(c)); err != nil {
 			return fmt.Errorf("podTemplate container %w", err)
@@ -139,17 +139,17 @@ func validatePodTemplateNames(pt *PodTemplate) error {
 
 // PodTemplateContainers returns pt's container definition maps (from
 // pt.Spec["containers"]) in declared order. Nil-safe; skips non-map entries.
-func PodTemplateContainers(pt *PodTemplate) []map[string]any {
+func PodTemplateContainers(pt *JobPodTemplate) []map[string]any {
 	return podTemplateDefs(pt, "containers")
 }
 
 // PodTemplateVolumes returns pt's volume definition maps (from
 // pt.Spec["volumes"]) in declared order. Nil-safe; skips non-map entries.
-func PodTemplateVolumes(pt *PodTemplate) []map[string]any {
+func PodTemplateVolumes(pt *JobPodTemplate) []map[string]any {
 	return podTemplateDefs(pt, "volumes")
 }
 
-func podTemplateDefs(pt *PodTemplate, key string) []map[string]any {
+func podTemplateDefs(pt *JobPodTemplate, key string) []map[string]any {
 	if pt == nil {
 		return nil
 	}

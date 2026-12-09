@@ -504,6 +504,32 @@
       ],
       "type": "object"
     },
+    "JobPodTemplate": {
+      "additionalProperties": false,
+      "properties": {
+        "cleanWorkspace": {
+          "description": "CleanWorkspace is the same as spec.cleanWorkspace: it wipes a volume that\nserves as the job's workspace (a volume mounted at \".\"), and nothing else.\nThe two are ORed.",
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "override": {
+          "$ref": "#/definitions/PodSpecPatch"
+        },
+        "reuse": {
+          "type": "boolean"
+        },
+        "spec": {
+          "additionalProperties": {},
+          "type": "object"
+        },
+        "workspace": {
+          "$ref": "#/definitions/WorkspaceConfig"
+        }
+      },
+      "type": "object"
+    },
     "JobTemplate": {
       "additionalProperties": false,
       "description": "JobTemplate is the resource a uses: step points at. Unlike a full Job, its\nschema contains ONLY what uses: can honor — the template's steps are inlined\ninto the CALLER's run and pod, so fields that would shape a different pod,\nagent, or run (agentSelector, concurrency, timeoutMinutes, native,\npodTemplate reuse/workspace/override, pod-level spec keys) do not exist here\nand are rejected by strict decoding. A job that needs its own pod/agent/run\nsemantics should be invoked with call: instead.",
@@ -781,32 +807,6 @@
       },
       "type": "object"
     },
-    "PodTemplate": {
-      "additionalProperties": false,
-      "properties": {
-        "cleanWorkspace": {
-          "description": "CleanWorkspace is the same as spec.cleanWorkspace: it wipes a volume that\nserves as the job's workspace (a volume mounted at \".\"), and nothing else.\nThe two are ORed.",
-          "type": "boolean"
-        },
-        "name": {
-          "type": "string"
-        },
-        "override": {
-          "$ref": "#/definitions/PodSpecPatch"
-        },
-        "reuse": {
-          "type": "boolean"
-        },
-        "spec": {
-          "additionalProperties": {},
-          "type": "object"
-        },
-        "workspace": {
-          "$ref": "#/definitions/WorkspaceConfig"
-        }
-      },
-      "type": "object"
-    },
     "PostStep": {
       "additionalProperties": false,
       "description": "PostStep defines cleanup/post-processing to run after a step completes.\nExecuted in LIFO order after RunDAG completes.",
@@ -1008,7 +1008,7 @@
           "description": "Params is optional: a job with no declared inputs/outputs omits it\nentirely (the common case — see examples/jobs/*.yaml). Validate does\nnot require it, so the generated schema must not either (schemagen\nderives \"required\" from the absence of omitempty/pointer)."
         },
         "podTemplate": {
-          "$ref": "#/definitions/PodTemplate"
+          "$ref": "#/definitions/JobPodTemplate"
         },
         "shell": {
           "description": "Shell overrides the default interpreter argv for every step in this\njob that does not declare its own step-level shell:. Array-only (no\nscalar shorthand); the run: script is appended as the final argv\nelement. See Step.Shell for the full resolution priority.",

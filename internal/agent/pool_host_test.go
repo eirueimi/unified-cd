@@ -129,8 +129,8 @@ func newPoolEnv(t *testing.T, rt *poolRT) *poolEnv {
 
 // reuseTemplate is a podTemplate with a mysql sidecar and reuse: true; a is the
 // value of its env var A.
-func reuseTemplate(a string) *dsl.PodTemplate {
-	return &dsl.PodTemplate{Reuse: true, Spec: map[string]any{
+func reuseTemplate(a string) *dsl.JobPodTemplate {
+	return &dsl.JobPodTemplate{Reuse: true, Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "mysql", "image": "mysql:8",
 				"env": []any{map[string]any{"name": "A", "value": a}}},
@@ -138,7 +138,7 @@ func reuseTemplate(a string) *dsl.PodTemplate {
 	}}
 }
 
-func (e *poolEnv) claim(runID, job string, pt *dsl.PodTemplate) api.ClaimResponse {
+func (e *poolEnv) claim(runID, job string, pt *dsl.JobPodTemplate) api.ClaimResponse {
 	return api.ClaimResponse{
 		RunID: runID, JobName: job, PodTemplate: pt,
 		Stages: []api.ClaimStage{{Step: &api.ClaimStep{Index: 0, Name: "s1", Run: "echo " + runID}}},
@@ -288,7 +288,7 @@ func TestPool_ReuseReappliesFSGroup(t *testing.T) {
 	f := &poolRT{}
 	e := newPoolEnv(t, f)
 	wd := t.TempDir()
-	pt := func() *dsl.PodTemplate {
+	pt := func() *dsl.JobPodTemplate {
 		p := reuseTemplate("1")
 		p.Spec["securityContext"] = map[string]any{"fsGroup": 2000}
 		return p
@@ -326,7 +326,7 @@ func TestPool_LastLogTimeErrorFallsBackToFresh(t *testing.T) {
 
 func TestSidecarLogBoundary_NewestOfSeveralSidecars(t *testing.T) {
 	f := &poolRT{}
-	pt := &dsl.PodTemplate{Reuse: true, Spec: map[string]any{"containers": []any{
+	pt := &dsl.JobPodTemplate{Reuse: true, Spec: map[string]any{"containers": []any{
 		map[string]any{"name": "a", "image": "a:1"},
 		map[string]any{"name": "b", "image": "b:1"},
 	}}}
@@ -401,7 +401,7 @@ func TestPool_MaxIdleEvictsOldest(t *testing.T) {
 		dirs[i] = t.TempDir()
 		p.now = func() time.Time { return t0.Add(time.Duration(i) * time.Second) }
 		m := newClaimPodManager(f, dirs[i], "/workspace", "pause", "runner", "")
-		require.NoError(t, m.Start(context.Background(), &dsl.PodTemplate{Reuse: true}))
+		require.NoError(t, m.Start(context.Background(), &dsl.JobPodTemplate{Reuse: true}))
 		ids[i] = []string{"c" + string(rune('0'+2*i)), "c" + string(rune('0'+2*i+1))}
 		p.Release(context.Background(), dirs[i], "j", "fp", m, true)
 	}
@@ -509,7 +509,7 @@ func TestGCWorkspaces_SkipsPooledWorkDirs(t *testing.T) {
 	f := &poolRT{}
 	p := newHostPodPool(f, 30*time.Minute, 4)
 	m := newClaimPodManager(f, held, "/workspace", "pause", "runner", "")
-	require.NoError(t, m.Start(context.Background(), &dsl.PodTemplate{Reuse: true}))
+	require.NoError(t, m.Start(context.Background(), &dsl.JobPodTemplate{Reuse: true}))
 	p.Release(context.Background(), held, "pooled-job", "fp", m, true)
 
 	removed, err := gcWorkspaces(context.Background(), base, 7*24*time.Hour, gcActiveSet(func() []string { return nil }, p), time.Now(), noRuntime, "")
@@ -524,7 +524,7 @@ func TestPool_CloseRemovesIdle(t *testing.T) {
 	p := newHostPodPool(f, 30*time.Minute, 4)
 	wd := t.TempDir()
 	m := newClaimPodManager(f, wd, "/workspace", "pause", "runner", "")
-	require.NoError(t, m.Start(context.Background(), &dsl.PodTemplate{Reuse: true}))
+	require.NoError(t, m.Start(context.Background(), &dsl.JobPodTemplate{Reuse: true}))
 	p.Release(context.Background(), wd, "j", "fp", m, true)
 	p.Close(context.Background())
 	assert.Equal(t, 0, p.Len())
@@ -532,7 +532,7 @@ func TestPool_CloseRemovesIdle(t *testing.T) {
 
 	// A pod released after Close is removed, not pooled.
 	m2 := newClaimPodManager(f, wd, "/workspace", "pause", "runner", "")
-	require.NoError(t, m2.Start(context.Background(), &dsl.PodTemplate{Reuse: true}))
+	require.NoError(t, m2.Start(context.Background(), &dsl.JobPodTemplate{Reuse: true}))
 	p.Release(context.Background(), wd, "j", "fp", m2, true)
 	assert.Equal(t, 0, p.Len())
 }
@@ -641,7 +641,7 @@ func TestPool_AcquireMissesWhenWorkDirWasRecreated(t *testing.T) {
 	wd := filepath.Join(t.TempDir(), "job")
 	require.NoError(t, os.Mkdir(wd, 0o755))
 	m := newClaimPodManager(f, wd, "/workspace", "pause", "runner", "")
-	require.NoError(t, m.Start(context.Background(), &dsl.PodTemplate{Reuse: true}))
+	require.NoError(t, m.Start(context.Background(), &dsl.JobPodTemplate{Reuse: true}))
 	p.Release(context.Background(), wd, "j", "fp", m, true)
 	require.Equal(t, 1, p.Len())
 
@@ -665,7 +665,7 @@ func TestPool_ReleaseOfUninspectableWorkDirIsNotPooled(t *testing.T) {
 	f := &poolRT{}
 	p := newHostPodPool(f, 30*time.Minute, 4)
 	m := newClaimPodManager(f, filepath.Join(t.TempDir(), "gone"), "/workspace", "pause", "runner", "")
-	require.NoError(t, m.Start(context.Background(), &dsl.PodTemplate{Reuse: true}))
+	require.NoError(t, m.Start(context.Background(), &dsl.JobPodTemplate{Reuse: true}))
 	p.Release(context.Background(), m.workDir, "j", "fp", m, true)
 	assert.Equal(t, 0, p.Len())
 	assert.ElementsMatch(t, []string{"c0", "c1"}, f.removedIDs())
@@ -687,7 +687,7 @@ func TestExecuteRun_PooledPodNotReusedAcrossWorkspaceRecreation(t *testing.T) {
 
 	// Run 2 is not poolable: it never calls Acquire, and its workspace
 	// preparation and cleanup (keepDir false) replace the directory.
-	require.Equal(t, "Succeeded", e.run(e.claim("r2", "job-a", &dsl.PodTemplate{Spec: reuseTemplate("1").Spec}), wd, claimOpts{}))
+	require.Equal(t, "Succeeded", e.run(e.claim("r2", "job-a", &dsl.JobPodTemplate{Spec: reuseTemplate("1").Spec}), wd, claimOpts{}))
 	replaceDir(t, wd)
 	require.Equal(t, 1, e.a.hostPool.Len(), "run 1's pod is still idle")
 	createdBefore := len(f.created)

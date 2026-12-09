@@ -18,7 +18,7 @@ import (
 // the claim pod that replaced the retired namedContainerManager.
 func TestHostBackend_RunNamedContainer_ExecsIntoPodContainer(t *testing.T) {
 	rt := &recordingRT{}
-	pt := &dsl.PodTemplate{Spec: map[string]any{"containers": []any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{
 		map[string]any{"name": "tools", "image": "node:20"},
 	}}}
 	pod := newClaimPodManager(rt, "/host/ws", "/workspace", "pause:img", "runner:img", "")
@@ -52,7 +52,7 @@ func TestHostBackend_RunNamedContainer_ExecsIntoPodContainer(t *testing.T) {
 // error rather than falling back to some other exec path.
 func TestHostBackend_RunNamedContainer_UnknownContainer(t *testing.T) {
 	rt := &recordingRT{}
-	pt := &dsl.PodTemplate{Spec: map[string]any{"containers": []any{}}}
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{}}}
 	pod := newClaimPodManager(rt, "/host/ws", "/workspace", "pause:img", "runner:img", "")
 	require.NoError(t, pod.Start(context.Background(), pt))
 	b := newHostBackend(&Agent{ID: "a1"}, "r1", "test-job", "/host/ws", pod)

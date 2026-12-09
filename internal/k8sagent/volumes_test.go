@@ -103,7 +103,7 @@ func TestBuildPod_MountsNamedVolumes(t *testing.T) {
 		{Name: "go-cache", ClaimName: "agent1.go-cache", Agent: "agent1", MountPath: ".ucd-cache/go"},
 		{Name: "tool-cache", ClaimName: "agent1.tool-cache", Agent: "agent1", MountPath: "/root/.cache"},
 	}
-	jobTmpl := &dsl.PodTemplate{Spec: map[string]any{
+	jobTmpl := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "job", "image": "golang"},
 			map[string]any{"name": "db", "image": "postgres"},
@@ -158,7 +158,7 @@ func TestBuildPod_MountsNamedVolumes(t *testing.T) {
 }
 
 func TestBuildPod_MountsVolumesRelativeToACustomWorkspace(t *testing.T) {
-	jobTmpl := &dsl.PodTemplate{
+	jobTmpl := &dsl.JobPodTemplate{
 		Workspace: &dsl.WorkspaceConfig{MountPath: "/src"},
 		Spec:      map[string]any{"containers": []any{map[string]any{"name": "job", "image": "golang"}}},
 	}

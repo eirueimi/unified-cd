@@ -172,7 +172,7 @@ func (b *hostBackend) RunDefault(ctx context.Context, step api.ClaimStep, script
 // hostNamedMountPath is the in-container path the host workspace is bind-mounted
 // at for the claim pod's containers. It mirrors the k8s workspace mount
 // (podbuilder.injectWorkspace): /workspace unless the podTemplate overrides it.
-func hostNamedMountPath(pt *dsl.PodTemplate) string {
+func hostNamedMountPath(pt *dsl.JobPodTemplate) string {
 	if pt != nil && pt.Workspace != nil && pt.Workspace.MountPath != "" {
 		return pt.Workspace.MountPath
 	}

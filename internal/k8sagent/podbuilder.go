@@ -154,7 +154,7 @@ func buildArtifactSidecarContainer(sidecar SidecarSpec) (corev1.Container, []cor
 // vols are the agent-owned named volumes the pod mounts (see volumes.go); nil
 // for a pod that mounts none, which is every pooled pod. The pod is labelled
 // with each volume it holds, and that label is what BusyVolumes reads.
-func BuildPod(runID, namespace string, agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.PodTemplate, fallbackImage string, sidecar SidecarSpec, shimImage string, vols []PodVolume) (*corev1.Pod, error) {
+func BuildPod(runID, namespace string, agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.JobPodTemplate, fallbackImage string, sidecar SidecarSpec, shimImage string, vols []PodVolume) (*corev1.Pod, error) {
 	suffix := runID
 	if len(suffix) > 16 {
 		suffix = suffix[:16]
@@ -554,7 +554,7 @@ func injectWorkspace(podSpec *corev1.PodSpec, wsCfg *dsl.WorkspaceConfig) error 
 // function, so the pod and the agent's idea of where the workspace is cannot
 // disagree (a named agent template can set workspace.mountPath, which the job
 // alone cannot see).
-func resolveWorkspaceConfig(agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.PodTemplate) *dsl.WorkspaceConfig {
+func resolveWorkspaceConfig(agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.JobPodTemplate) *dsl.WorkspaceConfig {
 	switch {
 	case jobTmpl == nil:
 		return nil

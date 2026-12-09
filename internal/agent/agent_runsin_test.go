@@ -140,7 +140,7 @@ func TestExecuteRun_PodTemplate_NotRejectedOnHost(t *testing.T) {
 		RunID:       runID,
 		JobName:     "pt-job",
 		Native:      true,
-		PodTemplate: &dsl.PodTemplate{Spec: map[string]any{"containers": []any{}}},
+		PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{}}},
 		// No stages: nothing to run, so the claim should finish Succeeded.
 	}
 

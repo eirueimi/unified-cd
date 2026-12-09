@@ -42,7 +42,7 @@ func TestEvaluateSchedulability(t *testing.T) {
 // banner never reports satisfiable a pod job that the claim would never hand it.
 func TestEvaluateSchedulability_NullCapabilitiesAgentIsAHostAgent(t *testing.T) {
 	legacy := agent(nil, nil)
-	podSpec := dsl.Spec{PodTemplate: &dsl.PodTemplate{Name: "agent-side-template"}}
+	podSpec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Name: "agent-side-template"}}
 	require.Equal(t, []string{dsl.CapPod}, dsl.RequiredCaps(podSpec))
 
 	s := EvaluateSchedulability(podSpec, []api.AgentInfo{legacy}, nil)
@@ -57,7 +57,7 @@ func TestEvaluateSchedulability_NullCapabilitiesAgentIsAHostAgent(t *testing.T) 
 // an old Kubernetes agent (pod implies securitycontext), but not by an old host
 // agent or a NULL-capabilities agent, which would silently drop the fields.
 func TestEvaluateSchedulability_SecurityContext(t *testing.T) {
-	spec := dsl.Spec{PodTemplate: &dsl.PodTemplate{Spec: map[string]any{
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{
 		"securityContext": map[string]any{"runAsUser": 1000},
 		"containers":      []any{map[string]any{"name": "job", "image": "x"}},
 	}}}

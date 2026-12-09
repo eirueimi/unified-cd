@@ -478,7 +478,7 @@ func isolatedDispatch() Case {
 		Claim: func() api.ClaimResponse {
 			return api.ClaimResponse{
 				RunID: "run-isolated", JobName: "isolated-job",
-				PodTemplate: &dsl.PodTemplate{Spec: map[string]any{
+				PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{
 					"containers": []any{
 						map[string]any{"name": "tools", "image": "busybox"},
 					},

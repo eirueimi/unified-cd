@@ -34,7 +34,7 @@ var sidecarProtectedDirs = []string{
 // out of it ("..") is checked here as a backstop for jobs stored before
 // apply-time validation rejected that, and so is one with a backslash, which
 // apply-time validation now rejects.
-func CheckJobMountPaths(jobTmpl *dsl.PodTemplate, workspaceMount string, volumes []dsl.VolumeMount) error {
+func CheckJobMountPaths(jobTmpl *dsl.JobPodTemplate, workspaceMount string, volumes []dsl.VolumeMount) error {
 	var vs []PodPolicyViolation
 	deny := func(where string, err error) {
 		vs = append(vs, PodPolicyViolation{Path: where, What: err.Error()})

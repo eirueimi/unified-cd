@@ -222,7 +222,7 @@ func (e *JobPodPolicyError) Error() string {
 // field. It inspects exactly what BuildPod consumes from jobTmpl: the inline
 // spec when no name is set, the override patch when one is. A decode error
 // returns nil so BuildPod reports it with its usual message (spec R4).
-func (p *JobPodPolicy) CheckJobPodTemplate(agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.PodTemplate) error {
+func (p *JobPodPolicy) CheckJobPodTemplate(agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.JobPodTemplate) error {
 	return p.checkJobPodTemplate(agentTmpls, jobTmpl, nil)
 }
 
@@ -233,7 +233,7 @@ func (p *JobPodPolicy) CheckJobPodTemplate(agentTmpls map[string]AgentPodTemplat
 // volumes are delivered by the controller, so this cannot be checked at startup
 // and is checked against the live set on every claim. A nil reserved reserves
 // nothing.
-func (p *JobPodPolicy) checkJobPodTemplate(agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.PodTemplate, reserved func(claim string) (string, bool)) error {
+func (p *JobPodPolicy) checkJobPodTemplate(agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.JobPodTemplate, reserved func(claim string) (string, bool)) error {
 	if jobTmpl == nil {
 		return nil
 	}

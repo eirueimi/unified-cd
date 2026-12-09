@@ -63,7 +63,7 @@ func TestResolveSpec_MergesTemplateContainerAndVolume(t *testing.T) {
 
 func TestResolveSpec_CallerContainerKept_IdenticalDedup(t *testing.T) {
 	specJSON := mustMarshalSpec(dsl.Spec{
-		PodTemplate: &dsl.PodTemplate{Spec: map[string]any{"containers": []any{
+		PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{
 			map[string]any{"name": "tools", "image": "alpine:3", "volumeMounts": []any{map[string]any{"name": "toolcache", "mountPath": "/tc"}}},
 		}}},
 		Steps: []dsl.StepEntry{{Name: "u", Uses: &dsl.UsesStep{Job: "git://github.com/org/repo/tmpl.yaml@v1"}}},
@@ -82,7 +82,7 @@ func TestResolveSpec_CallerContainerKept_IdenticalDedup(t *testing.T) {
 
 func TestResolveSpec_CollisionDiffers_Errors(t *testing.T) {
 	specJSON := mustMarshalSpec(dsl.Spec{
-		PodTemplate: &dsl.PodTemplate{Spec: map[string]any{"containers": []any{
+		PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{
 			map[string]any{"name": "tools", "image": "ubuntu:22.04"},
 		}}},
 		Steps: []dsl.StepEntry{{Name: "u", Uses: &dsl.UsesStep{Job: "git://github.com/org/repo/tmpl.yaml@v1"}}},

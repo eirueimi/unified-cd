@@ -77,7 +77,7 @@ func TestParse_ImageTemplates(t *testing.T) {
 }
 
 func TestExpandPodTemplateImages(t *testing.T) {
-	pt := &PodTemplate{
+	pt := &JobPodTemplate{
 		Spec: map[string]any{
 			"containers":     []any{map[string]any{"name": "build", "image": "{{ .Vars.G }}"}, map[string]any{"name": "db", "image": "pg:16"}},
 			"initContainers": []any{map[string]any{"name": "i", "image": "{{ .Params.T }}"}},

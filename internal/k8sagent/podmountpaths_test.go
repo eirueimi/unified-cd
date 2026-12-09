@@ -17,8 +17,8 @@ import (
 	"github.com/eirueimi/unified-cd/internal/dsl"
 )
 
-func wsTmpl(mp string) *dsl.PodTemplate {
-	return &dsl.PodTemplate{Workspace: &dsl.WorkspaceConfig{MountPath: mp}}
+func wsTmpl(mp string) *dsl.JobPodTemplate {
+	return &dsl.JobPodTemplate{Workspace: &dsl.WorkspaceConfig{MountPath: mp}}
 }
 
 func TestCheckJobMountPaths_WorkspaceProtectedDirs(t *testing.T) {
@@ -50,7 +50,7 @@ func TestCheckJobMountPaths_NormalPathsAllowed(t *testing.T) {
 		require.NoError(t, CheckJobMountPaths(wsTmpl(mp), mp, nil), mp)
 	}
 	require.NoError(t, CheckJobMountPaths(nil, "/workspace", nil))
-	require.NoError(t, CheckJobMountPaths(&dsl.PodTemplate{}, "/workspace", nil))
+	require.NoError(t, CheckJobMountPaths(&dsl.JobPodTemplate{}, "/workspace", nil))
 	vols := []dsl.VolumeMount{
 		{Name: dsl.StringOrSlice{"a"}, MountPath: "cache"},
 		{Name: dsl.StringOrSlice{"b"}, MountPath: "."},
@@ -62,7 +62,7 @@ func TestCheckJobMountPaths_NormalPathsAllowed(t *testing.T) {
 // An agent template's workspace is trusted; only a job-supplied one is checked.
 func TestCheckJobMountPaths_AgentTemplateWorkspaceNotChecked(t *testing.T) {
 	// The job names a template and supplies no workspace of its own.
-	require.NoError(t, CheckJobMountPaths(&dsl.PodTemplate{Name: "t"}, "/usr/local/bin", nil))
+	require.NoError(t, CheckJobMountPaths(&dsl.JobPodTemplate{Name: "t"}, "/usr/local/bin", nil))
 }
 
 func TestCheckJobMountPaths_VolumeMountPaths(t *testing.T) {

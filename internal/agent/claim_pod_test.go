@@ -109,8 +109,8 @@ func (f *podFakeRT) Logs(context.Context, crt.ContainerHandle, io.Writer, io.Wri
 func (f *podFakeRT) ExitCode(context.Context, crt.ContainerHandle) (int, error) { return 0, nil }
 func fmtID(i int) string { return "c" + string(rune('0'+i)) }
 
-func mysqlTemplate() *dsl.PodTemplate {
-	return &dsl.PodTemplate{Spec: map[string]any{
+func mysqlTemplate() *dsl.JobPodTemplate {
+	return &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "mysql", "image": "mysql:8"},
 		},
@@ -155,7 +155,7 @@ func TestClaimPod_StartPauseFirstThenEager(t *testing.T) {
 // not the image's default entrypoint.
 func TestClaimPod_SidecarCommandHonored(t *testing.T) {
 	f := &podFakeRT{}
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{
 				"name":    "redis",
@@ -182,7 +182,7 @@ func TestClaimPod_SidecarCommandHonored(t *testing.T) {
 // regardless, since it is the exec target for every container:-less step.
 func TestClaimPod_PrimaryJobIgnoresTemplateCommand(t *testing.T) {
 	f := &podFakeRT{}
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "job", "image": "golang:1.22", "command": []any{"go", "version"}},
 		},
@@ -200,7 +200,7 @@ func TestClaimPod_PrimaryJobIgnoresTemplateCommand(t *testing.T) {
 
 func TestClaimPod_JobFromTemplateNotInjected(t *testing.T) {
 	f := &podFakeRT{}
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "job", "image": "golang:1.22"},
 		},
@@ -254,7 +254,7 @@ func TestClaimPod_CloseAllRemovesContainersThenPause(t *testing.T) {
 // for the same podTemplate.
 func TestClaimPod_SidecarHandlesMatchesSidecarContainerNamesOrder(t *testing.T) {
 	f := &podFakeRT{}
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "mysql", "image": "mysql:8"},
 			map[string]any{"name": "redis", "image": "redis:7"},
@@ -285,7 +285,7 @@ func TestClaimPod_SidecarHandlesMatchesSidecarContainerNamesOrder(t *testing.T) 
 // ordinals even though the input is malformed.
 func TestClaimPod_SidecarHandlesDuplicateName_MatchesControllerOrdinals(t *testing.T) {
 	f := &podFakeRT{}
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "tools", "image": "node:18"},
 			map[string]any{"name": "tools", "image": "node:20"},
@@ -330,7 +330,7 @@ func TestClaimContainerDefs_NilTemplate(t *testing.T) {
 // already defines "job": it is used as-is and not duplicated with the
 // injected default.
 func TestClaimContainerDefs_JobPresentNotDuplicated(t *testing.T) {
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "job", "image": "golang:1.22"},
 		},
@@ -346,7 +346,7 @@ func TestClaimContainerDefs_JobPresentNotDuplicated(t *testing.T) {
 // definition wins (deterministic) and the later duplicate is dropped with a
 // WARN, rather than silently overwriting the earlier container's handle.
 func TestClaimContainerDefs_DuplicateNameKeepsFirst(t *testing.T) {
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "tools", "image": "node:18"},
 			map[string]any{"name": "tools", "image": "node:20"},
@@ -367,7 +367,7 @@ func TestClaimContainerDefs_DuplicateNameKeepsFirst(t *testing.T) {
 // through claimContainerDefs, the only remaining caller path once
 // namedContainerManager is retired in Task 7.
 func TestParseContainerDef_WarnsOnUnsupportedField(t *testing.T) {
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{
 				"name":         "tools",
@@ -503,7 +503,7 @@ func TestParseContainerDef_MissingEnvValueStillSkipsNoError(t *testing.T) {
 // unnamed podTemplate container hard-errors at pod-build time on the host,
 // matching the k8s side (BuildPod), instead of being silently skipped.
 func TestClaimContainerDefs_UnnamedContainerErrors(t *testing.T) {
-	pt := &dsl.PodTemplate{Spec: map[string]any{"containers": []any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{
 		map[string]any{"image": "nginx"}, // no name
 	}}}
 	_, err := claimContainerDefs(pt, "runner:latest")

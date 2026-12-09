@@ -68,7 +68,7 @@ func TestPrepareWorkspace_NoKeepDirRecreatesDir(t *testing.T) {
 }
 
 func TestRunLoop_KeepDirOnlyForPoolableClaims(t *testing.T) {
-	reuse := &dsl.PodTemplate{Reuse: true}
+	reuse := &dsl.JobPodTemplate{Reuse: true}
 	iso := api.ClaimResponse{PodTemplate: reuse}
 	tests := []struct {
 		name string
@@ -80,7 +80,7 @@ func TestRunLoop_KeepDirOnlyForPoolableClaims(t *testing.T) {
 		{"native", api.ClaimResponse{Native: true, PodTemplate: reuse}, claimOpts{Poolable: true}, false},
 		{"detached", iso, claimOpts{Poolable: false}, false},
 		{"with volumes", api.ClaimResponse{PodTemplate: reuse, Volumes: []dsl.VolumeMount{{}}}, claimOpts{Poolable: true}, false},
-		{"reuse false", api.ClaimResponse{PodTemplate: &dsl.PodTemplate{}}, claimOpts{Poolable: true}, false},
+		{"reuse false", api.ClaimResponse{PodTemplate: &dsl.JobPodTemplate{}}, claimOpts{Poolable: true}, false},
 		{"no template", api.ClaimResponse{}, claimOpts{Poolable: true}, false},
 	}
 	for _, tc := range tests {

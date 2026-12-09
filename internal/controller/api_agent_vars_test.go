@@ -262,7 +262,7 @@ func claimWithImages(t *testing.T, spec dsl.Spec, params map[string]string, glob
 func TestBuildClaimResponse_ExpandsImages(t *testing.T) {
 	spec := dsl.Spec{
 		Vars: map[string]string{"GO_IMAGE": "golang:job"},
-		PodTemplate: &dsl.PodTemplate{
+		PodTemplate: &dsl.JobPodTemplate{
 			Spec: map[string]any{
 				"containers":     []any{map[string]any{"name": "build", "image": "{{ .Vars.GO_IMAGE }}"}},
 				"initContainers": []any{map[string]any{"name": "init", "image": "{{ .Vars.REG }}/init:{{ .Params.TAG }}"}},
@@ -294,7 +294,7 @@ func TestBuildClaimResponse_ExpandsImages(t *testing.T) {
 // with different vars.
 func TestBuildClaimResponse_ExpandsImagesWithoutLeaking(t *testing.T) {
 	spec := dsl.Spec{
-		PodTemplate: &dsl.PodTemplate{Spec: map[string]any{
+		PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{
 			"containers": []any{map[string]any{"name": "build", "image": "{{ .Vars.I }}"}},
 		}},
 		Steps: []dsl.StepEntry{{Name: "s", Run: "true"}},
@@ -313,7 +313,7 @@ func TestBuildClaimResponse_ExpandsImagesWithoutLeaking(t *testing.T) {
 
 func TestBuildClaimResponse_ImageErrors(t *testing.T) {
 	pod := dsl.Spec{
-		PodTemplate: &dsl.PodTemplate{Spec: map[string]any{
+		PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{
 			"containers": []any{map[string]any{"name": "build", "image": "{{ .Vars.GO_IMAGE }}"}},
 		}},
 		Steps: []dsl.StepEntry{{Name: "s", Run: "true"}},

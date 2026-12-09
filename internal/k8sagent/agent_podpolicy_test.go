@@ -182,7 +182,7 @@ func TestJobPodPolicy_UndecodableOrUnknownTemplateStillNeverBuildsAPod(t *testin
 	agentTmpls := map[string]AgentPodTemplate{
 		"known": {Spec: map[string]any{"containers": []any{map[string]any{"name": "job", "image": "alpine:3.20"}}}},
 	}
-	cases := map[string]*dsl.PodTemplate{
+	cases := map[string]*dsl.JobPodTemplate{
 		"env value is a number": inlineJob(map[string]any{
 			"env": []any{map[string]any{"name": "A", "value": 1}},
 		}, nil),

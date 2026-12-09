@@ -212,7 +212,7 @@ func TestJobPodPolicy_NameListsAreExact(t *testing.T) {
 // TestJobPodPolicy_OtherNamesStillFail: an opt-in for one object or type does
 // not allow a different one.
 func TestJobPodPolicy_OtherNamesStillFail(t *testing.T) {
-	pvc := func(claim string) *dsl.PodTemplate {
+	pvc := func(claim string) *dsl.JobPodTemplate {
 		return inlineJob(nil, map[string]any{"volumes": []any{map[string]any{"name": "p", "persistentVolumeClaim": map[string]any{"claimName": claim}}}})
 	}
 	pvcPolicy := JobPodPolicy{AllowPersistentVolumeClaims: []string{"ci-main-go-cache"}}
@@ -223,7 +223,7 @@ func TestJobPodPolicy_OtherNamesStillFail(t *testing.T) {
 	assert.Equal(t, "podTemplate.spec.volumes[0].persistentVolumeClaim", pe.Violations[0].Path)
 	assert.Equal(t, `allowPersistentVolumeClaims: ["other-claim"]`, pe.Violations[0].Allow)
 
-	pull := func(name string) *dsl.PodTemplate {
+	pull := func(name string) *dsl.JobPodTemplate {
 		return inlineJob(nil, map[string]any{"imagePullSecrets": []any{map[string]any{"name": name}}})
 	}
 	pullPolicy := JobPodPolicy{AllowImagePullSecrets: []string{"regcred"}}
@@ -234,7 +234,7 @@ func TestJobPodPolicy_OtherNamesStillFail(t *testing.T) {
 	assert.Equal(t, "podTemplate.spec.imagePullSecrets[0]", pe.Violations[0].Path)
 	assert.Equal(t, `allowImagePullSecrets: ["other-cred"]`, pe.Violations[0].Allow)
 
-	vol := func(typ string, body map[string]any) *dsl.PodTemplate {
+	vol := func(typ string, body map[string]any) *dsl.JobPodTemplate {
 		return inlineJob(nil, map[string]any{"volumes": []any{map[string]any{"name": "v", typ: body}}})
 	}
 	typePolicy := JobPodPolicy{AllowVolumeTypes: []string{"csi"}}

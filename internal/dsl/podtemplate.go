@@ -30,7 +30,7 @@ var HostSupportedContainerFields = map[string]bool{
 // container field outside HostSupportedContainerFields. A securityContext (pod
 // or container level) pins only when it sets a field or value the host does
 // not honour (podSecurityNeedsKubernetes, containerSecurityNeedsKubernetes).
-func PodTemplateNeedsKubernetes(pt *PodTemplate) bool {
+func PodTemplateNeedsKubernetes(pt *JobPodTemplate) bool {
 	if pt == nil {
 		return false
 	}

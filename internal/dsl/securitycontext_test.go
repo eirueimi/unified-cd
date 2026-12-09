@@ -232,11 +232,11 @@ func TestContainerSecurityNeedsKubernetes(t *testing.T) {
 
 func TestHasSecurityContext(t *testing.T) {
 	assert.False(t, HasSecurityContext(nil))
-	assert.False(t, HasSecurityContext(&PodTemplate{}))
-	assert.False(t, HasSecurityContext(&PodTemplate{Spec: map[string]any{"containers": []any{map[string]any{"name": "a"}}}}))
-	assert.False(t, HasSecurityContext(&PodTemplate{Spec: map[string]any{"securityContext": map[string]any{}}}), "empty map is not a securityContext")
-	assert.True(t, HasSecurityContext(&PodTemplate{Spec: map[string]any{"securityContext": map[string]any{"runAsUser": 1}}}))
-	assert.True(t, HasSecurityContext(&PodTemplate{Spec: map[string]any{"containers": []any{
+	assert.False(t, HasSecurityContext(&JobPodTemplate{}))
+	assert.False(t, HasSecurityContext(&JobPodTemplate{Spec: map[string]any{"containers": []any{map[string]any{"name": "a"}}}}))
+	assert.False(t, HasSecurityContext(&JobPodTemplate{Spec: map[string]any{"securityContext": map[string]any{}}}), "empty map is not a securityContext")
+	assert.True(t, HasSecurityContext(&JobPodTemplate{Spec: map[string]any{"securityContext": map[string]any{"runAsUser": 1}}}))
+	assert.True(t, HasSecurityContext(&JobPodTemplate{Spec: map[string]any{"containers": []any{
 		map[string]any{"name": "a"},
 		map[string]any{"name": "b", "securityContext": map[string]any{"runAsUser": 1}},
 	}}}))

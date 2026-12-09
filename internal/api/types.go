@@ -280,7 +280,7 @@ type ClaimResponse struct {
 	SecretsNeeded []string          `json:"secretsNeeded"`
 	// FailFast removed
 	TimeoutMinutes float64          `json:"timeoutMinutes,omitempty"`
-	PodTemplate    *dsl.PodTemplate `json:"podTemplate,omitempty"`
+	PodTemplate    *dsl.JobPodTemplate `json:"podTemplate,omitempty"`
 	Native         bool             `json:"native,omitempty"`
 	// CleanWorkspace is the job's spec.cleanWorkspace. The agent ORs it with
 	// PodTemplate.CleanWorkspace to decide whether to wipe a volume used as

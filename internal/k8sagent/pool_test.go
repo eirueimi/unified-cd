@@ -16,8 +16,8 @@ import (
 // container runs the given image. Two calls with the same image are equal in
 // value but distinct in identity — exactly what poolKey must treat as "the
 // same pod shape".
-func inlineTemplate(image string) *dsl.PodTemplate {
-	return &dsl.PodTemplate{
+func inlineTemplate(image string) *dsl.JobPodTemplate {
+	return &dsl.JobPodTemplate{
 		Reuse: true,
 		Spec: map[string]any{
 			"containers": []any{
@@ -65,8 +65,8 @@ func TestPoolKey_DistinguishesNamedTemplateOverrides(t *testing.T) {
 			"containers": []any{map[string]any{"name": "job", "image": "golang:1.24-alpine"}},
 		}},
 	}
-	plain := &dsl.PodTemplate{Name: "golang", Reuse: true}
-	overridden := &dsl.PodTemplate{Name: "golang", Reuse: true, Override: &dsl.PodSpecPatch{
+	plain := &dsl.JobPodTemplate{Name: "golang", Reuse: true}
+	overridden := &dsl.JobPodTemplate{Name: "golang", Reuse: true, Override: &dsl.PodSpecPatch{
 		Containers: []map[string]any{{"name": "job", "image": "golang:1.23-alpine"}},
 	}}
 
@@ -91,7 +91,7 @@ func TestPoolKey_DistinguishesNamedFromUnnamed(t *testing.T) {
 			"containers": []any{map[string]any{"name": "job", "image": "golang:1.24-alpine"}},
 		}},
 	}
-	kNamed := poolKey("golang", agentTmpls, &dsl.PodTemplate{Name: "golang", Reuse: true}, "fallback:img", SidecarSpec{}, testShimImage)
+	kNamed := poolKey("golang", agentTmpls, &dsl.JobPodTemplate{Name: "golang", Reuse: true}, "fallback:img", SidecarSpec{}, testShimImage)
 	assert.NotEqual(t, kUnnamed, kNamed)
 }
 

@@ -39,7 +39,7 @@ func (f *secFakeRT) ImageUser(_ context.Context, image string) (string, error) {
 	return f.imageUsers[image], nil
 }
 
-func secPT(podSC map[string]any, containers ...map[string]any) *dsl.PodTemplate {
+func secPT(podSC map[string]any, containers ...map[string]any) *dsl.JobPodTemplate {
 	var cs []any
 	for _, c := range containers {
 		cs = append(cs, c)
@@ -48,7 +48,7 @@ func secPT(podSC map[string]any, containers ...map[string]any) *dsl.PodTemplate 
 	if podSC != nil {
 		spec["securityContext"] = podSC
 	}
-	return &dsl.PodTemplate{Spec: spec}
+	return &dsl.JobPodTemplate{Spec: spec}
 }
 
 func createdByImage(t *testing.T, f *podFakeRT, image string) crt.CreateSpec {

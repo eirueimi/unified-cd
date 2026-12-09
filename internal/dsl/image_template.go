@@ -87,7 +87,7 @@ func mapContainerImages(list []map[string]any, label string, fn func(string) (st
 	return out, changed, nil
 }
 
-func mapPodTemplateImages(pt *PodTemplate, fn func(string) (string, error)) (*PodTemplate, error) {
+func mapPodTemplateImages(pt *JobPodTemplate, fn func(string) (string, error)) (*JobPodTemplate, error) {
 	if pt == nil {
 		return nil, nil
 	}
@@ -142,7 +142,7 @@ func mapPodTemplateImages(pt *PodTemplate, fn func(string) (string, error)) (*Po
 // (containers, initContainers, override containers) expanded by ExpandImage.
 // pt is never mutated; only the parts that change are copied. Errors name the
 // container and the unexpanded image.
-func ExpandPodTemplateImages(pt *PodTemplate, params, vars map[string]string) (*PodTemplate, error) {
+func ExpandPodTemplateImages(pt *JobPodTemplate, params, vars map[string]string) (*JobPodTemplate, error) {
 	return mapPodTemplateImages(pt, func(img string) (string, error) {
 		return ExpandImage(img, params, vars)
 	})
@@ -151,7 +151,7 @@ func ExpandPodTemplateImages(pt *PodTemplate, params, vars map[string]string) (*
 // validatePodTemplateImages checks, at apply time, that every templated
 // container image parses as a Go template. Plain images are not checked here
 // (unchanged behaviour: the runtime validates them).
-func validatePodTemplateImages(pt *PodTemplate) error {
+func validatePodTemplateImages(pt *JobPodTemplate) error {
 	_, err := mapPodTemplateImages(pt, func(img string) (string, error) {
 		return img, ValidateImageTemplate(img)
 	})

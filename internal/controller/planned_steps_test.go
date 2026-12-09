@@ -104,7 +104,7 @@ spec:
 }
 
 func TestPlannedSteps_IncludesSidecars(t *testing.T) {
-	spec := dsl.Spec{PodTemplate: &dsl.PodTemplate{Spec: map[string]any{"containers": []any{
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{
 		map[string]any{"name": "job", "image": "golang"},
 		map[string]any{"name": "mysql", "image": "mysql:8"},
 	}}}}

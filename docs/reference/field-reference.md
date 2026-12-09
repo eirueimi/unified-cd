@@ -49,7 +49,7 @@
 | `metrics` | []MetricDef | no | Metrics are custom Prometheus metrics evaluated when the run finishes. |
 | `native` | boolean | no | Native opts the whole job into host-process execution (no claim pod, no podTemplate, no container: steps). Host agents only; the default (false) is the isolated pod model on both backends. |
 | `params` | Params | no | Params is optional: a job with no declared inputs/outputs omits it entirely (the common case — see examples/jobs/*.yaml). Validate does not require it, so the generated schema must not either (schemagen derives "required" from the absence of omitempty/pointer). |
-| `podTemplate` | PodTemplate | no |  |
+| `podTemplate` | JobPodTemplate | no |  |
 | `shell` | []string | no | Shell overrides the default interpreter argv for every step in this job that does not declare its own step-level shell:. Array-only (no scalar shorthand); the run: script is appended as the final argv element. See Step.Shell for the full resolution priority. |
 | `steps` | []StepEntry | yes | Steps is the main DAG of steps to execute. (failFast was removed — all started steps run to completion.) |
 | `timeoutMinutes` | number | no |  |
@@ -367,7 +367,7 @@ Job must be a git:// URI; unlike CallStep, it never references a registered job 
 | `name` | string | yes |  |
 | `type` | `string` \| `bool` \| `int` \| `artifact` | yes | "string", "bool", "int", "artifact" |
 
-### PodTemplate
+### JobPodTemplate
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|

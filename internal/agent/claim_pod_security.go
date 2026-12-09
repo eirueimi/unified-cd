@@ -15,7 +15,7 @@ import (
 )
 
 // podSecurityContext returns pt's pod-level securityContext map, or nil.
-func podSecurityContext(pt *dsl.PodTemplate) map[string]any {
+func podSecurityContext(pt *dsl.JobPodTemplate) map[string]any {
 	if pt == nil {
 		return nil
 	}
@@ -263,7 +263,7 @@ func (m *claimPodManager) agentWriteOwner() (string, bool) {
 // setsIdentity reports whether pt sets runAsUser, runAsGroup or fsGroup at pod
 // level, or runAsUser/runAsGroup on any container: the fields that make a job
 // care who owns its files.
-func setsIdentity(pt *dsl.PodTemplate) bool {
+func setsIdentity(pt *dsl.JobPodTemplate) bool {
 	has := func(sc map[string]any, keys ...string) bool {
 		for _, k := range keys {
 			if sc[k] != nil {

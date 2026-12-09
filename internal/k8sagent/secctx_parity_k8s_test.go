@@ -180,7 +180,7 @@ func TestSecCtx_K8s_PodRunAsNonRootBlocksInjectedRootContainers(t *testing.T) {
 
 	ns := newTestNamespace(t, client)
 	pm := NewPodManager(client, ns, paritycases.SecurityContextImage)
-	tpl := &dsl.PodTemplate{Spec: map[string]any{
+	tpl := &dsl.JobPodTemplate{Spec: map[string]any{
 		"securityContext": map[string]any{"runAsNonRoot": true},
 		"containers":      []any{map[string]any{"name": "job", "image": paritycases.SecurityContextImage}},
 	}}
@@ -222,7 +222,7 @@ func TestSecCtx_K8s_FreshEmptyDirRootWithFSGroup(t *testing.T) {
 
 	ns := newTestNamespace(t, client)
 	pm := NewPodManager(client, ns, paritycases.SecurityContextImage)
-	tpl := &dsl.PodTemplate{Spec: map[string]any{
+	tpl := &dsl.JobPodTemplate{Spec: map[string]any{
 		"securityContext": map[string]any{"runAsUser": 1000, "fsGroup": 4000},
 		"volumes":         []any{map[string]any{"name": "scratch", "emptyDir": map[string]any{}}},
 		"containers": []any{map[string]any{

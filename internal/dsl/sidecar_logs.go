@@ -26,7 +26,7 @@ func SidecarLogIndex(ordinal int) int { return SidecarLogIndexBase + ordinal }
 // declared order. The k-th name here maps to SidecarLogIndex(k). Nil-safe:
 // returns nil for a nil template, a template with no containers, or one whose
 // only container is "job".
-func SidecarContainerNames(pt *PodTemplate) []string {
+func SidecarContainerNames(pt *JobPodTemplate) []string {
 	if pt == nil {
 		return nil
 	}

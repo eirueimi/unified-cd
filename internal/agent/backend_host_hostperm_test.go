@@ -35,7 +35,7 @@ func (f *copyOutRT) CopyOut(_ context.Context, _ crt.ContainerHandle, containerP
 	return os.WriteFile(filepath.Join(hostPath, "from-pause.txt"), []byte("x"), 0o644)
 }
 
-func permPT(podSC map[string]any, containerSC map[string]any) *dsl.PodTemplate {
+func permPT(podSC map[string]any, containerSC map[string]any) *dsl.JobPodTemplate {
 	c := map[string]any{"name": "app", "image": "busybox"}
 	if containerSC != nil {
 		c["securityContext"] = containerSC
@@ -44,11 +44,11 @@ func permPT(podSC map[string]any, containerSC map[string]any) *dsl.PodTemplate {
 	if podSC != nil {
 		spec["securityContext"] = podSC
 	}
-	return &dsl.PodTemplate{Spec: spec}
+	return &dsl.JobPodTemplate{Spec: spec}
 }
 
 // podBackend returns an isolated hostBackend whose claim pod runs on rt.
-func podBackend(t *testing.T, a *Agent, rt crt.ContainerRuntime, pt *dsl.PodTemplate) (*hostBackend, string) {
+func podBackend(t *testing.T, a *Agent, rt crt.ContainerRuntime, pt *dsl.JobPodTemplate) (*hostBackend, string) {
 	t.Helper()
 	workDir := t.TempDir()
 	m := newClaimPodManager(rt, workDir, "/workspace", "pause:img", "runner:img", "/host/tools")

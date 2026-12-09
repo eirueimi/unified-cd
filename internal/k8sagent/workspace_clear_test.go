@@ -35,7 +35,7 @@ func (f *clearExec) ExecStepArgv(_ context.Context, _, _ string, _ []string, _, 
 	return 0, nil
 }
 
-func claimWithStep(tpl *dsl.PodTemplate) api.ClaimResponse {
+func claimWithStep(tpl *dsl.JobPodTemplate) api.ClaimResponse {
 	return api.ClaimResponse{RunID: "r1", PodTemplate: tpl, Stages: []api.ClaimStage{
 		{Step: &api.ClaimStep{Index: 0, StageIndex: 0, Name: "s", Run: "echo ok"}},
 	}}
@@ -47,7 +47,7 @@ func claimWithStep(tpl *dsl.PodTemplate) api.ClaimResponse {
 func TestClearReusedWorkspace_ClearsWithoutCleanWorkspaceSet(t *testing.T) {
 	ex := &clearExec{}
 	a := &K8sAgent{exec: ex}
-	c := claimWithStep(&dsl.PodTemplate{Reuse: true})
+	c := claimWithStep(&dsl.JobPodTemplate{Reuse: true})
 	if err := a.clearReusedWorkspace(context.Background(), "pod-1", c, "/workspace", nil); err != nil {
 		t.Fatalf("clear: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestClearReusedWorkspace_ClearsWithoutCleanWorkspaceSet(t *testing.T) {
 func TestClearReusedWorkspace_UsesTheConfiguredMountPath(t *testing.T) {
 	ex := &clearExec{}
 	a := &K8sAgent{exec: ex}
-	c := claimWithStep(&dsl.PodTemplate{Reuse: true, Workspace: &dsl.WorkspaceConfig{MountPath: "/work/dir"}})
+	c := claimWithStep(&dsl.JobPodTemplate{Reuse: true, Workspace: &dsl.WorkspaceConfig{MountPath: "/work/dir"}})
 	if err := a.clearReusedWorkspace(context.Background(), "pod-1", c, "/work/dir", nil); err != nil {
 		t.Fatalf("clear: %v", err)
 	}
@@ -84,7 +84,7 @@ func TestClearReusedWorkspace_FailureIsReported(t *testing.T) {
 		"exit code":  {exit: 1},
 	} {
 		a := &K8sAgent{exec: ex}
-		if err := a.clearReusedWorkspace(context.Background(), "pod-1", claimWithStep(&dsl.PodTemplate{Reuse: true}), "/workspace", nil); err == nil {
+		if err := a.clearReusedWorkspace(context.Background(), "pod-1", claimWithStep(&dsl.JobPodTemplate{Reuse: true}), "/workspace", nil); err == nil {
 			t.Fatalf("%s: want an error", name)
 		}
 	}
@@ -113,7 +113,7 @@ func TestExecuteRun_PooledPodClearFailureFailsRunAndDeletesPod(t *testing.T) {
 		exec:   ex,
 		pool:   pool,
 	}
-	c := claimWithStep(&dsl.PodTemplate{
+	c := claimWithStep(&dsl.JobPodTemplate{
 		Reuse: true, // CleanWorkspace deliberately unset
 		Spec: map[string]any{
 			"containers": []any{map[string]any{"name": "job", "image": "img"}},

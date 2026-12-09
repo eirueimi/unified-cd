@@ -207,7 +207,7 @@ func TestPool_CreatePoolPodGetsTheTemplateLimit(t *testing.T) {
 		"big": {WorkspaceSizeLimit: "100Gi", Spec: map[string]any{"containers": []any{map[string]any{"name": "job", "image": "x"}}}},
 	}}
 	_ = NewK8sAgent(cfg, nil, pm, nil, pool) // wires the pool's limit resolver
-	_, err := pool.createPoolPod(context.Background(), "run1", "k", cfg.PodTemplates, &dsl.PodTemplate{Name: "big", Reuse: true}, "img", SidecarSpec{}, "")
+	_, err := pool.createPoolPod(context.Background(), "run1", "k", cfg.PodTemplates, &dsl.JobPodTemplate{Name: "big", Reuse: true}, "img", SidecarSpec{}, "")
 	require.NoError(t, err)
 	pods, err := cs.CoreV1().Pods("default").List(context.Background(), metav1.ListOptions{})
 	require.NoError(t, err)
@@ -218,7 +218,7 @@ func TestPool_CreatePoolPodGetsTheTemplateLimit(t *testing.T) {
 }
 
 func TestPodTemplateNeedsKubernetes_NotAffectedByInjectedRequest(t *testing.T) {
-	pt := &dsl.PodTemplate{Spec: map[string]any{"containers": []any{map[string]any{"name": "job", "image": "x"}}}}
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{map[string]any{"name": "job", "image": "x"}}}}
 	require.False(t, dsl.PodTemplateNeedsKubernetes(pt))
 	// the agent-side injection works on the built pod, never on the job's template
 	p := limitFixturePod()

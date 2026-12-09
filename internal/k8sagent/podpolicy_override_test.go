@@ -33,12 +33,12 @@ func trustedTemplates() map[string]AgentPodTemplate {
 
 func TestJobPodPolicy_NamedTemplateUnaffected(t *testing.T) {
 	p := &JobPodPolicy{}
-	assert.NoError(t, p.CheckJobPodTemplate(trustedTemplates(), &dsl.PodTemplate{Name: "dind"}))
-	assert.NoError(t, p.CheckJobPodTemplate(trustedTemplates(), &dsl.PodTemplate{Name: "dind", Override: &dsl.PodSpecPatch{
+	assert.NoError(t, p.CheckJobPodTemplate(trustedTemplates(), &dsl.JobPodTemplate{Name: "dind"}))
+	assert.NoError(t, p.CheckJobPodTemplate(trustedTemplates(), &dsl.JobPodTemplate{Name: "dind", Override: &dsl.PodSpecPatch{
 		Containers: []map[string]any{{"name": "trivy", "image": "aquasec/trivy", "volumeMounts": []any{map[string]any{"name": "cache", "mountPath": "/c"}}}},
 	}}))
 	// Unknown template: left to BuildPod.
-	assert.NoError(t, p.CheckJobPodTemplate(trustedTemplates(), &dsl.PodTemplate{Name: "missing", Override: &dsl.PodSpecPatch{
+	assert.NoError(t, p.CheckJobPodTemplate(trustedTemplates(), &dsl.JobPodTemplate{Name: "missing", Override: &dsl.PodSpecPatch{
 		Containers: []map[string]any{{"name": "x", "image": "x", "securityContext": map[string]any{"privileged": true}}},
 	}}))
 }
@@ -55,7 +55,7 @@ func TestJobPodPolicy_OverrideContainerRules(t *testing.T) {
 			for k, v := range tc.container {
 				c[k] = v
 			}
-			tmpl := &dsl.PodTemplate{Name: "dind", Override: &dsl.PodSpecPatch{Containers: []map[string]any{c}}}
+			tmpl := &dsl.JobPodTemplate{Name: "dind", Override: &dsl.PodSpecPatch{Containers: []map[string]any{c}}}
 			pe := policyErr(t, JobPodPolicy{}, trustedTemplates(), tmpl)
 			require.NotNil(t, pe)
 			require.Len(t, pe.Violations, 1, "%v", pe.Violations)
@@ -70,7 +70,7 @@ func TestJobPodPolicy_OverrideContainerRules(t *testing.T) {
 }
 
 func TestJobPodPolicy_OverrideVolumes(t *testing.T) {
-	tmpl := &dsl.PodTemplate{Name: "dind", Override: &dsl.PodSpecPatch{
+	tmpl := &dsl.JobPodTemplate{Name: "dind", Override: &dsl.PodSpecPatch{
 		Volumes: []map[string]any{{"name": "cache", "hostPath": map[string]any{"path": "/var/lib"}}}, // replaces the template's emptyDir
 	}}
 	pe := policyErr(t, JobPodPolicy{}, trustedTemplates(), tmpl)
@@ -91,7 +91,7 @@ func TestJobPodPolicy_OverrideMountOfTemplateVolume(t *testing.T) {
 		{"creds", `allowSecrets: ["registry"]`, JobPodPolicy{AllowSecrets: []string{"registry"}}},
 	} {
 		t.Run(tc.volume, func(t *testing.T) {
-			tmpl := &dsl.PodTemplate{Name: "dind", Override: &dsl.PodSpecPatch{Containers: []map[string]any{
+			tmpl := &dsl.JobPodTemplate{Name: "dind", Override: &dsl.PodSpecPatch{Containers: []map[string]any{
 				{"name": "sneaky", "image": "alpine:3.20", "volumeMounts": []any{map[string]any{"name": tc.volume, "mountPath": "/m"}}},
 			}}}
 			pe := policyErr(t, JobPodPolicy{}, trustedTemplates(), tmpl)
@@ -109,7 +109,7 @@ func TestJobPodPolicy_OverrideMountOfTemplateVolume(t *testing.T) {
 // A patch volume that replaces a template volume is the one checked; the
 // template's original no longer exists in the Pod.
 func TestJobPodPolicy_OverrideReplacedTemplateVolumeIsNotLookedUp(t *testing.T) {
-	tmpl := &dsl.PodTemplate{Name: "dind", Override: &dsl.PodSpecPatch{
+	tmpl := &dsl.JobPodTemplate{Name: "dind", Override: &dsl.PodSpecPatch{
 		Volumes:    []map[string]any{{"name": "host-root", "emptyDir": map[string]any{}}},
 		Containers: []map[string]any{{"name": "c", "image": "alpine:3.20", "volumeMounts": []any{map[string]any{"name": "host-root", "mountPath": "/m"}}}},
 	}}
@@ -118,7 +118,7 @@ func TestJobPodPolicy_OverrideReplacedTemplateVolumeIsNotLookedUp(t *testing.T) 
 
 // The effective ServiceAccount of an override is the template's (spec §5.5).
 func TestJobPodPolicy_OverrideUsesTemplateServiceAccount(t *testing.T) {
-	tmpl := &dsl.PodTemplate{Name: "dind", Override: &dsl.PodSpecPatch{
+	tmpl := &dsl.JobPodTemplate{Name: "dind", Override: &dsl.PodSpecPatch{
 		Volumes: []map[string]any{{"name": "tok", "projected": map[string]any{"sources": []any{map[string]any{"serviceAccountToken": map[string]any{"path": "t"}}}}}},
 	}}
 	pe := policyErr(t, JobPodPolicy{}, trustedTemplates(), tmpl)
@@ -135,7 +135,7 @@ func TestJobPodPolicy_OverrideR7NothingAllows(t *testing.T) {
 		AllowSecrets: []string{"x"}, AllowServiceAccounts: []string{"default", "builder"}}
 	for _, name := range []string{sidecarTokenVolumeName} {
 		for _, field := range []string{"volumeMounts", "volumeDevices"} {
-			tmpl := &dsl.PodTemplate{Name: "dind", Override: &dsl.PodSpecPatch{Containers: []map[string]any{
+			tmpl := &dsl.JobPodTemplate{Name: "dind", Override: &dsl.PodSpecPatch{Containers: []map[string]any{
 				{"name": "thief", "image": "alpine:3.20", field: []any{map[string]any{"name": name, "mountPath": "/x", "devicePath": "/dev/x"}}},
 			}}}
 			pe := policyErr(t, all, trustedTemplates(), tmpl)

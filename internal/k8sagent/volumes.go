@@ -651,7 +651,7 @@ func (a *K8sAgent) removeOwnPod(ctx context.Context, runID, name string) {
 // workspaceMount is the container path of a claim's workspace, resolved the way
 // BuildPod resolves it (resolveWorkspaceConfig): a named agent template's
 // workspace.mountPath counts, overridden by the job's.
-func (a *K8sAgent) workspaceMount(pt *dsl.PodTemplate) string {
+func (a *K8sAgent) workspaceMount(pt *dsl.JobPodTemplate) string {
 	return workspaceMountOf(resolveWorkspaceConfig(a.cfg.PodTemplates, pt))
 }
 

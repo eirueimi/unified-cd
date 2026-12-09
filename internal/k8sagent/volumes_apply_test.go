@@ -659,8 +659,8 @@ func TestK8sPodPolicyRefusesANamedVolumesClaim(t *testing.T) {
 	a.applyVolumes(context.Background(), []api.DesiredVolume{vcfg("go-cache", "exclusive", "1Gi")})
 	a.cfg.JobPodPolicy.AllowPersistentVolumeClaims = []string{"agent1.go-cache", "other"}
 
-	tmpl := func(claim string) *dsl.PodTemplate {
-		return &dsl.PodTemplate{Spec: map[string]any{
+	tmpl := func(claim string) *dsl.JobPodTemplate {
+		return &dsl.JobPodTemplate{Spec: map[string]any{
 			"containers": []any{map[string]any{"name": "job", "image": "golang"}},
 			"volumes":    []any{map[string]any{"name": "p", "persistentVolumeClaim": map[string]any{"claimName": claim}}},
 		}}

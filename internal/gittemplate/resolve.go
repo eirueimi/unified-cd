@@ -309,7 +309,7 @@ func mergeContribution(spec *dsl.Spec, contrib podContribution) error {
 		return nil
 	}
 	if spec.PodTemplate == nil {
-		spec.PodTemplate = &dsl.PodTemplate{}
+		spec.PodTemplate = &dsl.JobPodTemplate{}
 	}
 	if spec.PodTemplate.Spec == nil {
 		spec.PodTemplate.Spec = map[string]any{}
@@ -321,7 +321,7 @@ func mergeContribution(spec *dsl.Spec, contrib podContribution) error {
 }
 
 // mergeDefs gap-fills named definition maps into pt.Spec[key].
-func mergeDefs(pt *dsl.PodTemplate, key string, defs []map[string]any) error {
+func mergeDefs(pt *dsl.JobPodTemplate, key string, defs []map[string]any) error {
 	if len(defs) == 0 {
 		return nil
 	}

@@ -17,7 +17,7 @@ func TestSidecarLogIndex_DistinctFromStepsAndSystem(t *testing.T) {
 }
 
 func TestSidecarContainerNames_SkipsJob_KeepsOrder(t *testing.T) {
-	pt := &PodTemplate{Spec: map[string]any{"containers": []any{
+	pt := &JobPodTemplate{Spec: map[string]any{"containers": []any{
 		map[string]any{"name": "job", "image": "golang"},
 		map[string]any{"name": "mysql", "image": "mysql:8"},
 		map[string]any{"name": "redis", "image": "redis:7"},
@@ -27,9 +27,9 @@ func TestSidecarContainerNames_SkipsJob_KeepsOrder(t *testing.T) {
 
 func TestSidecarContainerNames_NilAndEmpty(t *testing.T) {
 	assert.Nil(t, SidecarContainerNames(nil))
-	assert.Nil(t, SidecarContainerNames(&PodTemplate{}))
+	assert.Nil(t, SidecarContainerNames(&JobPodTemplate{}))
 	// A template with only the job container has no sidecars.
-	pt := &PodTemplate{Spec: map[string]any{"containers": []any{
+	pt := &JobPodTemplate{Spec: map[string]any{"containers": []any{
 		map[string]any{"name": "job", "image": "golang"},
 	}}}
 	assert.Nil(t, SidecarContainerNames(pt))

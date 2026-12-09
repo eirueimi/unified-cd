@@ -63,7 +63,7 @@ func TestJobPodPolicy_TablesClassifyEveryField(t *testing.T) {
 }
 
 // inlineJob is a podTemplate with one "job" container plus extra pod-level keys.
-func inlineJob(container map[string]any, pod map[string]any) *dsl.PodTemplate {
+func inlineJob(container map[string]any, pod map[string]any) *dsl.JobPodTemplate {
 	c := map[string]any{"name": "job", "image": "alpine:3.20"}
 	for k, v := range container {
 		c[k] = v
@@ -72,10 +72,10 @@ func inlineJob(container map[string]any, pod map[string]any) *dsl.PodTemplate {
 	for k, v := range pod {
 		spec[k] = v
 	}
-	return &dsl.PodTemplate{Spec: spec}
+	return &dsl.JobPodTemplate{Spec: spec}
 }
 
-func policyErr(t *testing.T, p JobPodPolicy, agentTmpls map[string]AgentPodTemplate, tmpl *dsl.PodTemplate) *JobPodPolicyError {
+func policyErr(t *testing.T, p JobPodPolicy, agentTmpls map[string]AgentPodTemplate, tmpl *dsl.JobPodTemplate) *JobPodPolicyError {
 	t.Helper()
 	err := p.CheckJobPodTemplate(agentTmpls, tmpl)
 	if err == nil {
@@ -104,11 +104,11 @@ func TestJobPodPolicy_BenignInlinePasses(t *testing.T) {
 func TestJobPodPolicy_NilAndDefaultPodPass(t *testing.T) {
 	p := &JobPodPolicy{}
 	assert.NoError(t, p.CheckJobPodTemplate(nil, nil))
-	assert.NoError(t, p.CheckJobPodTemplate(nil, &dsl.PodTemplate{Workspace: &dsl.WorkspaceConfig{MountPath: "/w"}}))
+	assert.NoError(t, p.CheckJobPodTemplate(nil, &dsl.JobPodTemplate{Workspace: &dsl.WorkspaceConfig{MountPath: "/w"}}))
 }
 
 func TestJobPodPolicy_DecodeErrorIsLeftToBuildPod(t *testing.T) {
-	tmpl := &dsl.PodTemplate{Spec: map[string]any{"containers": "not-a-list"}}
+	tmpl := &dsl.JobPodTemplate{Spec: map[string]any{"containers": "not-a-list"}}
 	assert.NoError(t, (&JobPodPolicy{}).CheckJobPodTemplate(nil, tmpl))
 }
 
@@ -161,7 +161,7 @@ func TestJobPodPolicy_SafeSysctlListIsPinned(t *testing.T) {
 }
 
 func TestJobPodPolicy_Sysctls(t *testing.T) {
-	sysctl := func(name string) *dsl.PodTemplate {
+	sysctl := func(name string) *dsl.JobPodTemplate {
 		return inlineJob(nil, map[string]any{"securityContext": map[string]any{
 			"sysctls": []any{map[string]any{"name": name, "value": "1"}}}})
 	}
