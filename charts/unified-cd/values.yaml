@@ -75,9 +75,13 @@ controller:
   # pods/get in that namespace to the controller's identity in that cluster
   # yourself.
   # The default kubernetesStoreCredentialPolicies entry allows the
-  # ServiceAccounts default, plus every agent.config.podTemplates.<name>.spec.
-  # serviceAccountName and agent.config.jobPodPolicy.allowServiceAccounts
-  # (sorted, de-duplicated). A kubernetesStoreCredentialPolicies list you supply
+  # ServiceAccounts default, plus every
+  # agent.config.podTemplatePolicy.allowServiceAccounts and
+  # agent.config.jobPodPolicy.allowServiceAccounts entry (sorted,
+  # de-duplicated). Named pod templates are kind: PodTemplate resources on the
+  # controller; agent.config.podTemplates is no longer supported and fails the
+  # render (see docs/operator-manual/migrations/
+  # 2026-12-09-controller-declared-pod-templates.md). A kubernetesStoreCredentialPolicies list you supply
   # REPLACES it entirely: include default and every other ServiceAccount and
   # namespace you need. The chart's policies name the first kubernetesClusters
   # entry without a kubeconfig; if you replace that list with none, the render

@@ -273,9 +273,14 @@ the agent reaches its own cluster with its ServiceAccount.
   the object store endpoint the controller advertises. The controller's
   `kubernetesStoreCredentialPolicies` is rendered with the controller, whether or not
   `bundledStores.enabled`. It allows the job namespace and the ServiceAccounts
-  `default`, every `agent.config.podTemplates.<name>.spec.serviceAccountName`
-  and every `agent.config.jobPodPolicy.allowServiceAccounts` entry (sorted,
-  de-duplicated). A `kubernetesStoreCredentialPolicies` list you set in
+  `default`, every `agent.config.podTemplatePolicy.allowServiceAccounts`
+  entry and every `agent.config.jobPodPolicy.allowServiceAccounts` entry
+  (sorted, de-duplicated). Named pod templates are `kind: PodTemplate`
+  resources declared on the controller, so a ServiceAccount a template uses
+  must be listed in `podTemplatePolicy.allowServiceAccounts`. Setting
+  `agent.config.podTemplates` fails the render; see
+  `docs/operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md`. A
+  `kubernetesStoreCredentialPolicies` list you set in
   `controller.config` **replaces** that one entirely: include `default` and
   every other ServiceAccount and namespace you need. A job Pod is allowed when
   any entry for its cluster lists its namespace and ServiceAccount.
