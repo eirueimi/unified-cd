@@ -104,6 +104,20 @@ func TestKubernetesOnlyReason_Table(t *testing.T) {
 		{"override without a name",
 			&JobPodTemplate{Override: &PodSpecPatch{Containers: []map[string]any{{"name": "x", "image": "y"}}}},
 			`podTemplate.override is set without podTemplate.name`},
+		{"volumes that is not a list", named("deploy", map[string]any{"volumes": "x"}),
+			`podTemplate "deploy" sets volumes`},
+		{"volume entry that is not a map", named("deploy", map[string]any{"volumes": []any{"x"}}),
+			`podTemplate "deploy" sets volumes[0]`},
+		{"nameless emptyDir volume", named("deploy", map[string]any{"volumes": []any{map[string]any{"emptyDir": map[string]any{}}}}),
+			`podTemplate "deploy" sets volumes[0].name`},
+		{"volumeMounts that is not a list",
+			named("deploy", map[string]any{"containers": []any{jobWith(map[string]any{"volumeMounts": "x"})}}),
+			`podTemplate "deploy" sets containers[job].volumeMounts`},
+		{"nameless mount of a nameless emptyDir",
+			named("deploy", map[string]any{
+				"volumes":    []any{map[string]any{"emptyDir": map[string]any{}}},
+				"containers": []any{jobWith(map[string]any{"volumeMounts": []any{map[string]any{"mountPath": "/c"}}})}}),
+			`podTemplate "deploy" sets volumes[0].name`},
 		{"a name without a snapshot is an empty base", &JobPodTemplate{Name: "deploy"}, ""},
 	}
 	for _, tc := range cases {

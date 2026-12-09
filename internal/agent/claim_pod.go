@@ -43,9 +43,12 @@ type containerDef struct {
 // Entrypoint/Args respectively (see the containerDef.Entrypoint/Args doc
 // comment); they are listed in dsl.HostSupportedContainerFields, so a
 // podTemplate that sets them is host-supported and is no longer forced onto
-// a Kubernetes agent by PodTemplateNeedsKubernetes. Other host-unsupported
-// fields (volumeMounts, ports, envFrom, ...) are logged
-// once per container and dropped.
+// a Kubernetes agent by PodTemplateNeedsKubernetes. volumeMounts is listed
+// there too, because the classifier treats a mount of an emptyDir volume as
+// host-portable; the host claim pod does not build those mounts yet (planned
+// for Task 14 of the PodTemplate resource work), so until then the field is
+// still logged and dropped here. Other host-unsupported fields (ports,
+// envFrom, ...) are logged once per container and dropped.
 func parseContainerDef(name string, c map[string]any) (containerDef, error) {
 	def := containerDef{Name: name}
 	def.Image, _ = c["image"].(string)

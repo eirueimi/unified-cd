@@ -89,8 +89,22 @@ func KubernetesOnlyReason(pt *JobPodTemplate) string {
 
 	for _, key := range slices.Sorted(maps.Keys(pod.Spec)) {
 		switch key {
-		case "containers", "volumes":
+		case "containers":
 			// Checked entry by entry below.
+		case "volumes":
+			// Checked entry by entry below; a shape the host cannot read is
+			// Kubernetes-only rather than silently ignored.
+			if raw := pod.Spec[key]; raw != nil {
+				list, ok := raw.([]any)
+				if !ok {
+					return base + " sets volumes"
+				}
+				for i, e := range list {
+					if _, ok := e.(map[string]any); !ok {
+						return fmt.Sprintf("%s sets volumes[%d]", base, i)
+					}
+				}
+			}
 		case "securityContext":
 			// Honoured in part: identity and fsGroup yes, the rest per the
 			// decision tables in securitycontext.go. A value that is not a map
@@ -115,8 +129,11 @@ func KubernetesOnlyReason(pt *JobPodTemplate) string {
 			emptyDirs[DefName(v)] = true
 		}
 	}
-	for _, v := range PodTemplateVolumes(pod) {
+	for i, v := range PodTemplateVolumes(pod) {
 		name := DefName(v)
+		if name == "" {
+			return fmt.Sprintf("%s sets volumes[%d].name", originOf(overrideVolumes, name), i)
+		}
 		if sub := volumeReason(v); sub != "" {
 			return originOf(overrideVolumes, name) + " sets volumes[" + name + "]" + sub
 		}
@@ -133,6 +150,11 @@ func KubernetesOnlyReason(pt *JobPodTemplate) string {
 				return origin + " sets containers[" + label + "]." + field
 			}
 			if field == "volumeMounts" {
+				if c[field] != nil {
+					if _, ok := c[field].([]any); !ok {
+						return origin + " sets containers[" + label + "].volumeMounts"
+					}
+				}
 				mounts, _ := c[field].([]any)
 				for _, raw := range mounts {
 					if !portableMount(raw, emptyDirs) {
