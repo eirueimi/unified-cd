@@ -127,6 +127,10 @@ func TestExport_RoundTripAllKindsParse(t *testing.T) {
 			if _, err := dsl.ParseAgentVolume(bytes.NewReader(b)); err != nil {
 				t.Errorf("%s: exported AgentVolume must re-parse with strict parser: %v", path, err)
 			}
+		case "PodTemplate":
+			if _, err := dsl.ParsePodTemplate(bytes.NewReader(b)); err != nil {
+				t.Errorf("%s: exported PodTemplate must re-parse with strict parser: %v", path, err)
+			}
 		default:
 			t.Errorf("%s: unrecognized kind %q", path, probe.Kind)
 			return nil
@@ -143,7 +147,7 @@ func TestExport_RoundTripAllKindsParse(t *testing.T) {
 	// a failure. That is how kind: Vars was dropped — silently, on the
 	// documented export -> commit -> AppSource migration path, leaving every
 	// global variable behind.
-	for _, kind := range []string{"Job", "Schedule", "WebhookReceiver", "GitCredential", "AppSource", "Vars", "AgentVolume"} {
+	for _, kind := range []string{"Job", "Schedule", "WebhookReceiver", "GitCredential", "AppSource", "Vars", "AgentVolume", "PodTemplate"} {
 		if parsed[kind] == 0 {
 			t.Errorf("expected at least one exported %s file, found none", kind)
 		}

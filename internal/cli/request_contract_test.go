@@ -75,6 +75,7 @@ var requestConstructors = map[string]int{
 	"authz.go":            1,
 	"bootstrap.go":        1,
 	"export.go":           1,
+	"podtemplate.go":      1,
 	"gitcredential.go":    2,
 	"jobs.go":             4,
 	"login.go":            3,
@@ -114,6 +115,7 @@ func contractRows(t *testing.T) []contractRow {
 	scYAML := write("sc.yaml", "apiVersion: unified-cd/v1\nkind: Schedule\nmetadata:\n  name: sc\nspec:\n  cron: \"* * * * *\"\n  job: hello\n")
 	varsYAML := write("vars.yaml", "apiVersion: unified-cd/v1\nkind: Vars\nmetadata:\n  name: v\nspec:\n  values:\n    A: b\n")
 	avYAML := write("av.yaml", "apiVersion: unified-cd/v1\nkind: AgentVolume\nmetadata:\n  name: av\nspec:\n  mode: shared\n  size: 1Gi\n")
+	ptYAML := write("pt.yaml", "apiVersion: unified-cd/v1\nkind: PodTemplate\nmetadata:\n  name: pt\nspec:\n  workspaceSizeLimit: 1Gi\n")
 	exportDir := filepath.Join(dir, "export")
 
 	// A real (tiny) artifact archive, so download exercises the whole command.
@@ -140,11 +142,12 @@ func contractRows(t *testing.T) []contractRow {
 		{name: "apply schedule", leaf: "apply", args: []string{"apply", "-f", scYAML}, want: []string{post + " /api/v1/schedules/"}},
 		{name: "apply vars", leaf: "apply", args: []string{"apply", "-f", varsYAML}, want: []string{post + " /api/v1/vars/"}},
 		{name: "apply agentvolume", leaf: "apply", args: []string{"apply", "-f", avYAML}, want: []string{post + " /api/v1/agent-volumes/"}},
+		{name: "apply podtemplate", leaf: "apply", args: []string{"apply", "-f", ptYAML}, want: []string{post + " /api/v1/pod-templates/"}},
 
 		// export: authenticated GETs of every exportable collection.
 		{name: "export", leaf: "export", args: []string{"export", "-o", exportDir}, want: []string{
 			get + " /api/v1/appsources", get + " /api/v1/jobs", get + " /api/v1/schedules",
-			get + " /api/v1/webhooks", get + " /api/v1/gitcredentials", get + " /api/v1/vars", get + " /api/v1/agent-volumes",
+			get + " /api/v1/webhooks", get + " /api/v1/gitcredentials", get + " /api/v1/vars", get + " /api/v1/agent-volumes", get + " /api/v1/pod-templates",
 		}},
 
 		// jobs
@@ -244,6 +247,9 @@ func contractRows(t *testing.T) []contractRow {
 			status: map[string]int{"POST /api/v1/appsources/a1/sync": 204}, want: []string{post + " /api/v1/appsources/a1/sync"}},
 		{name: "appsource list", leaf: "appsource list", args: []string{"appsource", "list"}, want: []string{get + " /api/v1/appsources"}},
 		{name: "appsource get", leaf: "appsource get", args: []string{"appsource", "get", "a1"}, want: []string{get + " /api/v1/appsources/a1"}},
+		{name: "podtemplate list", leaf: "podtemplate list", args: []string{"podtemplate", "list"}, want: []string{get + " /api/v1/pod-templates"}},
+		{name: "podtemplate get", leaf: "podtemplate get", args: []string{"podtemplate", "get", "p1"}, want: []string{get + " /api/v1/pod-templates/p1"}},
+		{name: "podtemplate delete", leaf: "podtemplate delete", args: []string{"podtemplate", "delete", "p1"}, want: []string{get + " /api/v1/pod-templates/p1", del + " /api/v1/pod-templates/p1"}},
 		{name: "appsource delete", leaf: "appsource delete", args: []string{"appsource", "delete", "a1"}, want: []string{del + " /api/v1/appsources/a1"}},
 
 		// bootstrap
@@ -336,7 +342,7 @@ var collectionSegments = map[string]bool{
 	"accounts": true, "agents": true, "jobs": true, "runs": true, "active": true, "schedules": true, "webhooks": true,
 	"gitcredentials": true, "appsources": true, "tokens": true, "secrets": true, "artifacts": true,
 	"approvals": true, "steps": true, "logs": true, "audit": true, "vars": true,
-	"agent-enrollments": true, "agent-enrollment-policies": true, "agent-volumes": true,
+	"agent-enrollments": true, "agent-enrollment-policies": true, "agent-volumes": true, "pod-templates": true,
 }
 
 func (c *contractTransport) RoundTrip(req *http.Request) (*http.Response, error) {

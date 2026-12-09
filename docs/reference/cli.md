@@ -60,7 +60,7 @@ unified-cli apply -f <file> [--dry-run]
       --dry-run        Validate the YAML locally without applying it to the server
 ```
 
-**Supported resource kinds:** `Job`, `Schedule`, `WebhookReceiver`, `GitCredential`, `AppSource`, `Vars`, `AgentVolume`
+**Supported resource kinds:** `Job`, `Schedule`, `WebhookReceiver`, `GitCredential`, `AppSource`, `Vars`, `AgentVolume`, `PodTemplate`
 
 Multi-document YAML (separated by `---`) is supported — all resources in the file are applied.
 
@@ -868,7 +868,7 @@ unified-cli artifact download run-abc123 cli-art --dest ./out
 ## export
 
 Export all resources (Jobs, Schedules, WebhookReceivers, GitCredentials,
-Vars, AgentVolumes, AppSources) as one YAML file per resource:
+Vars, AgentVolumes, PodTemplates, AppSources) as one YAML file per resource:
 
 ```bash
 unified-cli export -o ./exported/
@@ -878,7 +878,7 @@ unified-cli export -o ./exported/
   so the output directory can be committed to Git and pointed at by an
   AppSource `path` directly — re-importing reproduces the same names.
 - Non-Job kinds go under `schedules/`, `webhookreceivers/`,
-  `gitcredentials/`, `vars/`, `agent-volumes/`, `appsources/`.
+  `gitcredentials/`, `vars/`, `agent-volumes/`, `pod-templates/`, `appsources/`.
 - `--unmanaged-only` exports only resources not already managed by an
   AppSource (useful for migrating manually-applied resources to Git).
 - `--force` allows writing into a non-empty directory.
@@ -936,6 +936,58 @@ unified-cli appsource delete <name>
 
 Removes the AppSource. Jobs it previously synced are left in place (they are not
 pruned by deletion).
+
+---
+
+## podtemplate
+
+Manage PodTemplates, the named pod templates that jobs reference by name.
+Create/update one with `apply -f` (`kind: PodTemplate`); the commands below
+operate on existing ones.
+
+### podtemplate list
+
+```
+unified-cli podtemplate list
+```
+
+Lists registered PodTemplates with their class (`portable` or
+`kubernetes-only`) and last update time.
+
+```
+NAME   CLASS            UPDATED
+build  portable         2026-12-01 10:00:00
+gpu    kubernetes-only  2026-12-02 09:30:00
+```
+
+### podtemplate get
+
+```
+unified-cli podtemplate get <name>
+```
+
+Prints the PodTemplate as a `kind: PodTemplate` YAML document, followed by
+comment lines giving its class and reason, and how many applied jobs name it:
+
+```
+# class: kubernetes-only (<reason>)
+# used by 2 job(s)
+```
+
+### podtemplate delete
+
+```
+unified-cli podtemplate delete <name> [--yes]
+```
+
+Deletes a PodTemplate. If applied jobs still name it, the command exits
+non-zero without deleting, because each such job's next run would fail:
+
+```
+PodTemplate "gpu" is named by 2 applied job(s); their next run will fail with: PodTemplate "gpu" is not declared. Re-run with --yes to delete it anyway
+```
+
+Pass `--yes` to delete it anyway.
 
 ---
 
@@ -1380,5 +1432,6 @@ equivalents, and defaults — including `credentialFile`, which defaults to
 | `WebhookReceiver` | Webhook endpoint configuration |
 | `GitCredential` | Git authentication for private repos / template URIs |
 | `AppSource` | GitOps-style sync of job definitions from a Git repository |
+| `PodTemplate` | Named Kubernetes pod template that jobs reference by name |
 
 All resources use `apiVersion: unified-cd/v1`.
