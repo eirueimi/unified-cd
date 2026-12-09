@@ -556,6 +556,21 @@ func emptyDirManager(t *testing.T, f *podFakeRT) *claimPodManager {
 	return m
 }
 
+// With no emptyDir base the claim pod fails instead of falling back to a
+// directory beside the workspace, which workspace GC walks.
+func TestClaimPod_EmptyDirWithoutBaseFails(t *testing.T) {
+	f := &podFakeRT{}
+	work := t.TempDir()
+	m := newClaimPodManager(f, work, "/workspace", "pause:img", "runner:img", "")
+	err := m.Start(context.Background(), emptyDirTemplate(false))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "emptyDir")
+	entries, _ := os.ReadDir(filepath.Dir(work))
+	for _, e := range entries {
+		assert.False(t, strings.HasPrefix(e.Name(), ".ucd-emptydir-"), "no emptyDir root may be created beside the workspace: %s", e.Name())
+	}
+}
+
 func findMount(s crt.CreateSpec, containerPath string) (crt.Mount, bool) {
 	for _, mt := range s.Mounts {
 		if mt.ContainerPath == containerPath {

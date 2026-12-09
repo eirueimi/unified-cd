@@ -1202,9 +1202,15 @@ func (a *Agent) executeRunWith(ctx context.Context, c api.ClaimResponse, workDir
 		}
 		pod = newClaimPodManager(rt, workDir, hostNamedMountPath(pt), a.PauseImage, a.RunnerImage, a.ToolsDir)
 		pod.agentID = a.ID
-		if wsBase, wsErr := ResolveWorkspaceDir(a.WorkspaceDir); wsErr == nil {
-			pod.emptyDirBase = wsBase
+		// The emptyDir root lives beside the workspaces but outside the
+		// GC-walked working<N> directories, so the base must resolve; there is
+		// no fallback to a GC-walked directory.
+		wsBase, wsErr := ResolveWorkspaceDir(a.WorkspaceDir)
+		if wsErr != nil {
+			failClaim("workspace base directory could not be resolved", wsErr)
+			return
 		}
+		pod.emptyDirBase = wsBase
 		if len(c.Volumes) > 0 {
 			// workDir is already the root volume's directory if there is one,
 			// so only the other volumes are added as mounts.

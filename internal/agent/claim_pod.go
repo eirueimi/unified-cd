@@ -393,7 +393,8 @@ type claimPodManager struct {
 	toolsDir string
 
 	// emptyDirBase is the directory Start creates emptyDirRoot in (the agent's
-	// workspace base); empty means the parent of workDir. emptyDirRoot holds one
+	// workspace base); it must be set for a pod that declares an emptyDir, and
+	// Start fails when it is empty. emptyDirRoot holds one
 	// 0777 subdirectory per emptyDir volume of the podTemplate, bind-mounted into
 	// the containers that mount it. Start creates it (only when the pod declares
 	// an emptyDir) and closeAllLocked removes it, so a pooled pod keeps it, as an
@@ -503,9 +504,11 @@ func (m *claimPodManager) pauseEmptyDirMounts(names []string) []crt.Mount {
 // createEmptyDirs creates emptyDirRoot with one world-writable subdirectory per
 // name (Kubernetes emptyDir is 0777 too; fsGroup narrows ownership later).
 func (m *claimPodManager) createEmptyDirs(names []string) error {
+	// There is no fallback to a directory beside the workspace: that one is
+	// walked by workspace GC, which would delete a live emptyDir.
 	base := m.emptyDirBase
 	if base == "" {
-		base = filepath.Dir(m.workDir)
+		return fmt.Errorf("create emptyDir root: the agent's workspace base directory is unknown")
 	}
 	root, err := os.MkdirTemp(base, emptyDirPrefix)
 	if err != nil {
