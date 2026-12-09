@@ -2976,6 +2976,64 @@ func (p *Postgres) DeleteAgentVolume(ctx context.Context, name string) error {
 	return err
 }
 
+// UpsertPodTemplate creates or replaces a PodTemplate definition.
+func (p *Postgres) UpsertPodTemplate(ctx context.Context, name string, specJSON []byte) error {
+	const q = `INSERT INTO pod_templates(name, spec) VALUES ($1, $2)
+		ON CONFLICT (name) DO UPDATE SET spec = EXCLUDED.spec, updated_at = clock_timestamp();`
+	if _, err := p.pool.Exec(ctx, q, name, specJSON); err != nil {
+		return fmt.Errorf("upsert pod template %q: %w", name, err)
+	}
+	return nil
+}
+
+// ListPodTemplates returns all PodTemplate definitions ordered by name.
+func (p *Postgres) ListPodTemplates(ctx context.Context) ([]PodTemplateRecord, error) {
+	rows, err := p.pool.Query(ctx, `SELECT name, spec, updated_at FROM pod_templates ORDER BY name;`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PodTemplateRecord
+	for rows.Next() {
+		var v PodTemplateRecord
+		if err := rows.Scan(&v.Name, &v.Spec, &v.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// GetPodTemplate returns one PodTemplate definition, or (nil, nil) when absent.
+func (p *Postgres) GetPodTemplate(ctx context.Context, name string) (*PodTemplateRecord, error) {
+	var v PodTemplateRecord
+	err := p.pool.QueryRow(ctx, `SELECT name, spec, updated_at FROM pod_templates WHERE name = $1;`, name).
+		Scan(&v.Name, &v.Spec, &v.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get pod template %q: %w", name, err)
+	}
+	return &v, nil
+}
+
+// DeletePodTemplate deletes a PodTemplate definition; an absent one is not an error.
+func (p *Postgres) DeletePodTemplate(ctx context.Context, name string) error {
+	_, err := p.pool.Exec(ctx, `DELETE FROM pod_templates WHERE name = $1;`, name)
+	return err
+}
+
+// CountJobsUsingPodTemplate returns how many stored jobs reference the named PodTemplate.
+func (p *Postgres) CountJobsUsingPodTemplate(ctx context.Context, name string) (int, error) {
+	var n int
+	err := p.pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE spec->'podTemplate'->>'name' = $1;`, name).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count jobs using pod template %q: %w", name, err)
+	}
+	return n, nil
+}
+
 // CreateOIDCState saves the state of a web login. bindingHash is the SHA-256
 // (hex) of the nonce set as a cookie in the browser that started the login, and
 // pkceVerifier is the PKCE code verifier whose S256 challenge was sent to the

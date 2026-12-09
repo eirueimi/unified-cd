@@ -83,6 +83,8 @@ var schemaSentinels = []sentinel{
 	{version: 40, migration: "040_session_host_cookie", table: "sessions", column: "host_cookie"},
 	// Records whether the IdP verified the stored e-mail (case-insensitive matching only applies then).
 	{version: 41, migration: "041_account_email_verified", table: "accounts", column: "email_verified"},
+	// Named pod templates stored as a controller resource.
+	{version: 42, migration: "042_pod_templates", table: "pod_templates"},
 }
 
 // verifySchema cross-checks schema_migrations.version against the sentinel
