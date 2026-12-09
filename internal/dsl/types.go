@@ -35,8 +35,8 @@ type Spec struct {
 	// cancellation. Same structure as Steps. A finally step's `if:` defaults to
 	// always-run; use if: failure()/success() to filter. A finally step that
 	// fails marks the run Failed (after all finally steps run).
-	Finally        []StepEntry  `yaml:"finally,omitempty"`
-	TimeoutMinutes float64      `yaml:"timeoutMinutes,omitempty"`
+	Finally        []StepEntry     `yaml:"finally,omitempty"`
+	TimeoutMinutes float64         `yaml:"timeoutMinutes,omitempty"`
 	PodTemplate    *JobPodTemplate `yaml:"podTemplate,omitempty"`
 	// Native opts the whole job into host-process execution (no claim pod,
 	// no podTemplate, no container: steps). Host agents only; the default

@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/stretchr/testify/require"
 	"github.com/eirueimi/unified-cd/internal/dsl"
 	"github.com/eirueimi/unified-cd/internal/gittemplate"
+	"github.com/stretchr/testify/require"
 )
 
 // resolveToSpec resolves specJSON with the given fetcher and unmarshals the result.

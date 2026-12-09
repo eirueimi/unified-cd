@@ -100,13 +100,13 @@ func poolKey(templateName string, agentTmpls map[string]AgentPodTemplate, jobTmp
 // idle eviction. An unset limit leaves the key identical to poolKey's.
 func poolKeyWithLimit(templateName string, agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.JobPodTemplate, fallbackImage string, sidecar SidecarSpec, shimImage, workspaceLimit string) string {
 	type canonicalShape struct {
-		TemplateName   string            `json:"templateName"`
-		AgentTemplate  *AgentPodTemplate `json:"agentTemplate,omitempty"`
-		JobTemplate    *dsl.JobPodTemplate  `json:"jobTemplate,omitempty"`
-		FallbackImage  string            `json:"fallbackImage"`
-		Sidecar        SidecarSpec       `json:"sidecar"`
-		ShimImage      string            `json:"shimImage"`
-		WorkspaceLimit string            `json:"workspaceLimit,omitempty"`
+		TemplateName   string              `json:"templateName"`
+		AgentTemplate  *AgentPodTemplate   `json:"agentTemplate,omitempty"`
+		JobTemplate    *dsl.JobPodTemplate `json:"jobTemplate,omitempty"`
+		FallbackImage  string              `json:"fallbackImage"`
+		Sidecar        SidecarSpec         `json:"sidecar"`
+		ShimImage      string              `json:"shimImage"`
+		WorkspaceLimit string              `json:"workspaceLimit,omitempty"`
 	}
 	shape := canonicalShape{
 		TemplateName:   templateName,

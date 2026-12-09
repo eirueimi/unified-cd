@@ -67,8 +67,8 @@ func (f *podFakeRT) LastLogTime(_ context.Context, h crt.ContainerHandle) (time.
 	return f.logTimes[h.ID], nil
 }
 
-func (f *podFakeRT) Name() string                                  { return "fake" }
-func (f *podFakeRT) Available() bool                                { return true }
+func (f *podFakeRT) Name() string    { return "fake" }
+func (f *podFakeRT) Available() bool { return true }
 func (f *podFakeRT) Pull(_ context.Context, image string) error {
 	// A successful pull makes the image present, as on a real runtime.
 	if f.imageIDs == nil {
@@ -107,7 +107,7 @@ func (f *podFakeRT) Logs(context.Context, crt.ContainerHandle, io.Writer, io.Wri
 	return nil
 }
 func (f *podFakeRT) ExitCode(context.Context, crt.ContainerHandle) (int, error) { return 0, nil }
-func fmtID(i int) string { return "c" + string(rune('0'+i)) }
+func fmtID(i int) string                                                        { return "c" + string(rune('0'+i)) }
 
 func mysqlTemplate() *dsl.JobPodTemplate {
 	return &dsl.JobPodTemplate{Spec: map[string]any{
