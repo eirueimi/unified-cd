@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/eirueimi/unified-cd/internal/dsl"
 )
 
 func TestPodTemplateCRUD(t *testing.T) {
@@ -50,11 +53,17 @@ func TestCountJobsUsingPodTemplate(t *testing.T) {
 	pg := NewTestPostgres(t)
 	ctx := context.Background()
 
+	mk := func(s dsl.Spec) string {
+		b, err := json.Marshal(s)
+		require.NoError(t, err)
+		return string(b)
+	}
 	for name, spec := range map[string]string{
-		"j1": `{"podTemplate":{"name":"golang"}}`,
-		"j2": `{"podTemplate":{"name":"golang"}}`,
-		"j3": `{"podTemplate":{"name":"other"}}`,
-		"j4": `{}`,
+		"j1": mk(dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Name: "golang"}}),
+		"j2": mk(dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Name: "golang", Reuse: true}}),
+		"j3": mk(dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Name: "other"}}),
+		"j4": mk(dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{}}}}), // inline
+		"j5": mk(dsl.Spec{}),
 	} {
 		_, err := pg.pool.Exec(ctx, `INSERT INTO jobs(name, api_version, spec) VALUES ($1, 'v1', $2)`, name, spec)
 		require.NoError(t, err)

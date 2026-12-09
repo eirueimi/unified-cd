@@ -3025,9 +3025,11 @@ func (p *Postgres) DeletePodTemplate(ctx context.Context, name string) error {
 }
 
 // CountJobsUsingPodTemplate returns how many stored jobs reference the named PodTemplate.
+// dsl.Spec has no json tags, so jobs store the key as "PodTemplate"; the lowercase
+// form is matched too in case that ever changes.
 func (p *Postgres) CountJobsUsingPodTemplate(ctx context.Context, name string) (int, error) {
 	var n int
-	err := p.pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE spec->'podTemplate'->>'name' = $1;`, name).Scan(&n)
+	err := p.pool.QueryRow(ctx, `SELECT count(*) FROM jobs WHERE COALESCE(spec->'PodTemplate'->>'name', spec->'podTemplate'->>'name') = $1;`, name).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("count jobs using pod template %q: %w", name, err)
 	}
