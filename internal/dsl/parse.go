@@ -236,6 +236,13 @@ func (j *Job) Validate() error {
 	if pt := j.Spec.PodTemplate; pt != nil && pt.Name != "" && pt.Spec != nil {
 		return fmt.Errorf("podTemplate.name and podTemplate.spec cannot both be set; use podTemplate.override to patch a named template")
 	}
+	if pt := j.Spec.PodTemplate; pt != nil && pt.Name != "" {
+		// A PodTemplate resource name is a DNS-1123 label; anything else can
+		// never resolve, so fail at apply rather than at run creation.
+		if err := ValidateDNS1123Label(pt.Name); err != nil {
+			return fmt.Errorf("podTemplate.name is invalid: %w", err)
+		}
+	}
 	if err := validatePodTemplateSecurityContext(j.Spec.PodTemplate); err != nil {
 		return err
 	}

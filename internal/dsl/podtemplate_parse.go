@@ -71,7 +71,8 @@ func (t *PodTemplate) Validate() error {
 
 // validatePodTemplateReferences checks the rules that need the whole template:
 // no duplicate or reserved container names, no reserved volume names, and
-// every volumeMounts[].name refers to a declared volume.
+// every volumeMounts[].name refers to a declared volume. initContainers get
+// the reserved-name and volumeMounts checks too.
 func validatePodTemplateReferences(pt *JobPodTemplate) error {
 	seen := map[string]bool{}
 	for _, c := range PodTemplateContainers(pt) {
@@ -84,6 +85,12 @@ func validatePodTemplateReferences(pt *JobPodTemplate) error {
 		}
 		seen[name] = true
 	}
+	inits := podTemplateDefs(pt, "initContainers")
+	for _, c := range inits {
+		if name := DefName(c); IsForbiddenStepContainer(name) {
+			return fmt.Errorf("spec.template.initContainers: name %q is reserved", name)
+		}
+	}
 	declared := map[string]bool{}
 	for _, v := range PodTemplateVolumes(pt) {
 		name := DefName(v)
@@ -92,16 +99,21 @@ func validatePodTemplateReferences(pt *JobPodTemplate) error {
 		}
 		declared[name] = true
 	}
-	for _, c := range PodTemplateContainers(pt) {
-		mounts, _ := c["volumeMounts"].([]any)
-		for _, raw := range mounts {
-			m, ok := raw.(map[string]any)
-			if !ok {
-				continue
-			}
-			name := DefName(m)
-			if !declared[name] {
-				return fmt.Errorf("spec.template.containers[%s].volumeMounts: volume %q is not declared in spec.template.volumes", DefName(c), name)
+	for _, group := range []struct {
+		key  string
+		defs []map[string]any
+	}{{"containers", PodTemplateContainers(pt)}, {"initContainers", inits}} {
+		for _, c := range group.defs {
+			mounts, _ := c["volumeMounts"].([]any)
+			for _, raw := range mounts {
+				m, ok := raw.(map[string]any)
+				if !ok {
+					continue
+				}
+				name := DefName(m)
+				if !declared[name] {
+					return fmt.Errorf("spec.template.%s[%s].volumeMounts: volume %q is not declared in spec.template.volumes", group.key, DefName(c), name)
+				}
 			}
 		}
 	}

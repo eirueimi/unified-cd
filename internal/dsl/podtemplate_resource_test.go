@@ -68,6 +68,41 @@ func TestPodTemplate_Validate_Errors(t *testing.T) {
 	}
 }
 
+func TestPodTemplate_Validate_InitContainers(t *testing.T) {
+	withTemplate := func(tmpl string) string {
+		return "apiVersion: unified-cd/v1\nkind: PodTemplate\nmetadata:\n  name: t\nspec:\n  template:\n" + tmpl
+	}
+	cases := []struct {
+		name, yaml, want string
+	}{
+		{"reserved shim initContainer", withTemplate("    initContainers:\n      - {name: ucd-shim, image: a}\n"), `spec.template.initContainers: name "ucd-shim" is reserved`},
+		{"reserved sidecar initContainer", withTemplate("    initContainers:\n      - {name: unified-artifact, image: a}\n"), `spec.template.initContainers: name "unified-artifact" is reserved`},
+		{"undeclared initContainer mount", withTemplate("    initContainers:\n      - name: setup\n        image: a\n        volumeMounts: [{name: cache, mountPath: /cache}]\n"), `spec.template.initContainers[setup].volumeMounts: volume "cache" is not declared in spec.template.volumes`},
+		{"initContainer mounting the injected tools volume", withTemplate("    initContainers:\n      - name: setup\n        image: a\n        volumeMounts: [{name: ucd-tools, mountPath: /t}]\n"), `spec.template.initContainers[setup].volumeMounts: volume "ucd-tools" is not declared in spec.template.volumes`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := ParsePodTemplate(strings.NewReader(c.yaml))
+			require.ErrorContains(t, err, c.want)
+		})
+	}
+	ok := withTemplate("    volumes:\n      - {name: cache, emptyDir: {}}\n    initContainers:\n      - name: setup\n        image: a\n        volumeMounts: [{name: cache, mountPath: /cache}]\n")
+	_, err := ParsePodTemplate(strings.NewReader(ok))
+	require.NoError(t, err)
+}
+
+func TestJobValidate_PodTemplateName(t *testing.T) {
+	job := func(name string) string {
+		return "apiVersion: unified-cd/v1\nkind: Job\nmetadata: {name: x}\nspec:\n  podTemplate:\n    name: " + name + "\n  steps:\n    - {name: s, run: echo}\n"
+	}
+	for _, bad := range []string{`"Bad_Name"`, `"has space"`, `"-lead"`, `"` + strings.Repeat("a", 64) + `"`} {
+		_, err := Parse(strings.NewReader(job(bad)))
+		require.ErrorContains(t, err, "podTemplate.name", bad)
+	}
+	_, err := Parse(strings.NewReader(job("golang-1-24")))
+	require.NoError(t, err)
+}
+
 func TestPodTemplate_Validate_OversizedMessage(t *testing.T) {
 	pt := &PodTemplate{APIVersion: SupportedAPIVersion, Kind: "PodTemplate", Metadata: Metadata{Name: "t"},
 		Spec: PodTemplateSpec{Template: map[string]any{"x": strings.Repeat("x", 70000)}}}
