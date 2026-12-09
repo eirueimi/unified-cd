@@ -1,6 +1,6 @@
 # Authorization (RBAC and matrix permissions)
 
-unified-cd authorizes every human caller with a set of **permissions** drawn from a fixed catalogue of 30. The three roles — **admin**, **developer**, **viewer** — still exist and still work exactly as before, but they are now *named bundles* of permissions. For a single-team deployment nothing has to change: `roleMap` / `userMap` / `defaultRole` keep their meaning and produce one global role per caller.
+unified-cd authorizes every human caller with a set of **permissions** drawn from a fixed catalogue of 32. The three roles — **admin**, **developer**, **viewer** — still exist and still work exactly as before, but they are now *named bundles* of permissions. For a single-team deployment nothing has to change: `roleMap` / `userMap` / `defaultRole` keep their meaning and produce one global role per caller.
 
 To let several teams share one deployment without touching each other's jobs, add the optional `oidc.permissions` block. It grants permissions (individually or as role bundles) to OIDC groups and users, globally or **per job folder**, in the style of Jenkins' project-based matrix authorization. A folder is just a path prefix of the qualified job name: `team-a` covers `team-a/build` and `team-a/sub/build`.
 
@@ -8,7 +8,7 @@ Every route is classified: the API refuses an action the caller has no permissio
 
 ## Permission catalogue
 
-There are 30 permissions, written `<resource>.<verb>`. Nine are **folder-scopable**: they can be granted globally or on a folder and are checked against the job a request targets. Twenty-one are **global-only**: they can only be granted in `permissions.global` (or through a role).
+There are 32 permissions, written `<resource>.<verb>`. Nine are **folder-scopable**: they can be granted globally or on a folder and are checked against the job a request targets. Twenty-three are **global-only**: they can only be granted in `permissions.global` (or through a role).
 
 ### Folder-scopable (9)
 
@@ -36,6 +36,8 @@ There are 30 permissions, written `<resource>.<verb>`. Nine are **folder-scopabl
 | `vars.write` | Apply or delete a `Vars` manifest. | | | yes |
 | `agentvolume.read` | List `AgentVolume` manifests. | yes | yes | yes |
 | `agentvolume.write` | Apply or delete an `AgentVolume` manifest. | | | yes |
+| `podtemplate.read` | List and read `PodTemplate` manifests. | yes | yes | yes |
+| `podtemplate.write` | Apply or delete a `PodTemplate` manifest. | | | yes |
 | `account.manage` | Manage accounts (internal accounts and service accounts). | | | yes |
 | `serviceaccount.token` | Create, list and revoke personal access tokens of service accounts other than `admin`. A holder can mint PATs carrying any such account's grants, so this permission is effectively the union of all service-account grants. | | | yes |
 | `webhook.read` | List WebhookReceivers. | yes | yes | yes |
@@ -58,9 +60,9 @@ A role used anywhere a permission can be named expands to its bundle:
 
 | Bundle | Permissions |
 |---|---|
-| `viewer` | `job.read`, `vars.read`, `webhook.read`, `appsource.read`, `agent.read`, `agentvolume.read` |
+| `viewer` | `job.read`, `vars.read`, `webhook.read`, `appsource.read`, `agent.read`, `agentvolume.read`, `podtemplate.read` |
 | `developer` | `viewer` plus `job.configure`, `job.delete`, `run.trigger`, `run.replay`, `run.cancel`, `run.delete`, `run.approve`, `schedule.configure`, `secret.list`, `token.create` |
-| `admin` | all 30 (`authz.read` is only in this bundle) |
+| `admin` | all 32 (`authz.read` is only in this bundle) |
 
 A role resolved by `roleMap` / `userMap` / `defaultRole`, a PAT's `--role` ceiling and a role named in a service account's `permissions` are bundles; a role in `roleMap` / `userMap` / `defaultRole` is a *global* grant of its bundle. A bundle granted on a **folder** contributes only its folder-scopable members: `admin` on `team-a` means "every one of the nine folder-scopable permissions under `team-a/`", never `secret.write`.
 
@@ -85,6 +87,7 @@ A role resolved by `roleMap` / `userMap` / `defaultRole`, a PAT's `--role` ceili
 | `GET`/`POST`/`DELETE /api/v1/gitcredentials` | `gitcredential.read` / `gitcredential.write` / `gitcredential.write` | global |
 | `GET`/`POST`/`DELETE /api/v1/vars` | `vars.read` / `vars.write` / `vars.write` | global |
 | `GET`/`POST`/`DELETE /api/v1/agent-volumes` | `agentvolume.read` / `agentvolume.write` / `agentvolume.write` | global |
+| `GET`/`POST`/`DELETE /api/v1/pod-templates` | `podtemplate.read` / `podtemplate.write` / `podtemplate.write` | global |
 | `GET`/`POST`/`DELETE /api/v1/webhooks` | `webhook.read` / `webhook.write` / `webhook.write` | global |
 | `GET`/`POST`/`DELETE /api/v1/appsources`, `POST .../sync` | `appsource.read` / `appsource.write` | global |
 | `POST /api/v1/tokens` | `token.create` | global |

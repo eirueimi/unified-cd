@@ -8,7 +8,7 @@ import (
 
 func TestCatalogueHas30PermissionsInOrder(t *testing.T) {
 	all := All()
-	require.Len(t, all, 30)
+	require.Len(t, all, 32)
 	require.Equal(t, AccountManage, all[28])
 	require.Equal(t, ServiceAccountToken, all[29])
 	require.False(t, FolderScopable(AccountManage))
@@ -31,6 +31,8 @@ func TestCatalogueHas30PermissionsInOrder(t *testing.T) {
 	require.Equal(t, AgentEnroll, all[25])
 	require.Equal(t, AgentVolumeRead, all[26])
 	require.Equal(t, AgentVolumeWrite, all[27])
+	require.Equal(t, PodTemplateRead, all[30])
+	require.Equal(t, PodTemplateWrite, all[31])
 	require.False(t, FolderScopable(AgentEnroll))
 	require.Equal(t, JobRead, all[0])
 }
@@ -39,9 +41,11 @@ func TestBundles(t *testing.T) {
 	v, _ := Bundle("viewer")
 	d, _ := Bundle("developer")
 	a, _ := Bundle("admin")
-	require.ElementsMatch(t, []string{"agent.read", "agentvolume.read", "appsource.read", "job.read", "vars.read", "webhook.read"}, v.Names())
+	require.ElementsMatch(t, []string{"agent.read", "agentvolume.read", "appsource.read", "job.read", "podtemplate.read", "vars.read", "webhook.read"}, v.Names())
 	require.Equal(t, v, d.Intersect(v)) // developer is a superset of viewer
-	require.Len(t, d.Names(), 16)
+	require.Len(t, d.Names(), 17)
+	require.True(t, v.Has(PodTemplateRead))
+	require.False(t, d.Has(PodTemplateWrite))
 	require.Equal(t, AllSet(), a)
 	require.False(t, d.Has(AuthzRead))
 	require.False(t, d.Has(AgentEnroll))

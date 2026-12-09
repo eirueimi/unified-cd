@@ -111,6 +111,10 @@ var legacyNewRoutes = map[string]bool{
 	"POST /api/v1/agent-volumes":          true,
 	"GET /api/v1/agent-volumes":           true,
 	"DELETE /api/v1/agent-volumes/{name}": true,
+	"POST /api/v1/pod-templates":          true,
+	"GET /api/v1/pod-templates":           true,
+	"GET /api/v1/pod-templates/{name}":    true,
+	"DELETE /api/v1/pod-templates/{name}": true,
 }
 
 // isHumanRow reports whether a row is decided by a permission (as opposed to

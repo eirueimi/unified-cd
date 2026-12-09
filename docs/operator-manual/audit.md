@@ -38,6 +38,8 @@ recorded, allowed or denied, for the following actions. A **denied read** is rec
 | `vars.delete` | `DELETE /api/v1/vars/{name}` |
 | `agentvolume.apply` | `POST /api/v1/agent-volumes` |
 | `agentvolume.delete` | `DELETE /api/v1/agent-volumes/{name}` |
+| `podtemplate.apply` | `POST /api/v1/pod-templates` |
+| `podtemplate.delete` | `DELETE /api/v1/pod-templates/{name}` |
 | `schedule.apply` | `POST /api/v1/schedules` |
 | `schedule.delete` | `DELETE /api/v1/schedules/{name}` |
 | `appsource.apply` | `POST /api/v1/appsources` |

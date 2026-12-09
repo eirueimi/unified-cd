@@ -577,6 +577,25 @@ type AgentVolumeMeta struct {
 	UpdatedAt time.Time           `json:"updatedAt"`
 }
 
+// ---- pod templates ----
+
+// ApplyPodTemplateRequest is the request for registering or updating a PodTemplate manifest YAML.
+type ApplyPodTemplateRequest struct {
+	YAML string `json:"yaml"`
+}
+
+// PodTemplateMeta is the metadata for a PodTemplate manifest (for API
+// responses). Class and Reason are recomputed on every read; UsedByJobs is set
+// only when a single template is fetched by name.
+type PodTemplateMeta struct {
+	Name       string              `json:"name"`
+	Spec       dsl.PodTemplateSpec `json:"spec"`
+	Class      string              `json:"class"` // "portable" or "kubernetes-only"
+	Reason     string              `json:"reason,omitempty"`
+	UsedByJobs *int                `json:"usedByJobs,omitempty"`
+	UpdatedAt  time.Time           `json:"updatedAt"`
+}
+
 // ---- schedules ----
 
 // ApplyScheduleRequest is the request for registering or updating a Schedule YAML.
