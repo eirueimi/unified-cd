@@ -387,7 +387,8 @@ func (a *Agent) nativeRefusal() string {
 // agentCapabilities reports what this standard agent can execute: always
 // native (host process; Agent.capabilities drops it under DisableNative), plus container when a container runtime is present,
 // plus securitycontext when the startup probe showed that runtime honours a
-// claim's securityContext (secCtx; meaningless without a runtime).
+// claim's securityContext (secCtx; meaningless without a runtime), plus
+// podtemplate (named PodTemplate resources) whenever a runtime is present.
 func agentCapabilities(runtimeAvailable, secCtx bool) []string {
 	caps := []string{dsl.CapNative}
 	if runtimeAvailable {
@@ -395,6 +396,9 @@ func agentCapabilities(runtimeAvailable, secCtx bool) []string {
 		if secCtx {
 			caps = append(caps, dsl.CapSecurityContext)
 		}
+		// The claim carries the controller's snapshot of a named PodTemplate and
+		// the agent builds the pod from it, wherever a container runtime exists.
+		caps = append(caps, dsl.CapPodTemplate)
 	}
 	return caps
 }
@@ -1121,6 +1125,23 @@ func (a *Agent) executeRunWith(ctx context.Context, c api.ClaimResponse, workDir
 		return
 	}
 
+	// The pod this claim builds is the controller's snapshot of the named
+	// template with the job's override merged in. From here on the claim path
+	// uses pt and never c.PodTemplate for pod building. A native claim builds no
+	// pod, so its podTemplate is not inspected.
+	pt := c.PodTemplate
+	if !c.Native {
+		if err := dsl.CheckPodTemplateResolved(c.PodTemplate); err != nil {
+			a.failRun(ctx, c.RunID, err.Error())
+			return
+		}
+		pt = dsl.EffectivePodTemplate(c.PodTemplate)
+		if r := dsl.KubernetesOnlyReason(c.PodTemplate); r != "" {
+			a.failRun(ctx, c.RunID, "host agent cannot run this pod: "+r+"; the controller routes such runs to Kubernetes agents (is the controller older than this agent?)")
+			return
+		}
+	}
+
 	// workDir is where the run works, already resolved by runLoop: the volume's
 	// directory when a volume is mounted at the workspace root (that volume IS
 	// the workspace), the per-run directory otherwise. It is passed in rather
@@ -1144,7 +1165,7 @@ func (a *Agent) executeRunWith(ctx context.Context, c api.ClaimResponse, workDir
 	// The volumes mounted below the workspace root, for resolving artifact and
 	// cache paths: a native run reaches them through links, an isolated one
 	// through bind mounts, and both leave the workspace path itself empty.
-	containerRoot := hostNamedMountPath(c.PodTemplate)
+	containerRoot := hostNamedMountPath(pt)
 	if c.Native {
 		containerRoot = ""
 	}
@@ -1175,11 +1196,11 @@ func (a *Agent) executeRunWith(ctx context.Context, c api.ClaimResponse, workDir
 		// The injected primary "job" container is backed by RunnerImage — but
 		// only when the podTemplate doesn't supply its own "job" container.
 		// Guard the empty-image case with the same actionable reason.
-		if a.RunnerImage == "" && claimNeedsRunnerImage(c.PodTemplate) {
+		if a.RunnerImage == "" && claimNeedsRunnerImage(pt) {
 			a.failRun(ctx, c.RunID, `isolated job requires the agent's runner image to be configured (set --runner-image / config runnerImage), or supply a "job" container in the podTemplate, or mark the job native: true`)
 			return
 		}
-		pod = newClaimPodManager(rt, workDir, hostNamedMountPath(c.PodTemplate), a.PauseImage, a.RunnerImage, a.ToolsDir)
+		pod = newClaimPodManager(rt, workDir, hostNamedMountPath(pt), a.PauseImage, a.RunnerImage, a.ToolsDir)
 		pod.agentID = a.ID
 		if wsBase, wsErr := ResolveWorkspaceDir(a.WorkspaceDir); wsErr == nil {
 			pod.emptyDirBase = wsBase
@@ -1187,7 +1208,7 @@ func (a *Agent) executeRunWith(ctx context.Context, c api.ClaimResponse, workDir
 		if len(c.Volumes) > 0 {
 			// workDir is already the root volume's directory if there is one,
 			// so only the other volumes are added as mounts.
-			rootHost, extra, resolved, verr := isolatedVolumeMounts(hostNamedMountPath(c.PodTemplate), c.Volumes, a.Volumes)
+			rootHost, extra, resolved, verr := isolatedVolumeMounts(hostNamedMountPath(pt), c.Volumes, a.Volumes)
 			if verr != nil {
 				failClaim("volume mount failed", verr)
 				return
@@ -1214,7 +1235,7 @@ func (a *Agent) executeRunWith(ctx context.Context, c api.ClaimResponse, workDir
 			_ = a.Client.AppendLogBulk(ctx, a.ID, c.RunID, -1, reqs)
 		}
 		pod.maxMappedID = a.securityContextProbe().MaxMappedID // 0 = no limit (rootful, or the probe did not run)
-		defs, err := claimContainerDefs(c.PodTemplate, a.RunnerImage)
+		defs, err := claimContainerDefs(pt, a.RunnerImage)
 		if err != nil {
 			failClaim("claim pod construction failed", fmt.Errorf("claim pod: %w", err))
 			return
@@ -1257,7 +1278,7 @@ func (a *Agent) executeRunWith(ctx context.Context, c api.ClaimResponse, workDir
 		startD := a.podStartTimeout()
 		reused := false
 		if poolable {
-			podEff, err := dsl.ResolveSecurity(podSecurityContext(c.PodTemplate), nil)
+			podEff, err := dsl.ResolveSecurity(podSecurityContext(pt), nil)
 			if err != nil {
 				failClaim("claim pod construction failed", fmt.Errorf("claim pod: %w", err))
 				return
@@ -1267,7 +1288,7 @@ func (a *Agent) executeRunWith(ctx context.Context, c api.ClaimResponse, workDir
 			// those references resolve to now.
 			fp, err := hostPodFingerprint(hostPodFingerprintInput{
 				JobName: c.JobName, WorkDir: workDir, MountPath: pod.mountPath,
-				Defs: defs, EmptyDirs: podEmptyDirNames(c.PodTemplate), PodSecurity: podEff, ImageIDs: imageIDs,
+				Defs: defs, EmptyDirs: podEmptyDirNames(pt), PodSecurity: podEff, ImageIDs: imageIDs,
 				PauseImage: a.PauseImage, RunnerImage: a.RunnerImage, ToolsDir: a.ToolsDir,
 				MaxMappedID: pod.maxMappedID,
 			})
@@ -1286,7 +1307,7 @@ func (a *Agent) executeRunWith(ctx context.Context, c api.ClaimResponse, workDir
 				// emptied and before any step runs.
 				since, herr := m.sidecarLogBoundary(hitCtx)
 				if herr == nil {
-					herr = m.prepareReuse(hitCtx, c.PodTemplate)
+					herr = m.prepareReuse(hitCtx, pt)
 				}
 				cancelHit()
 				if herr == nil {
@@ -1305,7 +1326,7 @@ func (a *Agent) executeRunWith(ctx context.Context, c api.ClaimResponse, workDir
 		}
 		if !reused {
 			startCtx, cancelStart := context.WithTimeoutCause(wctx, startD, errStartTimeout)
-			serr := pod.Start(startCtx, c.PodTemplate)
+			serr := pod.Start(startCtx, pt)
 			timedOut = context.Cause(startCtx) == errStartTimeout
 			cancelStart()
 			if serr != nil {

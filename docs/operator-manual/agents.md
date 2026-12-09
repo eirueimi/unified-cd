@@ -414,7 +414,7 @@ as any other trigger.
 ## Capabilities and routing
 
 Alongside labels, every agent advertises a typed `capabilities` list —
-`native`, `container`, `pod` or `securitycontext` — describing what kind of step
+`native`, `container`, `pod`, `securitycontext` or `podtemplate` — describing what kind of step
 execution it can actually perform. Unlike labels (author-chosen, free-form topology tags),
 capabilities are auto-detected and self-reported by the agent at startup (and
 on every subsequent registration) — there is no admin flag or enrollment
@@ -427,8 +427,9 @@ author:
 | `container` | Can run a step inside an isolated container | Standard agent (when a container runtime — docker/podman/nerdctl — is detected), Kubernetes agent (always) |
 | `pod` | Can build a Kubernetes Pod | Kubernetes agent (always) |
 | `securitycontext` | Can honour a job's `securityContext` (`runAsUser`, `fsGroup`, ...) the way Kubernetes does | Standard agent, only when its startup probe passes (see [Job isolation notes](../reference/configuration.md#job-isolation-notes)). The controller adds it to every agent that advertises `pod`; the Kubernetes agent does not report it itself. |
+| `podtemplate` | Can build a pod from a named PodTemplate resource's controller snapshot | Standard agent, whenever a container runtime is detected. A job that names a PodTemplate is routed only to agents that advertise it. |
 
-The standard agent reports `["native"]`, or `["native", "container"]` once it
+The standard agent reports `["native"]`, or `["native", "container", "podtemplate"]` once it
 detects a container runtime at startup, plus `securitycontext` when its startup
 probe shows that runtime honours a `securityContext`. The Kubernetes agent reports
 `["pod", "container"]`.
