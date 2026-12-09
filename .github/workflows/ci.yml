@@ -381,10 +381,12 @@ jobs:
             --set-string agent.config.sidecarImage=unified-cd-artifact-sidecar:ci \
             --set-string agent.config.shimImage=unified-cd-k8s-agent:ci \
             --set-string agent.config.podImage=alpine/k8s:1.31.2 \
-            --set-string agent.config.podTemplates.builder.spec.serviceAccountName=ci-builder \
+            --set-string 'agent.config.podTemplatePolicy.allowServiceAccounts[0]=ci-builder' \
             --wait --timeout 10m
-          # The ServiceAccount the "builder" podTemplate runs job Pods under.
-          # The chart derives it into the controller's store-credential policy
+          # The ServiceAccount the "builder" PodTemplate (a controller resource,
+          # applied in the Assert step) runs job Pods under. The agent's
+          # podTemplatePolicy allows it, and the chart derives it into the
+          # controller's store-credential policy
           # (kubernetesStoreCredentialPolicies), so no controller.config is set
           # for it; the Assert step runs a job under it. The job namespace
           # exists once the install has finished.
@@ -519,8 +521,9 @@ jobs:
             || { echo "artifact 'out' is not listed for run $run_id"; cat artifacts.json; exit 1; }
 
           # A job under a non-default ServiceAccount, selected through the
-          # agent's "builder" podTemplate (agent.config.podTemplates, set at
-          # install). Its Pod only gets presigned URLs because the chart
+          # controller's "builder" PodTemplate resource (kind: PodTemplate,
+          # applied below; the agent's podTemplatePolicy allows ci-builder, set
+          # at install). Its Pod only gets presigned URLs because the chart
           # derived ci-builder into the store-credential policy; before that
           # derivation the sidecar was refused with 403. The same job saves a
           # cache and a second run restores it: another presign operation
@@ -551,6 +554,19 @@ jobs:
               exit 1
             fi
           }
+          jq -n --arg y 'apiVersion: unified-cd/v1
+          kind: PodTemplate
+          metadata:
+            name: builder
+          spec:
+            template:
+              serviceAccountName: ci-builder' '{yaml: $y}' > podtemplate-body.json
+          applied=""
+          for i in $(seq 1 10); do
+            api POST /api/v1/pod-templates -H 'Content-Type: application/json' -d @podtemplate-body.json -o /dev/null 2>/dev/null && { applied=1; break; }
+            sleep 2
+          done
+          [ -n "$applied" ] || { echo "applying the builder PodTemplate failed"; exit 1; }
           jq -n --arg y 'apiVersion: unified-cd/v1
           kind: Job
           metadata:
