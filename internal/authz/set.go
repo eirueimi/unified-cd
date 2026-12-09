@@ -3,7 +3,7 @@ package authz
 import "sort"
 
 // Set is a bit set of permissions; bit i is All()[i].
-type Set uint32
+type Set uint64
 
 // AllSet is the set holding every catalogue permission.
 func AllSet() Set { return Set(1)<<len(catalogue) - 1 }
