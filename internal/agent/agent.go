@@ -1267,7 +1267,7 @@ func (a *Agent) executeRunWith(ctx context.Context, c api.ClaimResponse, workDir
 			// those references resolve to now.
 			fp, err := hostPodFingerprint(hostPodFingerprintInput{
 				JobName: c.JobName, WorkDir: workDir, MountPath: pod.mountPath,
-				Defs: defs, PodSecurity: podEff, ImageIDs: imageIDs,
+				Defs: defs, EmptyDirs: podEmptyDirNames(c.PodTemplate), PodSecurity: podEff, ImageIDs: imageIDs,
 				PauseImage: a.PauseImage, RunnerImage: a.RunnerImage, ToolsDir: a.ToolsDir,
 				MaxMappedID: pod.maxMappedID,
 			})

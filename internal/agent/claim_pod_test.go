@@ -370,21 +370,19 @@ func TestClaimContainerDefs_DuplicateNameKeepsFirst(t *testing.T) {
 // container fields are ignored rather than rejected. This is exercised
 // through claimContainerDefs, the only remaining caller path once
 // namedContainerManager is retired in Task 7.
-func TestParseContainerDef_WarnsOnUnsupportedField(t *testing.T) {
+func TestParseContainerDef_UndeclaredVolumeMountErrors(t *testing.T) {
 	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{
 				"name":         "tools",
 				"image":        "node:20",
-				"volumeMounts": []any{map[string]any{"name": "x", "mountPath": "/x"}}, // unsupported: triggers WARN, not an error
+				"volumeMounts": []any{map[string]any{"name": "x", "mountPath": "/x"}},
 			},
 		},
 	}}
-	defs, err := claimContainerDefs(pt, "runner:img")
-	require.NoError(t, err)
-	require.Len(t, defs, 2)
-	assert.Equal(t, "tools", defs[0].Name)
-	assert.Equal(t, "node:20", defs[0].Image)
+	_, err := claimContainerDefs(pt, "runner:img")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is not an emptyDir volume")
 }
 
 // TestParseContainerDef_CommandAndArgsCarried is the regression test for the
@@ -634,9 +632,9 @@ func TestClaimPod_NonEmptyDirMountFails(t *testing.T) {
 	assert.Empty(t, f.created, "nothing is created for a rejected template")
 }
 
-func TestClaimPod_MountOfUndeclaredVolumeIsLeftToNamedVolumes(t *testing.T) {
-	// A mount whose name is not a podTemplate volume refers to a job named
-	// volume (spec.volumes); the claim pod adds no emptyDir bind for it.
+func TestClaimPod_MountOfUndeclaredVolumeFails(t *testing.T) {
+	// Job named volumes reach containers through claimPodManager.volumeMounts,
+	// never through a container's own volumeMounts, so this is a defensive error.
 	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{map[string]any{"name": "job", "image": "j", "volumeMounts": []any{
 			map[string]any{"name": "data", "mountPath": "/data"},
@@ -644,10 +642,36 @@ func TestClaimPod_MountOfUndeclaredVolumeIsLeftToNamedVolumes(t *testing.T) {
 	}}
 	f := &podFakeRT{}
 	m := emptyDirManager(t, f)
-	require.NoError(t, m.Start(context.Background(), pt))
-	assert.Empty(t, m.emptyDirRoot)
-	_, ok := findMount(f.created[1], "/data")
-	assert.False(t, ok)
+	err := m.Start(context.Background(), pt)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `volumeMount "data" is not an emptyDir volume`)
+	assert.Empty(t, f.created)
+}
+
+func TestClaimPod_UnhonouredMountKeysFail(t *testing.T) {
+	for name, mnt := range map[string]any{
+		"subPath":      map[string]any{"name": "cache", "mountPath": "/c", "subPath": "x"},
+		"readOnly str": map[string]any{"name": "cache", "mountPath": "/c", "readOnly": "true"},
+		"not a map":    "cache",
+	} {
+		t.Run(name, func(t *testing.T) {
+			pt := emptyDirTemplate(false)
+			pt.Spec["containers"].([]any)[0].(map[string]any)["volumeMounts"] = []any{mnt}
+			m := emptyDirManager(t, &podFakeRT{})
+			require.Error(t, m.Start(context.Background(), pt))
+		})
+	}
+}
+
+func TestClaimPod_EmptyDirRootIsPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits")
+	}
+	m := emptyDirManager(t, &podFakeRT{})
+	require.NoError(t, m.Start(context.Background(), emptyDirTemplate(false)))
+	fi, err := os.Stat(m.emptyDirRoot)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), fi.Mode().Perm())
 }
 
 func TestClaimPod_EmptyDirKeptWhenPooled(t *testing.T) {

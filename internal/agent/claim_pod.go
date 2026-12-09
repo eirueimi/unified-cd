@@ -66,9 +66,10 @@ const emptyDirPauseRoot = "/.ucd-emptydir"
 // podTemplate that sets them is host-supported and is no longer forced onto
 // a Kubernetes agent by PodTemplateNeedsKubernetes. volumeMounts is listed
 // there too: claimContainerDefs turns the mounts of the pod's emptyDir volumes
-// into containerDef.EmptyDirMounts, and a mount whose name is not a declared
-// volume refers to one of the job's named volumes (spec.volumes), which the
-// claim pod mounts separately. Other host-unsupported fields (ports,
+// into containerDef.EmptyDirMounts and rejects any other volumeMount (the
+// controller routes those jobs to Kubernetes agents). Job named volumes
+// (spec.volumes) reach containers through claimPodManager.volumeMounts, never
+// through a container's own volumeMounts. Other host-unsupported fields (ports,
 // envFrom, ...) are logged once per container and dropped.
 func parseContainerDef(name string, c map[string]any) (containerDef, error) {
 	def := containerDef{Name: name}
@@ -250,23 +251,21 @@ func podEmptyDirNames(pt *dsl.JobPodTemplate) []string {
 	return out
 }
 
-// emptyDirMountsOf extracts the container's mounts of emptyDir volumes. A mount
-// of a declared non-emptyDir volume is an error (the controller routes such jobs
-// to Kubernetes agents); a mount of an undeclared name refers to a job named
-// volume and is skipped here.
+// emptyDirMountsOf extracts the container's mounts of emptyDir volumes. Any
+// other mount is an error (defensive: the controller's classifier pins a mount
+// of a non-emptyDir or undeclared volume, a non-map entry, or one carrying keys
+// other than name/mountPath/readOnly to Kubernetes agents, so none reaches a
+// host agent).
 func emptyDirMountsOf(name string, c map[string]any, vols map[string]bool) ([]emptyDirMount, error) {
 	var out []emptyDirMount
 	mounts, _ := c["volumeMounts"].([]any)
 	for _, raw := range mounts {
 		m, ok := raw.(map[string]any)
 		if !ok {
-			continue
+			return nil, fmt.Errorf("container %q: volumeMount is not an object; the controller routes such jobs to Kubernetes agents", name)
 		}
 		vol, _ := m["name"].(string)
-		isEmptyDir, declared := vols[vol]
-		if !declared {
-			continue
-		}
+		isEmptyDir := vols[vol]
 		if !isEmptyDir {
 			return nil, fmt.Errorf("container %q: volumeMount %q is not an emptyDir volume; the controller routes such jobs to Kubernetes agents", name, vol)
 		}
@@ -274,7 +273,17 @@ func emptyDirMountsOf(name string, c map[string]any, vols map[string]bool) ([]em
 		if path == "" {
 			return nil, fmt.Errorf("container %q: volumeMount %q has no mountPath", name, vol)
 		}
-		ro, _ := m["readOnly"].(bool)
+		for k := range m {
+			if k != "name" && k != "mountPath" && k != "readOnly" {
+				return nil, fmt.Errorf("container %q: volumeMount %q sets %q, which the host agent does not honour; the controller routes such jobs to Kubernetes agents", name, vol, k)
+			}
+		}
+		ro := false
+		if rv, present := m["readOnly"]; present {
+			if ro, ok = rv.(bool); !ok {
+				return nil, fmt.Errorf("container %q: volumeMount %q readOnly must be a boolean", name, vol)
+			}
+		}
 		out = append(out, emptyDirMount{Volume: vol, MountPath: path, ReadOnly: ro})
 	}
 	return out, nil
@@ -503,10 +512,9 @@ func (m *claimPodManager) createEmptyDirs(names []string) error {
 		return fmt.Errorf("create emptyDir root: %w", err)
 	}
 	m.emptyDirRoot = root
-	// MkdirTemp makes it 0700; containers running as other users must traverse it.
-	if err := os.Chmod(root, 0o755); err != nil {
-		return fmt.Errorf("create emptyDir root: %w", err)
-	}
+	// The root stays 0700 (MkdirTemp): the volume directories below are
+	// world-writable, and the runtime bind-mounts them directly, so containers
+	// never traverse the root.
 	for _, n := range names {
 		if n != filepath.Base(n) || n == "." || n == ".." {
 			return fmt.Errorf("emptyDir volume name %q is not a valid directory name", n)

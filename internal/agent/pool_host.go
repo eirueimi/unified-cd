@@ -46,6 +46,7 @@ func reuseWithVolumes(c api.ClaimResponse) bool {
 type hostPodFingerprintInput struct {
 	JobName, WorkDir, MountPath string
 	Defs                        []containerDef // claimContainerDefs output, incl. Security
+	EmptyDirs                   []string       // every declared emptyDir, mounted or not
 	PodSecurity                 dsl.EffectiveSecurity
 	ImageIDs                    map[string]string // from pullClaimImages
 	PauseImage, RunnerImage     string

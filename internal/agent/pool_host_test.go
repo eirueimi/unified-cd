@@ -754,6 +754,10 @@ func TestHostPodFingerprint_EmptyDirNoHostPath(t *testing.T) {
 
 	other := emptyDirTemplate(false)
 	other.Spec["containers"].([]any)[0].(map[string]any)["volumeMounts"].([]any)[0].(map[string]any)["mountPath"] = "/elsewhere"
+	unmounted, _ := hostPodFingerprint(hostPodFingerprintInput{EmptyDirs: []string{"a"}})
+	none, _ := hostPodFingerprint(hostPodFingerprintInput{})
+	assert.NotEqual(t, none, unmounted, "a declared but unmounted emptyDir is part of the pod")
+
 	d1, _ := claimContainerDefs(pt, "runner")
 	d2, _ := claimContainerDefs(other, "runner")
 	fp1, _ := hostPodFingerprint(hostPodFingerprintInput{Defs: d1})
