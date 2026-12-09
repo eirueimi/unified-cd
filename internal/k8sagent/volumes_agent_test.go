@@ -520,7 +520,7 @@ func srcResolved() *dsl.ResolvedPodTemplate {
 
 // TestExecuteRun_AgentTemplateWorkspaceIsHonouredForVolumes: the pod, the
 // UNIFIED_VOLUME_* values, the backend's mount path and the cleanWorkspace wipe
-// must all agree on where the workspace is. A named agent template can set
+// must all agree on where the workspace is. A named PodTemplate's snapshot can set
 // workspace.mountPath; if the volume code looks only at the job's podTemplate it
 // mounts the volume under /src, tells the step /workspace, and wipes a directory
 // that is not the volume: the one deliberate way to destroy volume data

@@ -748,7 +748,7 @@ func TestBuildPod_SidecarTokenSurvivesAutomountDisabled(t *testing.T) {
 	assert.NotNil(t, sc.VolumeMounts)
 }
 
-// A Pod that names a ServiceAccount (operator agent template, or an inline
+// A Pod that names a ServiceAccount (a PodTemplate snapshot, or an inline
 // spec the policy allowed) keeps Kubernetes' default automount behaviour.
 func TestBuildPod_AutomountDefaultKeptWhenServiceAccountNamed(t *testing.T) {
 	for _, field := range []string{"serviceAccountName", "serviceAccount"} {

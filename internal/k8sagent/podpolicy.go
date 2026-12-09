@@ -15,7 +15,8 @@ import (
 
 // JobPodPolicy is the k8s-agent's opt-in list for the Pod fields a job's OWN
 // podTemplate content may use (an inline podTemplate.spec, an override patch).
-// Agent-side podTemplates are operator-written and never checked. The zero
+// A controller-declared PodTemplate is not checked here: podTemplatePolicy
+// checks the whole snapshot (podTemplatePolicy / checkSnapshot below). The zero
 // value is the most restrictive policy. See
 // docs/superpowers/specs/2026-10-26-k8s-job-pod-field-policy-design.md.
 type JobPodPolicy struct {
@@ -459,7 +460,7 @@ func (c *podPolicyChecker) checkPodSpec(spec *corev1.PodSpec, path string) {
 }
 
 // checkContainer applies spec §5.2. templateVolume resolves a mount name to an
-// agent template volume (override containers only; nil for an inline spec).
+// template volume of the snapshot (override containers only; nil for an inline spec).
 func (c *podPolicyChecker) checkContainer(ct *corev1.Container, path string, templateVolume func(name string) *corev1.Volume) {
 	p := c.p
 	subj := fmt.Sprintf("container %q", ct.Name)

@@ -720,7 +720,7 @@ func TestUniqueMountPath_ComparesTheContainerPathNotTheSpelling(t *testing.T) {
 	}{
 		{"relative and the absolute path it resolves to", "/workspace", ".cache", "/workspace/.cache", true},
 		{"in the other order", "/workspace", "/workspace/.cache", ".cache", true},
-		{"under a workspace an agent template moved", "/src", ".cache", "/src/.cache", true},
+		{"under a workspace a PodTemplate moved", "/src", ".cache", "/src/.cache", true},
 		{"relative path that only looks like the absolute one", "/src", ".cache", "/workspace/.cache", false},
 		{"different directories", "/workspace", ".cache", ".other", false},
 		{"unnormalised spellings", "/workspace", "a/../.cache", "./.cache/", true},

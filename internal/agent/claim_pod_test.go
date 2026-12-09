@@ -365,11 +365,11 @@ func TestClaimContainerDefs_DuplicateNameKeepsFirst(t *testing.T) {
 	assert.Equal(t, containerDef{Name: "job", Image: "runner:img"}, defs[1])
 }
 
-// TestParseContainerDef_WarnsOnUnsupportedField documents (via absence of a
-// panic/error — WARN is a log side effect) that unsupported podTemplate
-// container fields are ignored rather than rejected. This is exercised
-// through claimContainerDefs, the only remaining caller path once
-// namedContainerManager is retired in Task 7.
+// TestParseContainerDef_UndeclaredVolumeMountErrors: a container volumeMount
+// that does not name an emptyDir volume of the pod is an error, not something
+// dropped. It is exercised through claimContainerDefs, the path the claim pod
+// takes. (Fields the host does not honour at all never reach here: the claim is
+// refused earlier, see dsl.KubernetesOnlyReason.)
 func TestParseContainerDef_UndeclaredVolumeMountErrors(t *testing.T) {
 	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{

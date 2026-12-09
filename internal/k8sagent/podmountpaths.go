@@ -25,8 +25,9 @@ var sidecarProtectedDirs = []string{
 // /.ucd volume must never happen. The protected list is dsl.ProtectedMountDirs
 // plus sidecarProtectedDirs; no jobPodPolicy setting allows these paths.
 //
-// Only the JOB's own workspace.mountPath is checked: agent-side podTemplates
-// are operator-written and trusted. Every spec.volumes mountPath is first put
+// The workspace.mountPath checked here is the one the pod will use: the job's
+// own, or else the controller snapshot's (dsl.EffectivePodTemplate). A
+// controller-declared PodTemplate is not trusted. Every spec.volumes mountPath is first put
 // through the same normalisation the mount uses (backslashes are separators,
 // then Clean, then a relative path is joined under the workspace mount) and the
 // RESULT is checked, so no spelling of a protected path gets past. A path that
@@ -66,4 +67,23 @@ func CheckJobMountPaths(jobTmpl *dsl.JobPodTemplate, workspaceMount string, volu
 		return nil
 	}
 	return &JobPodPolicyError{Violations: vs}
+}
+
+// CheckClaimMountPaths is CheckJobMountPaths over a claim's podTemplate as the
+// agent received it. A workspace.mountPath that comes from the controller's
+// snapshot (the job sets none of its own) is refused as the PodTemplate's, so
+// the error names the template an operator has to fix instead of blaming the
+// job's own podTemplate; every other path is checked as the job's.
+func CheckClaimMountPaths(pt *dsl.JobPodTemplate, workspaceMount string, volumes []dsl.VolumeMount) error {
+	if pt != nil && pt.Name != "" && pt.Workspace == nil && pt.Resolved != nil &&
+		pt.Resolved.Workspace != nil && pt.Resolved.Workspace.MountPath != "" {
+		if err := dsl.CheckContainerMountPath(pt.Resolved.Workspace.MountPath, sidecarProtectedDirs...); err != nil {
+			return &JobPodPolicyError{
+				Policy:     policyPodTemplate,
+				Template:   pt.Name,
+				Violations: []PodPolicyViolation{{Path: "spec.workspace.mountPath", What: err.Error()}},
+			}
+		}
+	}
+	return CheckJobMountPaths(dsl.EffectivePodTemplate(pt), workspaceMount, volumes)
 }

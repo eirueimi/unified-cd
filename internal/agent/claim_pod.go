@@ -70,7 +70,8 @@ const emptyDirPauseRoot = "/.ucd-emptydir"
 // controller routes those jobs to Kubernetes agents). Job named volumes
 // (spec.volumes) reach containers through claimPodManager.volumeMounts, never
 // through a container's own volumeMounts. Other host-unsupported fields (ports,
-// envFrom, ...) are logged once per container and dropped.
+// envFrom, ...) never get here: the claim is refused first, because
+// dsl.KubernetesOnlyReason reports them (agent.go) and nothing is dropped.
 func parseContainerDef(name string, c map[string]any) (containerDef, error) {
 	def := containerDef{Name: name}
 	def.Image, _ = c["image"].(string)

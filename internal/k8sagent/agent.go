@@ -379,7 +379,7 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	}
 	// Job-chosen mount paths are mounted into the artifact sidecar too; no
 	// jobPodPolicy setting allows a path over its binaries or credentials.
-	if err := CheckJobMountPaths(dsl.EffectivePodTemplate(c.PodTemplate), a.workspaceMount(c.PodTemplate), c.Volumes); err != nil {
+	if err := CheckClaimMountPaths(c.PodTemplate, a.workspaceMount(c.PodTemplate), c.Volumes); err != nil {
 		a.failRun(ctx, c.RunID, err.Error())
 		return
 	}

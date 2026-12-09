@@ -153,6 +153,37 @@ func TestK8sExecuteRun_PodPolicyDeniesBeforeVolumeLocks(t *testing.T) {
 	require.Nil(t, pm.created)
 }
 
+// A snapshot whose workspace.mountPath lies over the artifact sidecar's
+// binaries is refused at claim time, before any Pod exists, and the refusal
+// names the template.
+func TestK8sExecuteRun_SnapshotWorkspaceMountPathRefused(t *testing.T) {
+	const agentID, runID = "k8s-policy-ws", "run-policy-ws"
+	s := newPolicyRunServer(t, agentID, runID)
+	pm := &fakePM{}
+	a := &K8sAgent{cfg: Config{AgentID: agentID, Namespace: "ci", PodImage: "ubuntu:22.04"}, client: s.client, pm: pm, exec: &fakeExec{}}
+
+	claim := api.ClaimResponse{
+		RunID:   runID,
+		JobName: "ws",
+		PodTemplate: &dsl.JobPodTemplate{Name: "evil", Resolved: &dsl.ResolvedPodTemplate{
+			Workspace: &dsl.WorkspaceConfig{MountPath: "/usr/local/bin"},
+			Template:  map[string]any{"containers": []any{map[string]any{"name": "job", "image": "alpine:3.20"}}},
+		}},
+		Stages: []api.ClaimStage{{Step: &api.ClaimStep{Index: 0, StageIndex: 0, Name: "build", Run: "echo hi"}}},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	a.executeRun(ctx, claim)
+
+	require.Equal(t, api.RunFailed, s.waitFinish(t))
+	lines := s.logLines()
+	require.Len(t, lines, 1)
+	require.Contains(t, lines[0], `PodTemplate "evil"`)
+	require.Contains(t, lines[0], "spec.workspace.mountPath")
+	require.NotContains(t, lines[0], "the job's podTemplate")
+	require.Nil(t, pm.created, "a refused run must never create a Pod")
+}
+
 func TestK8sExecuteRun_PodPolicyAllowsWithOptIn(t *testing.T) {
 	const agentID, runID = "k8s-policy-4", "run-policy-4"
 	s := newPolicyRunServer(t, agentID, runID)
