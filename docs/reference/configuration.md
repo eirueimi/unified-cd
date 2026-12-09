@@ -705,11 +705,11 @@ agentName: ci-main
 # What a controller-declared PodTemplate (kind: PodTemplate) may put in the Pod. Same keys and the
 # same most restrictive default as jobPodPolicy. The agent checks the whole template before it builds
 # the Pod and fails the run with "k8s: pod template policy: ..." otherwise. A service account listed
-# here is also added to the controller's object-store credential policy by the Helm chart. A service
-# account listed in allowServiceAccounts can be used by every job author (any job may name any
-# PodTemplate), so list only accounts every job author may use. Named pod
-# templates are no longer configured in this file: a "podTemplates:" key makes the agent refuse to
-# start (see operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md).
+# here is also added to the controller's object-store credential policy by the Helm chart, and can be
+# used by every job author (any job may name any PodTemplate), so list only accounts every job
+# author may use. Named pod templates are no longer configured in this file: a "podTemplates:" key
+# makes the agent refuse to start (see
+# operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md).
 # podTemplatePolicy:
 #   allowServiceAccounts: []        # e.g. [ci-deployer]
 #   allowSecrets: []

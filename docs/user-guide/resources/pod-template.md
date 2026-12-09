@@ -87,9 +87,9 @@ The job's `override` replaces a template container or volume with the same name,
 ### Do not put secrets in a template
 
 !!! warning "Template content is not secret"
-    Every holder of `podtemplate.read` (the viewer role and above) can read the whole template through the API and the Web UI. The controller also copies the template into the spec of every run that uses it, and anyone with `job.read` on the job can read that copy. The copy stays with the run for its retention, even after you edit or delete the template.
+    Every holder of `podtemplate.read` (the viewer role and above) can read the whole template through the API and the Web UI. The controller also copies the template into the spec of every run that uses it, and anyone with `job.read` on the job can read that copy. The copy stays in the run's stored spec for as long as the run exists, even after you edit or delete the template (runs are kept forever unless the operator sets `UNIFIED_RUN_RETENTION_DAYS`).
 
-    Never put a secret value in `env[].value`, or anywhere else in the template. Reference a Kubernetes Secret instead: `env[].valueFrom.secretKeyRef` or a Secret volume. Both are Kubernetes-only fields, and the agent's [`podTemplatePolicy`](../../operator-manual/kubernetes-integration.md#pod-template-policy) must allow the Secret (`allowSecrets`). Or use [unified-cd secrets](../secrets.md) in the job.
+    Never put a secret value in `env[].value`, or anywhere else in the template. Reference a Kubernetes Secret instead: `env[].valueFrom.secretKeyRef`, `envFrom[].secretRef` or a Secret volume. These are Kubernetes-only fields, and the [`podTemplatePolicy`](../../operator-manual/kubernetes-integration.md#pod-template-policy), which the agent operator sets, must allow the Secret (`allowSecrets`). Or use [unified-cd secrets](../secrets.md) in the job.
 
 ### Who may use a template, and what protects the cluster
 
