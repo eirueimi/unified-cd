@@ -192,7 +192,7 @@ func TestJobPodPolicy_UndecodableOrUnknownTemplateStillNeverBuildsAPod(t *testin
 	for name, tmpl := range cases {
 		t.Run(name, func(t *testing.T) {
 			policy := JobPodPolicy{}
-			require.NoError(t, policy.CheckJobPodTemplate(agentTmpls, tmpl))
+			require.NoError(t, policy.CheckJobPodTemplate(tmpl))
 			pod, err := BuildPod("run-1", "ci", agentTmpls, tmpl, "ubuntu:22.04", SidecarSpec{}, "", nil)
 			require.Error(t, err)
 			require.Nil(t, pod)

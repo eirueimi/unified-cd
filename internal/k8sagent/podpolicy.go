@@ -186,7 +186,8 @@ type PodPolicyViolation struct {
 	Path    string // job-facing path, e.g. podTemplate.spec.containers[1].securityContext.privileged
 	Subject string // e.g. `container "docker"`; may be empty
 	What    string // what the field does, e.g. "privileged: true"
-	Allow   string // jobPodPolicy setting that allows it, e.g. "allowPrivileged: true"; "" if none
+	Allow   string // policy setting that allows it, e.g. "allowPrivileged: true"; "" if none
+	Policy  string // config block holding Allow: "jobPodPolicy" (the default) or "podTemplatePolicy"
 }
 
 func (v PodPolicyViolation) String() string {
@@ -198,11 +199,25 @@ func (v PodPolicyViolation) String() string {
 	if v.Allow == "" {
 		return s + " (no k8s-agent setting allows this)"
 	}
-	return s + " (allow with jobPodPolicy." + v.Allow + " in the k8s-agent config)"
+	policy := v.Policy
+	if policy == "" {
+		policy = policyJobPod
+	}
+	return s + " (allow with " + policy + "." + v.Allow + " in the k8s-agent config)"
 }
 
-// JobPodPolicyError lists every violation in a claim's podTemplate (spec R5).
+// Names of the two policy blocks in the k8s-agent config.
+const (
+	policyJobPod      = "jobPodPolicy"
+	policyPodTemplate = "podTemplatePolicy"
+)
+
+// JobPodPolicyError lists every violation a policy found in a claim's
+// podTemplate (spec R5). Policy names the config block that refused it;
+// Template is the controller-declared PodTemplate's name for podTemplatePolicy.
 type JobPodPolicyError struct {
+	Policy     string // policyJobPod (also when empty) or policyPodTemplate
+	Template   string
 	Violations []PodPolicyViolation
 }
 
@@ -211,8 +226,13 @@ func (e *JobPodPolicyError) Error() string {
 	for i, v := range e.Violations {
 		parts[i] = v.String()
 	}
+	if e.Policy == policyPodTemplate {
+		return fmt.Sprintf("k8s: pod template policy: PodTemplate %q sets %d field(s) this agent does not allow: %s; "+
+			"see \"Pod template policy\" in docs/operator-manual/kubernetes-integration.md",
+			e.Template, len(e.Violations), strings.Join(parts, "; "))
+	}
 	return fmt.Sprintf("k8s: job pod policy: the job's podTemplate sets %d field(s) this agent does not allow: %s. "+
-		"Agent-side podTemplates (podTemplates: in the k8s-agent config) are not subject to this policy; "+
+		"Controller-declared PodTemplates are checked by podTemplatePolicy; "+
 		"see \"Job Pod field policy\" in docs/operator-manual/kubernetes-integration.md",
 		len(e.Violations), strings.Join(parts, "; "))
 }
@@ -220,10 +240,11 @@ func (e *JobPodPolicyError) Error() string {
 // CheckJobPodTemplate returns nil when every job-supplied Pod field in jobTmpl
 // is allowed by p, and otherwise a *JobPodPolicyError listing each refused
 // field. It inspects exactly what BuildPod consumes from jobTmpl: the inline
-// spec when no name is set, the override patch when one is. A decode error
-// returns nil so BuildPod reports it with its usual message (spec R4).
-func (p *JobPodPolicy) CheckJobPodTemplate(agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.JobPodTemplate) error {
-	return p.checkJobPodTemplate(agentTmpls, jobTmpl, nil)
+// spec when no name is set, the override patch (against the controller's
+// snapshot as base) when one is. A decode error returns nil so BuildPod
+// reports it with its usual message (spec R4).
+func (p *JobPodPolicy) CheckJobPodTemplate(jobTmpl *dsl.JobPodTemplate) error {
+	return p.checkJobPodTemplate(jobTmpl, nil)
 }
 
 // checkJobPodTemplate is CheckJobPodTemplate with one more rule: reserved says
@@ -233,20 +254,19 @@ func (p *JobPodPolicy) CheckJobPodTemplate(agentTmpls map[string]AgentPodTemplat
 // volumes are delivered by the controller, so this cannot be checked at startup
 // and is checked against the live set on every claim. A nil reserved reserves
 // nothing.
-func (p *JobPodPolicy) checkJobPodTemplate(agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.JobPodTemplate, reserved func(claim string) (string, bool)) error {
+//
+// A named template without a snapshot is not checked here: checkClaimPodPolicy
+// refuses it first.
+func (p *JobPodPolicy) checkJobPodTemplate(jobTmpl *dsl.JobPodTemplate, reserved func(claim string) (string, bool)) error {
 	if jobTmpl == nil {
 		return nil
 	}
 	switch {
 	case jobTmpl.Name != "":
-		if jobTmpl.Override == nil {
-			return nil // an unpatched operator template is trusted (spec R3)
+		if jobTmpl.Override == nil || jobTmpl.Resolved == nil {
+			return nil // an unpatched template is checked by podTemplatePolicy
 		}
-		at, ok := agentTmpls[jobTmpl.Name]
-		if !ok {
-			return nil // BuildPod reports the missing template
-		}
-		base, err := podSpecFromMap(at.Spec)
+		base, err := podSpecFromMap(jobTmpl.Resolved.Template)
 		if err != nil {
 			return nil // BuildPod reports it
 		}
@@ -256,11 +276,24 @@ func (p *JobPodPolicy) checkJobPodTemplate(agentTmpls map[string]AgentPodTemplat
 		if err != nil {
 			return nil
 		}
-		c := &podPolicyChecker{p: p, sa: effectiveServiceAccount(spec), reserved: reserved}
+		c := &podPolicyChecker{p: p, policy: policyJobPod, sa: effectiveServiceAccount(spec), reserved: reserved}
 		c.checkPodSpec(spec, "podTemplate.spec")
 		return c.result()
 	}
 	return nil
+}
+
+// checkSnapshot applies p, as the agent's podTemplatePolicy, to the whole of a
+// controller-declared template's PodSpec: nothing in it is trusted. A decode
+// error returns nil so BuildPod reports it.
+func (p *JobPodPolicy) checkSnapshot(name string, tmpl map[string]any, reserved func(claim string) (string, bool)) error {
+	spec, err := podSpecFromMap(tmpl)
+	if err != nil {
+		return nil
+	}
+	c := &podPolicyChecker{p: p, policy: policyPodTemplate, template: name, sa: effectiveServiceAccount(spec), reserved: reserved}
+	c.checkPodSpec(spec, fmt.Sprintf("PodTemplate %q.spec.template", name))
+	return c.result()
 }
 
 // checkOverride applies spec §5.6: patch volumes and containers are job
@@ -275,7 +308,7 @@ func (p *JobPodPolicy) checkOverride(base *corev1.PodSpec, patch *dsl.PodSpecPat
 	if err != nil {
 		return nil
 	}
-	c := &podPolicyChecker{p: p, sa: effectiveServiceAccount(base), reserved: reserved}
+	c := &podPolicyChecker{p: p, policy: policyJobPod, sa: effectiveServiceAccount(base), reserved: reserved}
 	replaced := map[string]bool{}
 	for _, v := range volumes {
 		replaced[v.Name] = true
@@ -308,8 +341,10 @@ func effectiveServiceAccount(spec *corev1.PodSpec) string {
 }
 
 type podPolicyChecker struct {
-	p  *JobPodPolicy
-	sa string // effective ServiceAccount of the Pod being checked
+	p        *JobPodPolicy
+	policy   string // policyJobPod or policyPodTemplate: which config block p is
+	template string // PodTemplate name, for policyPodTemplate
+	sa       string // effective ServiceAccount of the Pod being checked
 	// reserved reports a PVC claim name that is a named volume's (see
 	// checkJobPodTemplate); nil reserves nothing.
 	reserved   func(claim string) (string, bool)
@@ -317,14 +352,14 @@ type podPolicyChecker struct {
 }
 
 func (c *podPolicyChecker) deny(path, subject, what, allow string) {
-	c.violations = append(c.violations, PodPolicyViolation{Path: path, Subject: subject, What: what, Allow: allow})
+	c.violations = append(c.violations, PodPolicyViolation{Path: path, Subject: subject, What: what, Allow: allow, Policy: c.policy})
 }
 
 func (c *podPolicyChecker) result() error {
 	if len(c.violations) == 0 {
 		return nil
 	}
-	return &JobPodPolicyError{Violations: c.violations}
+	return &JobPodPolicyError{Policy: c.policy, Template: c.template, Violations: c.violations}
 }
 
 // jsonKeys returns the sorted top-level keys of v's JSON encoding: the fields
@@ -703,4 +738,21 @@ func (p JobPodPolicy) Summary() string {
 		return "none"
 	}
 	return strings.Join(parts, " ")
+}
+
+// checkClaimPodPolicy refuses a claim whose pod the agent's policies do not
+// allow. The order matters: the controller must have resolved a named
+// template; podTemplatePolicy then checks all of the snapshot (the operator's
+// template content is not trusted); jobPodPolicy last checks what the job
+// itself adds, the override against the snapshot as base or an inline spec.
+func (a *K8sAgent) checkClaimPodPolicy(pt *dsl.JobPodTemplate) error {
+	if err := dsl.CheckPodTemplateResolved(pt); err != nil {
+		return err
+	}
+	if pt != nil && pt.Name != "" {
+		if err := a.cfg.PodTemplatePolicy.checkSnapshot(pt.Name, pt.Resolved.Template, a.namedVolumeOfClaim); err != nil {
+			return err
+		}
+	}
+	return a.cfg.JobPodPolicy.checkJobPodTemplate(pt, a.namedVolumeOfClaim)
 }

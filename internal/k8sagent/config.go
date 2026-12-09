@@ -102,6 +102,10 @@ type Config struct {
 	// use beyond the always-allowed set; the zero value allows none of the
 	// gated categories. File-only (no environment variable). See podpolicy.go.
 	JobPodPolicy JobPodPolicy `yaml:"jobPodPolicy,omitempty"`
+	// PodTemplatePolicy lists the Pod fields a controller-declared PodTemplate
+	// may use. It has the same keys as jobPodPolicy and the same most-restrictive
+	// zero value: the operator of this agent decides what template content runs.
+	PodTemplatePolicy JobPodPolicy `yaml:"podTemplatePolicy,omitempty"`
 }
 
 // AgentPodTemplate is a Pod template defined in the agent configuration file.
@@ -218,37 +222,40 @@ func LoadConfig(configPath string) (Config, error) {
 	if err := rejectVolumesKey(configPath); err != nil {
 		return cfg, err
 	}
-	if err := rejectUnknownJobPodPolicyKeys(configPath); err != nil {
+	if err := rejectUnknownPolicyKeys(configPath, "jobPodPolicy"); err != nil {
+		return cfg, err
+	}
+	if err := rejectUnknownPolicyKeys(configPath, "podTemplatePolicy"); err != nil {
 		return cfg, err
 	}
 	return cfg, nil
 }
 
-// rejectUnknownJobPodPolicyKeys strictly decodes the jobPodPolicy block.
-// loadYAML is lenient, and a misspelled opt-in would otherwise vanish silently.
-func rejectUnknownJobPodPolicyKeys(path string) error {
+// rejectUnknownPolicyKeys strictly decodes the policy block under key
+// (jobPodPolicy or podTemplatePolicy). loadYAML is lenient, and a misspelled
+// opt-in would otherwise vanish silently.
+func rejectUnknownPolicyKeys(path, key string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
-	var raw struct {
-		JobPodPolicy yaml.Node `yaml:"jobPodPolicy"`
-	}
+	var raw map[string]yaml.Node
 	if err := yaml.Unmarshal(data, &raw); err != nil {
 		return fmt.Errorf("parse %s: %w", path, err)
 	}
-	if raw.JobPodPolicy.Kind == 0 {
+	node, ok := raw[key]
+	if !ok || node.Kind == 0 {
 		return nil
 	}
-	block, err := yaml.Marshal(&raw.JobPodPolicy)
+	block, err := yaml.Marshal(&node)
 	if err != nil {
-		return fmt.Errorf("%s: jobPodPolicy: %w", path, err)
+		return fmt.Errorf("%s: %s: %w", path, key, err)
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(block))
 	dec.KnownFields(true)
 	var p JobPodPolicy
 	if err := dec.Decode(&p); err != nil {
-		return fmt.Errorf("%s: jobPodPolicy: %w", path, err)
+		return fmt.Errorf("%s: %s: %w", path, key, err)
 	}
 	return nil
 }
@@ -541,6 +548,9 @@ func (c *Config) Validate() error {
 	}
 	if err := c.JobPodPolicy.validate(); err != nil {
 		return fmt.Errorf("jobPodPolicy: %w", err)
+	}
+	if err := c.PodTemplatePolicy.validate(); err != nil {
+		return fmt.Errorf("podTemplatePolicy: %w", err)
 	}
 	return nil
 }

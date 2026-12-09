@@ -75,9 +75,9 @@ func inlineJob(container map[string]any, pod map[string]any) *dsl.JobPodTemplate
 	return &dsl.JobPodTemplate{Spec: spec}
 }
 
-func policyErr(t *testing.T, p JobPodPolicy, agentTmpls map[string]AgentPodTemplate, tmpl *dsl.JobPodTemplate) *JobPodPolicyError {
+func policyErr(t *testing.T, p JobPodPolicy, tmpl *dsl.JobPodTemplate) *JobPodPolicyError {
 	t.Helper()
-	err := p.CheckJobPodTemplate(agentTmpls, tmpl)
+	err := p.CheckJobPodTemplate(tmpl)
 	if err == nil {
 		return nil
 	}
@@ -98,24 +98,24 @@ func TestJobPodPolicy_BenignInlinePasses(t *testing.T) {
 		"tolerations":     []any{map[string]any{"key": "ci", "operator": "Exists"}},
 		"volumes":         []any{map[string]any{"name": "scratch", "emptyDir": map[string]any{}}},
 	})
-	assert.NoError(t, (&JobPodPolicy{}).CheckJobPodTemplate(nil, tmpl))
+	assert.NoError(t, (&JobPodPolicy{}).CheckJobPodTemplate(tmpl))
 }
 
 func TestJobPodPolicy_NilAndDefaultPodPass(t *testing.T) {
 	p := &JobPodPolicy{}
-	assert.NoError(t, p.CheckJobPodTemplate(nil, nil))
-	assert.NoError(t, p.CheckJobPodTemplate(nil, &dsl.JobPodTemplate{Workspace: &dsl.WorkspaceConfig{MountPath: "/w"}}))
+	assert.NoError(t, p.CheckJobPodTemplate(nil))
+	assert.NoError(t, p.CheckJobPodTemplate(&dsl.JobPodTemplate{Workspace: &dsl.WorkspaceConfig{MountPath: "/w"}}))
 }
 
 func TestJobPodPolicy_DecodeErrorIsLeftToBuildPod(t *testing.T) {
 	tmpl := &dsl.JobPodTemplate{Spec: map[string]any{"containers": "not-a-list"}}
-	assert.NoError(t, (&JobPodPolicy{}).CheckJobPodTemplate(nil, tmpl))
+	assert.NoError(t, (&JobPodPolicy{}).CheckJobPodTemplate(tmpl))
 }
 
 func TestJobPodPolicy_ErrorShape(t *testing.T) {
 	tmpl := inlineJob(map[string]any{"securityContext": map[string]any{"privileged": true}},
 		map[string]any{"volumes": []any{map[string]any{"name": "root", "hostPath": map[string]any{"path": "/"}}}})
-	pe := policyErr(t, JobPodPolicy{}, nil, tmpl)
+	pe := policyErr(t, JobPodPolicy{}, tmpl)
 	require.NotNil(t, pe)
 	require.Len(t, pe.Violations, 2)
 	assert.Equal(t, "podTemplate.spec.containers[0].securityContext.privileged", pe.Violations[0].Path)
@@ -127,12 +127,12 @@ func TestJobPodPolicy_ErrorShape(t *testing.T) {
 	assert.Contains(t, msg, `(container "job"): privileged: true (allow with jobPodPolicy.allowPrivileged: true in the k8s-agent config)`)
 	assert.Contains(t, msg, `"Job Pod field policy" in docs/operator-manual/kubernetes-integration.md`)
 	// Deterministic: same input, same message.
-	assert.Equal(t, msg, policyErr(t, JobPodPolicy{}, nil, tmpl).Error())
+	assert.Equal(t, msg, policyErr(t, JobPodPolicy{}, tmpl).Error())
 }
 
 func TestJobPodPolicy_NeverAllowedSaysSo(t *testing.T) {
 	tmpl := inlineJob(map[string]any{"volumeMounts": []any{map[string]any{"name": sidecarTokenVolumeName, "mountPath": "/x"}}}, nil)
-	pe := policyErr(t, JobPodPolicy{}, nil, tmpl)
+	pe := policyErr(t, JobPodPolicy{}, tmpl)
 	require.NotNil(t, pe)
 	assert.Equal(t, "", pe.Violations[0].Allow)
 	assert.Contains(t, pe.Error(), "(no k8s-agent setting allows this)")
@@ -165,13 +165,13 @@ func TestJobPodPolicy_Sysctls(t *testing.T) {
 		return inlineJob(nil, map[string]any{"securityContext": map[string]any{
 			"sysctls": []any{map[string]any{"name": name, "value": "1"}}}})
 	}
-	assert.NoError(t, (&JobPodPolicy{}).CheckJobPodTemplate(nil, sysctl("net.ipv4.tcp_syncookies")))
-	pe := policyErr(t, JobPodPolicy{}, nil, sysctl("kernel.msgmax"))
+	assert.NoError(t, (&JobPodPolicy{}).CheckJobPodTemplate(sysctl("net.ipv4.tcp_syncookies")))
+	pe := policyErr(t, JobPodPolicy{}, sysctl("kernel.msgmax"))
 	require.NotNil(t, pe)
 	require.Len(t, pe.Violations, 1)
 	assert.Equal(t, "podTemplate.spec.securityContext.sysctls[0]", pe.Violations[0].Path)
 	assert.Equal(t, "allowPrivileged: true", pe.Violations[0].Allow)
-	assert.NoError(t, (&JobPodPolicy{AllowPrivileged: true}).CheckJobPodTemplate(nil, sysctl("kernel.msgmax")))
+	assert.NoError(t, (&JobPodPolicy{AllowPrivileged: true}).CheckJobPodTemplate(sysctl("kernel.msgmax")))
 }
 
 // dropEntry removes key from table for the duration of the test, to drive the
@@ -187,7 +187,7 @@ func dropEntry(t *testing.T, table map[string]fieldClass, key string) {
 func TestJobPodPolicy_UnclassifiedPodSpecKeyDenied(t *testing.T) {
 	dropEntry(t, podSpecFieldClass, "nodeSelector")
 	tmpl := inlineJob(nil, map[string]any{"nodeSelector": map[string]any{"pool": "ci"}})
-	pe := policyErr(t, JobPodPolicy{}, nil, tmpl)
+	pe := policyErr(t, JobPodPolicy{}, tmpl)
 	require.NotNil(t, pe)
 	require.Len(t, pe.Violations, 1)
 	assert.Equal(t, "podTemplate.spec.nodeSelector", pe.Violations[0].Path)
@@ -198,7 +198,7 @@ func TestJobPodPolicy_UnclassifiedPodSpecKeyDenied(t *testing.T) {
 func TestJobPodPolicy_UnclassifiedVolumeSourceDenied(t *testing.T) {
 	dropEntry(t, volumeSourceClass, "emptyDir")
 	tmpl := inlineJob(nil, map[string]any{"volumes": []any{map[string]any{"name": "scratch", "emptyDir": map[string]any{}}}})
-	pe := policyErr(t, JobPodPolicy{}, nil, tmpl)
+	pe := policyErr(t, JobPodPolicy{}, tmpl)
 	require.NotNil(t, pe)
 	require.Len(t, pe.Violations, 1)
 	assert.Equal(t, "podTemplate.spec.volumes[0].emptyDir", pe.Violations[0].Path)

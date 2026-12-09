@@ -516,6 +516,15 @@ func srcTemplate() map[string]AgentPodTemplate {
 	}}
 }
 
+// srcResolved is the controller snapshot of the same template, as a claim
+// carries it: the claim path refuses a named template without one.
+func srcResolved() *dsl.ResolvedPodTemplate {
+	return &dsl.ResolvedPodTemplate{
+		Workspace: &dsl.WorkspaceConfig{MountPath: "/src"},
+		Template:  map[string]any{"containers": []any{map[string]any{"name": "job", "image": "golang"}}},
+	}
+}
+
 // TestExecuteRun_AgentTemplateWorkspaceIsHonouredForVolumes: the pod, the
 // UNIFIED_VOLUME_* values, the backend's mount path and the cleanWorkspace wipe
 // must all agree on where the workspace is. A named agent template can set
@@ -530,7 +539,7 @@ func TestExecuteRun_AgentTemplateWorkspaceIsHonouredForVolumes(t *testing.T) {
 	f.a.exec = &podCapturingExec{inner: f.ex, onExec: func() { observed = f.createdPods(t) }}
 
 	c := f.claim([]dsl.VolumeMount{mount("unity-main", "", "."), mount("go-cache", "go-cache", ".cache")})
-	c.PodTemplate = &dsl.JobPodTemplate{Name: "golang"}
+	c.PodTemplate = &dsl.JobPodTemplate{Name: "golang", Resolved: srcResolved()}
 	c.CleanWorkspace = true
 	f.a.executeRun(context.Background(), c)
 	require.Equal(t, api.RunSucceeded, f.waitFinish(t))
@@ -602,7 +611,7 @@ func TestExecuteRun_RejectsAnAbsoluteMountPathThatIsTheWorkspace(t *testing.T) {
 		f := newVolFixture(t, []api.DesiredVolume{vcfg("unity-main", "exclusive", "1Gi")})
 		f.a.cfg.PodTemplates = srcTemplate()
 		c := f.claim([]dsl.VolumeMount{mount("unity-main", "", "/src")})
-		c.PodTemplate = &dsl.JobPodTemplate{Name: "golang"}
+		c.PodTemplate = &dsl.JobPodTemplate{Name: "golang", Resolved: srcResolved()}
 		f.a.executeRun(context.Background(), c)
 		assert.Equal(t, api.RunFailed, f.waitFinish(t))
 		assert.Contains(t, f.logText(), "is the workspace itself")

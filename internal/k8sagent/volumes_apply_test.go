@@ -665,10 +665,10 @@ func TestK8sPodPolicyRefusesANamedVolumesClaim(t *testing.T) {
 			"volumes":    []any{map[string]any{"name": "p", "persistentVolumeClaim": map[string]any{"claimName": claim}}},
 		}}
 	}
-	err := a.cfg.JobPodPolicy.checkJobPodTemplate(nil, tmpl("agent1.go-cache"), a.namedVolumeOfClaim)
+	err := a.cfg.JobPodPolicy.checkJobPodTemplate(tmpl("agent1.go-cache"), a.namedVolumeOfClaim)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `this agent's named volume "go-cache"; jobs reach it only through spec.volumes`)
-	assert.NoError(t, a.cfg.JobPodPolicy.checkJobPodTemplate(nil, tmpl("other"), a.namedVolumeOfClaim))
+	assert.NoError(t, a.cfg.JobPodPolicy.checkJobPodTemplate(tmpl("other"), a.namedVolumeOfClaim))
 }
 
 func TestK8sConfigRejectsVolumesKey(t *testing.T) {

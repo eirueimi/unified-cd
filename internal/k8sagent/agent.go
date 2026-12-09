@@ -363,17 +363,17 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 		a.failRun(ctx, c.RunID, fmt.Sprintf("k8s: step %q targets container %q, which is reserved for the agent (the artifact sidecar holds the object-store credentials; ucd-shim has exited before steps run); no step may run in it. Re-apply the job with container: %q or a podTemplate container", name, ctr, dsl.PrimaryContainerName))
 		return
 	}
-
-	// The job pod field policy (podpolicy.go). Checked before the pool, any
-	// volume lock and BuildPod: a reused pod is handed out without BuildPod,
+	// The pod policies (podpolicy.go): podTemplatePolicy on the controller's
+	// snapshot, jobPodPolicy on the job's own content. Checked before the pool,
+	// any volume lock and BuildPod: a reused pod is handed out without BuildPod,
 	// and a refused run must neither wait for nor take a volume.
-	if err := a.cfg.JobPodPolicy.checkJobPodTemplate(a.cfg.PodTemplates, c.PodTemplate, a.namedVolumeOfClaim); err != nil {
+	if err := a.checkClaimPodPolicy(c.PodTemplate); err != nil {
 		a.failRun(ctx, c.RunID, err.Error())
 		return
 	}
 	// Job-chosen mount paths are mounted into the artifact sidecar too; no
 	// jobPodPolicy setting allows a path over its binaries or credentials.
-	if err := CheckJobMountPaths(c.PodTemplate, a.workspaceMount(c.PodTemplate), c.Volumes); err != nil {
+	if err := CheckJobMountPaths(dsl.EffectivePodTemplate(c.PodTemplate), a.workspaceMount(c.PodTemplate), c.Volumes); err != nil {
 		a.failRun(ctx, c.RunID, err.Error())
 		return
 	}
