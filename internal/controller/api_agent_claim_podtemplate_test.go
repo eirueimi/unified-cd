@@ -51,6 +51,38 @@ func TestClaim_PodTemplateResolvedDelivered(t *testing.T) {
 	assert.Equal(t, "busybox", resp.PodTemplate.Override.Containers[0]["image"])
 }
 
+// The claim handler's wire JSON carries the snapshot under podTemplate.resolved:
+// the cross-part contract both agents decode. Pinned on the marshalled HTTP
+// response, not on the Go struct buildClaimResponse returns.
+func TestClaimHandler_PodTemplateResolvedJSONKey(t *testing.T) {
+	s, pg := newTestServer(t)
+	putPodTemplate(t, pg, "golang", map[string]any{"containers": jobContainers("golang:1.24")})
+	putNamedJob(t, pg, "wirejob", "golang", nil)
+	triggerAndQueue(t, s, "wirejob")
+	_, err := pg.TransitionPendingToQueued(t.Context(), 10)
+	require.NoError(t, err)
+
+	token := issueAgentAccessForTest(t, pg, "a1", nil, nil)
+	body, _ := json.Marshal(api.ClaimRequest{Capabilities: []string{"native", "container", "podtemplate"}})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/a1/claim?timeout=2s", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &raw))
+	pt, ok := raw["podTemplate"].(map[string]any)
+	require.True(t, ok, "claim response must carry a podTemplate object: %s", rec.Body.String())
+	assert.Equal(t, "golang", pt["name"])
+	resolved, ok := pt["resolved"].(map[string]any)
+	require.True(t, ok, "podTemplate must carry the snapshot under the key resolved: %s", rec.Body.String())
+	tmpl, ok := resolved["template"].(map[string]any)
+	require.True(t, ok, "resolved must carry the template: %v", resolved)
+	assert.NotEmpty(t, tmpl["containers"])
+}
+
 // A run that names a PodTemplate requires the podtemplate capability: an agent
 // advertising only [native container] gets nothing, one with podtemplate added
 // gets the run.
