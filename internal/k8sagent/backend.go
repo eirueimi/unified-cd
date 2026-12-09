@@ -124,9 +124,9 @@ type k8sBackend struct {
 	a       *K8sAgent
 	runID   string
 	podName string
-	// tmplName is the claim agent pod template name ("" for none); it picks
+	// podTmpl is the claim's podTemplate (nil for none); its snapshot picks
 	// the workspaceSizeLimit explainPodLoss names in its hint.
-	tmplName string
+	podTmpl *dsl.JobPodTemplate
 	// jobName is the claim's qualified job name (e.g. "team-a/build"), passed
 	// as the sidecar's --job flag on every cache restore/save exec so cache
 	// entries stay namespaced per job (mirrors hostBackend.jobName).

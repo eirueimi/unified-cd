@@ -36,8 +36,8 @@ func TestJobPodPolicy_NamedTemplateUnaffected(t *testing.T) {
 	assert.NoError(t, p.CheckJobPodTemplate(&dsl.JobPodTemplate{Name: "dind", Resolved: trustedResolved(), Override: &dsl.PodSpecPatch{
 		Containers: []map[string]any{{"name": "trivy", "image": "aquasec/trivy", "volumeMounts": []any{map[string]any{"name": "cache", "mountPath": "/c"}}}},
 	}}))
-	// Unknown or unresolved template: refused earlier by checkClaimPodPolicy.
-	assert.NoError(t, p.CheckJobPodTemplate(&dsl.JobPodTemplate{Name: "missing", Override: &dsl.PodSpecPatch{
+	// An unresolved template is an error here too (fail closed), not a pass.
+	assert.Error(t, p.CheckJobPodTemplate(&dsl.JobPodTemplate{Name: "missing", Override: &dsl.PodSpecPatch{
 		Containers: []map[string]any{{"name": "x", "image": "x", "securityContext": map[string]any{"privileged": true}}},
 	}}))
 }
@@ -97,7 +97,7 @@ func TestJobPodPolicy_OverrideMountOfTemplateVolume(t *testing.T) {
 			require.NotNil(t, pe)
 			require.Len(t, pe.Violations, 1)
 			assert.Equal(t, "podTemplate.override.containers[0].volumeMounts[0]", pe.Violations[0].Path)
-			assert.Contains(t, pe.Violations[0].What, `mounts agent template volume "`+tc.volume+`", which is `)
+			assert.Contains(t, pe.Violations[0].What, `mounts template volume "`+tc.volume+`", which is `)
 			assert.Equal(t, tc.allow, pe.Violations[0].Allow)
 			fix := tc.fix
 			assert.NoError(t, fix.CheckJobPodTemplate(tmpl))

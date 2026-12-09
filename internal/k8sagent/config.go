@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -59,8 +58,7 @@ type Config struct {
 	// UNIFIED_K8S_FINALLY_TIMEOUT. The setting is identical on the host agent
 	// (`finallyTimeout` there too) because the phase it bounds is executed by
 	// the SHARED orchestration loop, not by either backend.
-	FinallyTimeout string                      `yaml:"finallyTimeout,omitempty"`
-	PodTemplates   map[string]AgentPodTemplate `yaml:"podTemplates,omitempty"`
+	FinallyTimeout string `yaml:"finallyTimeout,omitempty"`
 
 	// SidecarS3SecretName and SidecarS3SecretMode are removed: the artifact
 	// sidecar holds no store credentials and uses controller-issued URLs. They
@@ -95,7 +93,7 @@ type Config struct {
 	// WorkspaceSizeLimit caps the workspace emptyDir (a resource.Quantity such
 	// as "20Gi"). Empty means no cap: deliberately unset by default, because a
 	// default would evict builds that legitimately write more. Per-template
-	// overrides: AgentPodTemplate.WorkspaceSizeLimit. Env:
+	// overrides: the PodTemplate resource's spec.workspaceSizeLimit. Env:
 	// UNIFIED_K8S_WORKSPACE_SIZE_LIMIT.
 	WorkspaceSizeLimit string `yaml:"workspaceSizeLimit,omitempty"`
 	// JobPodPolicy lists the Pod fields a job's own podTemplate content may
@@ -106,15 +104,6 @@ type Config struct {
 	// may use. It has the same keys as jobPodPolicy and the same most-restrictive
 	// zero value: the operator of this agent decides what template content runs.
 	PodTemplatePolicy JobPodPolicy `yaml:"podTemplatePolicy,omitempty"`
-}
-
-// AgentPodTemplate is a Pod template defined in the agent configuration file.
-type AgentPodTemplate struct {
-	Workspace *dsl.WorkspaceConfig `yaml:"workspace,omitempty"`
-	Spec      map[string]any       `yaml:"spec"`
-	// WorkspaceSizeLimit overrides Config.WorkspaceSizeLimit for runs that use
-	// this template. Empty inherits the global value.
-	WorkspaceSizeLimit string `yaml:"workspaceSizeLimit,omitempty"`
 }
 
 // defaultShimImage is the default value of Config.ShimImage: the k8s-agent's
@@ -216,7 +205,7 @@ func LoadConfig(configPath string) (Config, error) {
 	if err := loadYAML(configPath, &cfg); err != nil {
 		return cfg, err
 	}
-	if err := rejectRemovedWorkspacePVC(configPath); err != nil {
+	if err := rejectPodTemplatesKey(configPath); err != nil {
 		return cfg, err
 	}
 	if err := rejectVolumesKey(configPath); err != nil {
@@ -260,29 +249,24 @@ func rejectUnknownPolicyKeys(path, key string) error {
 	return nil
 }
 
-// rejectRemovedWorkspacePVC fails when an agent podTemplate still carries the
-// removed workspace.pvc block. loadYAML is lenient about unknown keys, so
-// without this the block would be dropped silently and a persistent workspace
-// would quietly become an ephemeral one.
-func rejectRemovedWorkspacePVC(path string) error {
+// errPodTemplatesKeyRemoved is the error for a config that still has a
+// top-level "podTemplates" key. Named pod templates are declared on the
+// controller now (kind: PodTemplate).
+var errPodTemplatesKeyRemoved = errors.New(`k8s agent config: "podTemplates" is no longer supported; declare pod templates on the controller with kind: PodTemplate (see docs/operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md)`)
+
+// rejectPodTemplatesKey refuses a config with a "podTemplates" key, whatever its
+// value (a map with entries, an empty map, or a bare key): loadYAML is lenient,
+// and the templates would otherwise vanish silently, leaving jobs that name
+// them to fail at run time.
+func rejectPodTemplatesKey(path string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
-	var raw struct {
-		PodTemplates map[string]any `yaml:"podTemplates"`
-	}
-	if err := yaml.Unmarshal(data, &raw); err != nil {
-		return fmt.Errorf("parse %s: %w", path, err)
-	}
-	names := make([]string, 0, len(raw.PodTemplates))
-	for name := range raw.PodTemplates {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		if err := dsl.CheckRemovedWorkspacePVC(raw.PodTemplates[name], fmt.Sprintf("podTemplates[%q]", name)); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
+	var top map[string]yaml.Node
+	if yaml.Unmarshal(data, &top) == nil {
+		if _, ok := top["podTemplates"]; ok {
+			return errPodTemplatesKeyRemoved
 		}
 	}
 	return nil
@@ -399,15 +383,15 @@ func (c *Config) EffectiveMinFreeDisk() config.DiskThreshold {
 // WorkspaceSizeLimitUnset reports that no global workspaceSizeLimit is set.
 func (c *Config) WorkspaceSizeLimitUnset() bool { return c.WorkspaceSizeLimit == "" }
 
-// WorkspaceSizeLimitFor returns the workspace size limit for the named pod
-// template: the template's own value if set, else the global one. ok is false
-// when neither is set.
-func (c *Config) WorkspaceSizeLimitFor(template string) (resource.Quantity, bool, error) {
+// WorkspaceSizeLimitFor returns the workspace size limit for a claim's
+// podTemplate: the controller snapshot's own value if set, else the global one.
+// ok is false when neither is set.
+func (c *Config) WorkspaceSizeLimitFor(jobTmpl *dsl.JobPodTemplate) (resource.Quantity, bool, error) {
 	raw := c.WorkspaceSizeLimit
 	field := "workspaceSizeLimit"
-	if t, ok := c.PodTemplates[template]; ok && t.WorkspaceSizeLimit != "" {
-		raw = t.WorkspaceSizeLimit
-		field = fmt.Sprintf("podTemplates[%q].workspaceSizeLimit", template)
+	if jobTmpl != nil && jobTmpl.Name != "" && jobTmpl.Resolved != nil && jobTmpl.Resolved.WorkspaceSizeLimit != "" {
+		raw = jobTmpl.Resolved.WorkspaceSizeLimit
+		field = fmt.Sprintf("PodTemplate %q.spec.workspaceSizeLimit", jobTmpl.Name)
 	}
 	if raw == "" {
 		return resource.Quantity{}, false, nil
@@ -529,27 +513,15 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
-	tmplNames := make([]string, 0, len(c.PodTemplates))
-	for name := range c.PodTemplates {
-		tmplNames = append(tmplNames, name)
-	}
-	sort.Strings(tmplNames)
-	for _, name := range tmplNames {
-		if v := c.PodTemplates[name].WorkspaceSizeLimit; v != "" {
-			if _, err := parseWorkspaceSizeLimit(fmt.Sprintf("podTemplates[%q].workspaceSizeLimit", name), v); err != nil {
-				return err
-			}
-		}
-	}
 	if c.AgentName != "" {
 		if errs := validation.IsDNS1123Label(c.AgentName); len(errs) > 0 {
 			return fmt.Errorf("agentName %q is not usable in a PVC name: %s", c.AgentName, strings.Join(errs, "; "))
 		}
 	}
-	if err := c.JobPodPolicy.validate(); err != nil {
+	if err := c.JobPodPolicy.validate("jobPodPolicy"); err != nil {
 		return fmt.Errorf("jobPodPolicy: %w", err)
 	}
-	if err := c.PodTemplatePolicy.validate(); err != nil {
+	if err := c.PodTemplatePolicy.validate("podTemplatePolicy"); err != nil {
 		return fmt.Errorf("podTemplatePolicy: %w", err)
 	}
 	return nil

@@ -31,7 +31,7 @@ func TestAgentBuiltPodsAreAdmittedUnderBaseline(t *testing.T) {
 		vols := []PodVolume{{Name: "go-cache", ClaimName: "ci-main-go-cache", MountPath: "cache"}}
 		// Short prefix: BuildPod keeps only the first 16 characters of the run
 		// ID for the Pod name, and "baseline-broker-N" would end in "-".
-		pod, err := BuildPod(uniqueRunID("bl-"+mode), ns, nil, nil, testImage, sc, testShimImage, vols)
+		pod, err := BuildPod(uniqueRunID("bl-"+mode), ns, nil, testImage, sc, testShimImage, vols)
 		require.NoError(t, err)
 		_, err = client.CoreV1().Pods(ns).Create(ctx, pod, dry)
 		require.NoError(t, err, "agent-built run Pod (sidecar mode %s) must be admitted under baseline", mode)
@@ -42,7 +42,7 @@ func TestAgentBuiltPodsAreAdmittedUnderBaseline(t *testing.T) {
 	}
 
 	// Negative control: admission is really enforcing, so the passes above mean something.
-	bad, err := BuildPod(uniqueRunID("baseline-bad"), ns, nil, nil, testImage, SidecarSpec{}, testShimImage, nil)
+	bad, err := BuildPod(uniqueRunID("baseline-bad"), ns, nil, testImage, SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	bad.Spec.Containers[0].SecurityContext = &corev1.SecurityContext{Privileged: ptr.To(true)}
 	_, err = client.CoreV1().Pods(ns).Create(ctx, bad, dry)

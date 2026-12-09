@@ -596,11 +596,11 @@ func (a *K8sAgent) tryCreateWithVolumes(ctx context.Context, c api.ClaimResponse
 
 // buildAndCreate builds the claim pod with vols mounted and creates it.
 func (a *K8sAgent) buildAndCreate(ctx context.Context, c api.ClaimResponse, sidecar SidecarSpec, vols []PodVolume, paths map[string]string) (claimPodResult, error) {
-	pod, err := BuildPod(c.RunID, a.cfg.Namespace, a.cfg.PodTemplates, c.PodTemplate, a.cfg.PodImage, sidecar, a.cfg.ShimImage, vols)
+	pod, err := BuildPod(c.RunID, a.cfg.Namespace, c.PodTemplate, a.cfg.PodImage, sidecar, a.cfg.ShimImage, vols)
 	if err != nil {
 		return claimPodResult{}, fmt.Errorf("k8s: failed to build Pod spec: %w", err)
 	}
-	if limit, ok := resolveWorkspaceSizeLimit(a.cfg, claimTemplateName(c.PodTemplate)); ok {
+	if limit, ok := resolveWorkspaceSizeLimit(a.cfg, c.PodTemplate); ok {
 		applyWorkspaceLimit(pod, limit)
 	}
 	made, err := a.pm.CreatePod(ctx, pod)
@@ -649,10 +649,10 @@ func (a *K8sAgent) removeOwnPod(ctx context.Context, runID, name string) {
 }
 
 // workspaceMount is the container path of a claim's workspace, resolved the way
-// BuildPod resolves it (resolveWorkspaceConfig): a named agent template's
+// BuildPod resolves it (resolveWorkspaceConfig): a named template's
 // workspace.mountPath counts, overridden by the job's.
 func (a *K8sAgent) workspaceMount(pt *dsl.JobPodTemplate) string {
-	return workspaceMountOf(resolveWorkspaceConfig(a.cfg.PodTemplates, pt))
+	return workspaceMountOf(resolveWorkspaceConfig(pt))
 }
 
 // volumeMeasureTimeout bounds one pass of measuring a run's mounted volumes. A

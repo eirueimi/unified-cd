@@ -662,7 +662,7 @@ func (p *alreadyExistsOncePM) CreatePod(ctx context.Context, pod *corev1.Pod) (*
 func TestVolumeLock_AlreadyExistsFromAnEarlierAttemptIsRetried(t *testing.T) {
 	cs := lockCluster(t, vcfg("unity-main", "exclusive", "1Gi"))
 	ctl := newControllerStub(t)
-	leftover, err := BuildPod("run-a", testVolNS, nil, nil, "img", SidecarSpec{}, testShimImage, nil)
+	leftover, err := BuildPod("run-a", testVolNS, nil, "img", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	_, err = cs.CoreV1().Pods(testVolNS).Create(context.Background(), leftover, metav1.CreateOptions{})
 	require.NoError(t, err)

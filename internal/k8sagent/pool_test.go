@@ -30,8 +30,8 @@ func inlineTemplate(image string) *dsl.JobPodTemplate {
 func TestPoolKey_Deterministic(t *testing.T) {
 	// Equal-valued but separately constructed inputs must hash identically,
 	// including across repeated calls (Restore depends on this stability).
-	k1 := poolKey("", nil, inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{Image: "sidecar:img"}, testShimImage)
-	k2 := poolKey("", nil, inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{Image: "sidecar:img"}, testShimImage)
+	k1 := poolKey(inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{Image: "sidecar:img"}, testShimImage)
+	k2 := poolKey(inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{Image: "sidecar:img"}, testShimImage)
 	assert.Equal(t, k1, k2)
 	assert.Len(t, k1, 32, "truncated sha256 hex digest (16 bytes)")
 }
@@ -39,9 +39,9 @@ func TestPoolKey_Deterministic(t *testing.T) {
 // A pooled pod carries the controller URL its sidecar talks to, so a pod built
 // for one controller must not be reused for another.
 func TestPoolKey_DistinguishesSidecarControllerURL(t *testing.T) {
-	k1 := poolKey("", nil, inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{Image: "sidecar:img", ControllerURL: "https://a.example"}, testShimImage)
-	k2 := poolKey("", nil, inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{Image: "sidecar:img", ControllerURL: "https://b.example"}, testShimImage)
-	k1b := poolKey("", nil, inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{Image: "sidecar:img", ControllerURL: "https://a.example"}, testShimImage)
+	k1 := poolKey(inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{Image: "sidecar:img", ControllerURL: "https://a.example"}, testShimImage)
+	k2 := poolKey(inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{Image: "sidecar:img", ControllerURL: "https://b.example"}, testShimImage)
+	k1b := poolKey(inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{Image: "sidecar:img", ControllerURL: "https://a.example"}, testShimImage)
 	assert.NotEqual(t, k1, k2)
 	assert.Equal(t, k1, k1b)
 }
@@ -50,48 +50,36 @@ func TestPoolKey_DistinguishesInlineSpecs(t *testing.T) {
 	// Two unnamed inline templates share templateName "" — the old
 	// template-name pool key collided them. Differing only in container
 	// image, they must produce different keys.
-	kGo := poolKey("", nil, inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{}, testShimImage)
-	kNode := poolKey("", nil, inlineTemplate("node:22-alpine"), "fallback:img", SidecarSpec{}, testShimImage)
+	kGo := poolKey(inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{}, testShimImage)
+	kNode := poolKey(inlineTemplate("node:22-alpine"), "fallback:img", SidecarSpec{}, testShimImage)
 	assert.NotEqual(t, kGo, kNode)
 
 	// And identical inline specs must produce the same key.
-	kGo2 := poolKey("", nil, inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{}, testShimImage)
+	kGo2 := poolKey(inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{}, testShimImage)
 	assert.Equal(t, kGo, kGo2)
 }
 
 func TestPoolKey_DistinguishesNamedTemplateOverrides(t *testing.T) {
-	agentTmpls := map[string]AgentPodTemplate{
-		"golang": {Spec: map[string]any{
-			"containers": []any{map[string]any{"name": "job", "image": "golang:1.24-alpine"}},
-		}},
-	}
-	plain := &dsl.JobPodTemplate{Name: "golang", Reuse: true}
-	overridden := &dsl.JobPodTemplate{Name: "golang", Reuse: true, Override: &dsl.PodSpecPatch{
+	resolved := &dsl.ResolvedPodTemplate{Template: map[string]any{
+		"containers": []any{map[string]any{"name": "job", "image": "golang:1.24-alpine"}},
+	}}
+	plain := &dsl.JobPodTemplate{Name: "golang", Reuse: true, Resolved: resolved}
+	overridden := &dsl.JobPodTemplate{Name: "golang", Reuse: true, Resolved: resolved, Override: &dsl.PodSpecPatch{
 		Containers: []map[string]any{{"name": "job", "image": "golang:1.23-alpine"}},
 	}}
 
-	kPlain := poolKey("golang", agentTmpls, plain, "fallback:img", SidecarSpec{}, testShimImage)
-	kOverridden := poolKey("golang", agentTmpls, overridden, "fallback:img", SidecarSpec{}, testShimImage)
+	kPlain := poolKey(plain, "fallback:img", SidecarSpec{}, testShimImage)
+	kOverridden := poolKey(overridden, "fallback:img", SidecarSpec{}, testShimImage)
 	assert.NotEqual(t, kPlain, kOverridden,
 		"same named template with a different per-job override is a different pod shape")
-
-	// Only the resolved template for THIS name is hashed: adding an unrelated
-	// template to the agent config must not re-key existing pools.
-	withUnrelated := map[string]AgentPodTemplate{
-		"golang": agentTmpls["golang"],
-		"node":   {Spec: map[string]any{"containers": []any{map[string]any{"name": "job", "image": "node:22"}}}},
-	}
-	assert.Equal(t, kPlain, poolKey("golang", withUnrelated, plain, "fallback:img", SidecarSpec{}, testShimImage))
 }
 
 func TestPoolKey_DistinguishesNamedFromUnnamed(t *testing.T) {
-	kUnnamed := poolKey("", nil, inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{}, testShimImage)
-	agentTmpls := map[string]AgentPodTemplate{
-		"golang": {Spec: map[string]any{
-			"containers": []any{map[string]any{"name": "job", "image": "golang:1.24-alpine"}},
-		}},
-	}
-	kNamed := poolKey("golang", agentTmpls, &dsl.JobPodTemplate{Name: "golang", Reuse: true}, "fallback:img", SidecarSpec{}, testShimImage)
+	kUnnamed := poolKey(inlineTemplate("golang:1.24-alpine"), "fallback:img", SidecarSpec{}, testShimImage)
+	resolved := &dsl.ResolvedPodTemplate{Template: map[string]any{
+		"containers": []any{map[string]any{"name": "job", "image": "golang:1.24-alpine"}},
+	}}
+	kNamed := poolKey(&dsl.JobPodTemplate{Name: "golang", Reuse: true, Resolved: resolved}, "fallback:img", SidecarSpec{}, testShimImage)
 	assert.NotEqual(t, kUnnamed, kNamed)
 }
 
@@ -101,7 +89,7 @@ func TestPodPool_ClaimAndRelease(t *testing.T) {
 	pool := NewPodPool(fakeClient, "default", pm)
 
 	// First Claim creates a new Pod
-	pod1, err := pool.ClaimPod(context.Background(), "run-001", "golang", nil, nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage)
+	pod1, err := pool.ClaimPod(context.Background(), "run-001", nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage)
 	require.NoError(t, err)
 	assert.NotEmpty(t, pod1.PodName)
 	assert.NotEmpty(t, pod1.PoolKey)
@@ -116,7 +104,7 @@ func TestPodPool_ClaimAndRelease(t *testing.T) {
 	require.NoError(t, err)
 
 	// Second Claim with identical inputs reuses the existing Pod
-	pod2, err := pool.ClaimPod(context.Background(), "run-002", "golang", nil, nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage)
+	pod2, err := pool.ClaimPod(context.Background(), "run-002", nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage)
 	require.NoError(t, err)
 	assert.Equal(t, pod1.PodName, pod2.PodName)
 	assert.Equal(t, pod1.PoolKey, pod2.PoolKey)
@@ -134,19 +122,19 @@ func TestPodPool_ClaimPod_NoCrossServe(t *testing.T) {
 
 	// Job A: unnamed inline template, golang image. Claim then release →
 	// idle pod sits in the pool under key-A.
-	podA, err := pool.ClaimPod(context.Background(), "run-a", "", nil, inlineTemplate("golang:1.24-alpine"), "golang:1.24-alpine", SidecarSpec{}, testShimImage)
+	podA, err := pool.ClaimPod(context.Background(), "run-a", inlineTemplate("golang:1.24-alpine"), "golang:1.24-alpine", SidecarSpec{}, testShimImage)
 	require.NoError(t, err)
 	require.NoError(t, pool.ReleasePod(context.Background(), podA, true))
 
 	// Job B: also unnamed (templateName ""), but a DIFFERENT inline spec.
 	// It must NOT be handed job A's pod — it creates a fresh one.
-	podB, err := pool.ClaimPod(context.Background(), "run-b", "", nil, inlineTemplate("node:22-alpine"), "golang:1.24-alpine", SidecarSpec{}, testShimImage)
+	podB, err := pool.ClaimPod(context.Background(), "run-b", inlineTemplate("node:22-alpine"), "golang:1.24-alpine", SidecarSpec{}, testShimImage)
 	require.NoError(t, err)
 	assert.NotEqual(t, podA.PodName, podB.PodName, "distinct inline specs must never share a pod")
 	assert.NotEqual(t, podA.PoolKey, podB.PoolKey)
 
 	// Positive control: a claim with job A's exact inputs DOES reuse A's pod.
-	podA2, err := pool.ClaimPod(context.Background(), "run-a2", "", nil, inlineTemplate("golang:1.24-alpine"), "golang:1.24-alpine", SidecarSpec{}, testShimImage)
+	podA2, err := pool.ClaimPod(context.Background(), "run-a2", inlineTemplate("golang:1.24-alpine"), "golang:1.24-alpine", SidecarSpec{}, testShimImage)
 	require.NoError(t, err)
 	assert.Equal(t, podA.PodName, podA2.PodName)
 }
@@ -156,7 +144,7 @@ func TestPodPool_ReleaseDeletes(t *testing.T) {
 	pm := NewPodManager(fakeClient, "default", "golang:1.24-alpine")
 	pool := NewPodPool(fakeClient, "default", pm)
 
-	pod, err := pool.ClaimPod(context.Background(), "run-001", "golang", nil, nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage)
+	pod, err := pool.ClaimPod(context.Background(), "run-001", nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage)
 	require.NoError(t, err)
 
 	// reuse: false → delete
@@ -174,8 +162,8 @@ func TestPodPool_Restore_IdlePod(t *testing.T) {
 
 	// Manually create an idle Pod annotated with the pool key a matching
 	// claim will compute.
-	key := poolKey("golang", nil, nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage)
-	pod, _ := BuildPod("run-existing", "default", nil, nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
+	key := poolKey(nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage)
+	pod, _ := BuildPod("run-existing", "default", nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
 	pod.Annotations = map[string]string{
 		annoPoolTemplate: "golang",
 		annoPoolKey:      key,
@@ -187,7 +175,7 @@ func TestPodPool_Restore_IdlePod(t *testing.T) {
 	require.NoError(t, err)
 
 	// After Restore, the Pod should be retrievable from the pool
-	claimed, err := pool.ClaimPod(context.Background(), "run-new", "golang", nil, nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage)
+	claimed, err := pool.ClaimPod(context.Background(), "run-new", nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage)
 	require.NoError(t, err)
 	assert.Equal(t, created.Name, claimed.PodName)
 	assert.Equal(t, key, claimed.PoolKey)
@@ -206,9 +194,9 @@ func TestPodPool_Restore_UnnamedTemplateReadopted(t *testing.T) {
 	pool := NewPodPool(fakeClient, "default", pm)
 
 	jobTmpl := inlineTemplate("golang:1.24-alpine")
-	key := poolKey("", nil, jobTmpl, "golang:1.24-alpine", SidecarSpec{}, testShimImage)
+	key := poolKey(jobTmpl, "golang:1.24-alpine", SidecarSpec{}, testShimImage)
 
-	idlePod, _ := BuildPod("run-idle-unnamed", "default", nil, jobTmpl, "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
+	idlePod, _ := BuildPod("run-idle-unnamed", "default", jobTmpl, "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
 	idlePod.Name = "ucd-run-idle-unnamed"
 	idlePod.Annotations = map[string]string{
 		annoPoolTemplate: "", // unnamed template — key comes from the hash
@@ -233,7 +221,7 @@ func TestPodPool_Restore_UnnamedTemplateReadopted(t *testing.T) {
 	require.NoError(t, err, "re-adoptable pod must not be deleted on restart")
 
 	// And a claim with matching inputs is served exactly this pod.
-	claimed, err := pool.ClaimPod(context.Background(), "run-new", "", nil, inlineTemplate("golang:1.24-alpine"), "golang:1.24-alpine", SidecarSpec{}, testShimImage)
+	claimed, err := pool.ClaimPod(context.Background(), "run-new", inlineTemplate("golang:1.24-alpine"), "golang:1.24-alpine", SidecarSpec{}, testShimImage)
 	require.NoError(t, err)
 	assert.Equal(t, "ucd-run-idle-unnamed", claimed.PodName)
 }
@@ -251,7 +239,7 @@ func TestPodPool_Restore_MissingPoolKeyDeleted(t *testing.T) {
 	pool := NewPodPool(fakeClient, "default", pm)
 
 	// Idle pool pod without a pool-key annotation (pre-pool-key build).
-	idlePod, _ := BuildPod("run-idle-old", "default", nil, nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
+	idlePod, _ := BuildPod("run-idle-old", "default", nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
 	idlePod.Name = "ucd-run-idle-old"
 	idlePod.Annotations = map[string]string{
 		annoPoolTemplate: "golang",
@@ -261,7 +249,7 @@ func TestPodPool_Restore_MissingPoolKeyDeleted(t *testing.T) {
 	require.NoError(t, err)
 
 	// In-use pool pod without a pool-key annotation.
-	inUsePod, _ := BuildPod("run-inuse-old", "default", nil, nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
+	inUsePod, _ := BuildPod("run-inuse-old", "default", nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
 	inUsePod.Name = "ucd-run-inuse-old"
 	inUsePod.Annotations = map[string]string{
 		annoPoolTemplate: "",
@@ -305,8 +293,8 @@ func TestPodPool_ClaimPod_DeleteOnUpdateConflict(t *testing.T) {
 	pool := NewPodPool(fakeClient, "default", pm)
 
 	// Seed the pool with an idle pod
-	key := poolKey("", nil, inlineTemplate("golang:1.24-alpine"), "golang:1.24-alpine", SidecarSpec{}, testShimImage)
-	idlePod, _ := BuildPod("run-idle", "default", nil, inlineTemplate("golang:1.24-alpine"), "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
+	key := poolKey(inlineTemplate("golang:1.24-alpine"), "golang:1.24-alpine", SidecarSpec{}, testShimImage)
+	idlePod, _ := BuildPod("run-idle", "default", inlineTemplate("golang:1.24-alpine"), "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
 	idlePod.Name = "ucd-run-idle"
 	idlePod.Annotations = map[string]string{
 		annoPoolKey:      key,
@@ -335,7 +323,7 @@ func TestPodPool_ClaimPod_DeleteOnUpdateConflict(t *testing.T) {
 	// Claim a pod with matching inputs. Since the popped pod no longer exists,
 	// the update will fail and trigger the fallback: delete (already gone) +
 	// create new.
-	claimed, err := pool.ClaimPod(context.Background(), "run-new", "", nil, inlineTemplate("golang:1.24-alpine"), "golang:1.24-alpine", SidecarSpec{}, testShimImage)
+	claimed, err := pool.ClaimPod(context.Background(), "run-new", inlineTemplate("golang:1.24-alpine"), "golang:1.24-alpine", SidecarSpec{}, testShimImage)
 	require.NoError(t, err)
 
 	// The claimed pod must be a NEW pod, not the deleted one

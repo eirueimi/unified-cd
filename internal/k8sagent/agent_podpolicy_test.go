@@ -174,26 +174,28 @@ func TestK8sExecuteRun_PodPolicyAllowsWithOptIn(t *testing.T) {
 	}
 }
 
-// TestJobPodPolicy_UndecodableOrUnknownTemplateStillNeverBuildsAPod pins the
-// division of labour: the policy returns nil for pod content it cannot decode
-// and for an agent template name that does not exist, relying on BuildPod to
-// fail the same input. Together the two never create a pod.
-func TestJobPodPolicy_UndecodableOrUnknownTemplateStillNeverBuildsAPod(t *testing.T) {
-	agentTmpls := map[string]AgentPodTemplate{
-		"known": {Spec: map[string]any{"containers": []any{map[string]any{"name": "job", "image": "alpine:3.20"}}}},
-	}
+// TestJobPodPolicy_UndecodableOrUnresolvedTemplateIsRefusedAndNeverBuilt pins
+// that the policy fails closed: content it cannot decode, and a named template
+// the controller did not resolve, are errors from the policy as well as from
+// BuildPod, so neither can pass one and be built by the other.
+func TestJobPodPolicy_UndecodableOrUnresolvedTemplateIsRefusedAndNeverBuilt(t *testing.T) {
+	bad := &dsl.ResolvedPodTemplate{Template: map[string]any{"containers": []any{"not-an-object"}}}
+	patch := &dsl.PodSpecPatch{Containers: []map[string]any{{"name": "db", "image": "postgres:16"}}}
 	cases := map[string]*dsl.JobPodTemplate{
 		"env value is a number": inlineJob(map[string]any{
 			"env": []any{map[string]any{"name": "A", "value": 1}},
 		}, nil),
-		"container is not an object": {Spec: map[string]any{"containers": []any{"not-an-object"}}},
-		"unknown template name":      {Name: "missing"},
+		"container is not an object":          {Spec: map[string]any{"containers": []any{"not-an-object"}}},
+		"named template without a snapshot":   {Name: "missing"},
+		"undecodable snapshot with override":  {Name: "x", Resolved: bad, Override: patch},
+		"undecodable snapshot without patch":  {Name: "x", Resolved: bad},
+		"override container is not an object": {Name: "x", Resolved: resolvedTmpl().Resolved, Override: &dsl.PodSpecPatch{Containers: []map[string]any{{"name": "db", "env": "oops"}}}},
 	}
 	for name, tmpl := range cases {
 		t.Run(name, func(t *testing.T) {
-			policy := JobPodPolicy{}
-			require.NoError(t, policy.CheckJobPodTemplate(tmpl))
-			pod, err := BuildPod("run-1", "ci", agentTmpls, tmpl, "ubuntu:22.04", SidecarSpec{}, "", nil)
+			a := &K8sAgent{}
+			require.Error(t, a.checkClaimPodPolicy(tmpl), "the policy must refuse what BuildPod cannot build")
+			pod, err := BuildPod("run-1", "ci", tmpl, "ubuntu:22.04", SidecarSpec{}, "", nil)
 			require.Error(t, err)
 			require.Nil(t, pod)
 		})

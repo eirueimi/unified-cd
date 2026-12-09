@@ -142,7 +142,7 @@ func TestSecCtxParity_K8s(t *testing.T) {
 				})
 			}
 			vols := claimTestPVCs(ctx, t, client, ns, claim.Volumes)
-			pod, err := BuildPod(claim.RunID, ns, nil, claim.PodTemplate, paritycases.SecurityContextImage, SidecarSpec{}, shimImage, vols)
+			pod, err := BuildPod(claim.RunID, ns, claim.PodTemplate, paritycases.SecurityContextImage, SidecarSpec{}, shimImage, vols)
 			require.NoError(t, err)
 			created, err := pm.CreatePod(ctx, pod)
 			require.NoError(t, err)
@@ -184,7 +184,7 @@ func TestSecCtx_K8s_PodRunAsNonRootBlocksInjectedRootContainers(t *testing.T) {
 		"securityContext": map[string]any{"runAsNonRoot": true},
 		"containers":      []any{map[string]any{"name": "job", "image": paritycases.SecurityContextImage}},
 	}}
-	pod, err := BuildPod(uniqueRunID("nonroot"), ns, nil, tpl, paritycases.SecurityContextImage, SidecarSpec{}, shimImage, nil)
+	pod, err := BuildPod(uniqueRunID("nonroot"), ns, tpl, paritycases.SecurityContextImage, SidecarSpec{}, shimImage, nil)
 	require.NoError(t, err)
 	created, err := pm.CreatePod(ctx, pod)
 	require.NoError(t, err)
@@ -230,7 +230,7 @@ func TestSecCtx_K8s_FreshEmptyDirRootWithFSGroup(t *testing.T) {
 			"volumeMounts": []any{map[string]any{"name": "scratch", "mountPath": "/scratch"}},
 		}},
 	}}
-	pod, err := BuildPod(uniqueRunID("emptydir"), ns, nil, tpl, paritycases.SecurityContextImage, SidecarSpec{}, shimImage, nil)
+	pod, err := BuildPod(uniqueRunID("emptydir"), ns, tpl, paritycases.SecurityContextImage, SidecarSpec{}, shimImage, nil)
 	require.NoError(t, err)
 	created, err := pm.CreatePod(ctx, pod)
 	require.NoError(t, err)

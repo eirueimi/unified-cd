@@ -42,7 +42,7 @@ func applyWorkspaceLimit(pod *corev1.Pod, limit resource.Quantity) {
 // primary container is "step" and whose template is not named (so only the
 // global workspaceSizeLimit applies). A no-op when no limit is configured.
 func applyScopeWorkspaceLimit(pod *corev1.Pod, cfg Config) {
-	if q, ok := resolveWorkspaceSizeLimit(cfg, ""); ok {
+	if q, ok := resolveWorkspaceSizeLimit(cfg, nil); ok {
 		applyLimit(pod, q, scopeStepContainerName)
 	}
 }
@@ -99,21 +99,21 @@ func podHasEphemeralStorage(pod *corev1.Pod) bool {
 	return has(pod.Spec.Containers) || has(pod.Spec.InitContainers)
 }
 
-// resolveWorkspaceSizeLimit returns the workspace size limit for the named agent
-// pod template (empty for none): the template value beats the global one. ok is
+// resolveWorkspaceSizeLimit returns the workspace size limit for a claim's
+// podTemplate (nil for none): the snapshot's value beats the global one. ok is
 // false when no limit is configured. A value that does not parse is reported
 // false too; Config.Validate rejects it at startup, so this is only a backstop
 // and must not silently apply a wrong number.
-func resolveWorkspaceSizeLimit(cfg Config, tmplName string) (resource.Quantity, bool) {
-	q, ok, err := cfg.WorkspaceSizeLimitFor(tmplName)
+func resolveWorkspaceSizeLimit(cfg Config, jobTmpl *dsl.JobPodTemplate) (resource.Quantity, bool) {
+	q, ok, err := cfg.WorkspaceSizeLimitFor(jobTmpl)
 	if err != nil {
-		slog.Warn("k8s: ignoring invalid workspaceSizeLimit", "template", tmplName, "error", err)
+		slog.Warn("k8s: ignoring invalid workspaceSizeLimit", "template", claimTemplateName(jobTmpl), "error", err)
 		return resource.Quantity{}, false
 	}
 	return q, ok
 }
 
-// claimTemplateName is the agent pod template name a claim asks for ("" for none).
+// claimTemplateName is the named podTemplate a claim asks for ("" for none).
 func claimTemplateName(pt *dsl.JobPodTemplate) string {
 	if pt == nil {
 		return ""
@@ -157,10 +157,10 @@ func (b *k8sBackend) explainPodLoss(ctx context.Context, podName string, err err
 		fmt.Fprintf(&sb, "k8s: pod %s failed (%s): %s", podName, pod.Status.Reason, pod.Status.Message)
 	}
 	lower := strings.ToLower(pod.Status.Message)
-	if limit, ok := resolveWorkspaceSizeLimit(b.a.cfg, b.tmplName); ok &&
+	if limit, ok := resolveWorkspaceSizeLimit(b.a.cfg, b.podTmpl); ok &&
 		(strings.Contains(lower, "emptydir") || strings.Contains(lower, "ephemeral")) {
 		fmt.Fprintf(&sb, "\nThe workspace emptyDir is limited to %s by the agent workspaceSizeLimit; "+
-			"use a larger podTemplate (podTemplates.<name>.workspaceSizeLimit), "+
+			"use a larger PodTemplate (spec.workspaceSizeLimit on kind: PodTemplate), "+
 			"or keep large data in a named volume (spec.volumes).", limit.String())
 	}
 	return fmt.Errorf("%s\n(exec error: %w)", sb.String(), err)

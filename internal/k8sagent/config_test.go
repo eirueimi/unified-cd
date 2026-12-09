@@ -9,6 +9,7 @@ import (
 
 	agentlib "github.com/eirueimi/unified-cd/internal/agent"
 	"github.com/eirueimi/unified-cd/internal/config"
+	"github.com/eirueimi/unified-cd/internal/dsl"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -90,30 +91,6 @@ func TestConfig_RefusesSidecarS3Secret(t *testing.T) {
 			assert.EqualError(t, err, want)
 		})
 	}
-}
-
-// TestLoadConfig_RejectsWorkspacePVC pins that an agent podTemplate still
-// carrying the removed workspace.pvc block stops the agent from starting. This
-// loader is lenient about unknown keys, so without the check the block would be
-// dropped silently and a persistent workspace would quietly become ephemeral.
-func TestLoadConfig_RejectsWorkspacePVC(t *testing.T) {
-	cfg := writeTempYAML(t, `
-server: http://localhost:8080
-namespace: ci
-podTemplates:
-  golang:
-    workspace:
-      pvc:
-        claimName: go-build-cache
-    spec:
-      containers:
-        - name: job
-          image: golang:1.24
-`)
-	_, err := LoadConfig(cfg)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), `podTemplates["golang"].workspace.pvc`)
-	assert.Contains(t, err.Error(), "docs/operator-manual/migrations/2026-10-20-named-volumes.md")
 }
 
 func TestLoadConfig_DefaultsApplied(t *testing.T) {
@@ -488,7 +465,7 @@ func TestConfig_WorkspaceSizeLimit(t *testing.T) {
 		require.NoError(t, c.Validate())
 		assert.Equal(t, "", c.WorkspaceSizeLimit)
 		assert.True(t, c.WorkspaceSizeLimitUnset())
-		_, ok, err := c.WorkspaceSizeLimitFor("")
+		_, ok, err := c.WorkspaceSizeLimitFor(nil)
 		require.NoError(t, err)
 		assert.False(t, ok)
 	})
@@ -497,7 +474,7 @@ func TestConfig_WorkspaceSizeLimit(t *testing.T) {
 		c.WorkspaceSizeLimit = "20Gi"
 		require.NoError(t, c.Validate())
 		assert.False(t, c.WorkspaceSizeLimitUnset())
-		q, ok, err := c.WorkspaceSizeLimitFor("nope")
+		q, ok, err := c.WorkspaceSizeLimitFor(&dsl.JobPodTemplate{Name: "nope"})
 		require.NoError(t, err)
 		require.True(t, ok)
 		assert.Equal(t, int64(20<<30), q.Value())
@@ -505,29 +482,30 @@ func TestConfig_WorkspaceSizeLimit(t *testing.T) {
 	t.Run("template overrides global", func(t *testing.T) {
 		c := validCfg()
 		c.WorkspaceSizeLimit = "20Gi"
-		c.PodTemplates = map[string]AgentPodTemplate{"big": {WorkspaceSizeLimit: "100Gi"}, "plain": {}}
 		require.NoError(t, c.Validate())
-		q, ok, _ := c.WorkspaceSizeLimitFor("big")
+		big := &dsl.JobPodTemplate{Name: "big", Resolved: &dsl.ResolvedPodTemplate{WorkspaceSizeLimit: "100Gi"}}
+		plain := &dsl.JobPodTemplate{Name: "plain", Resolved: &dsl.ResolvedPodTemplate{}}
+		q, ok, _ := c.WorkspaceSizeLimitFor(big)
 		require.True(t, ok)
 		assert.Equal(t, int64(100<<30), q.Value())
-		q, ok, _ = c.WorkspaceSizeLimitFor("plain")
+		q, ok, _ = c.WorkspaceSizeLimitFor(plain)
 		require.True(t, ok)
 		assert.Equal(t, int64(20<<30), q.Value())
 	})
 	t.Run("template alone counts only for that template", func(t *testing.T) {
 		c := validCfg()
-		c.PodTemplates = map[string]AgentPodTemplate{"big": {WorkspaceSizeLimit: "1Gi"}}
 		require.NoError(t, c.Validate())
 		assert.True(t, c.WorkspaceSizeLimitUnset())
-		_, ok, _ := c.WorkspaceSizeLimitFor("big")
+		_, ok, _ := c.WorkspaceSizeLimitFor(&dsl.JobPodTemplate{Name: "big", Resolved: &dsl.ResolvedPodTemplate{WorkspaceSizeLimit: "1Gi"}})
 		assert.True(t, ok)
+		_, ok, _ = c.WorkspaceSizeLimitFor(&dsl.JobPodTemplate{Name: "other", Resolved: &dsl.ResolvedPodTemplate{}})
+		assert.False(t, ok)
 	})
 	t.Run("yaml keys", func(t *testing.T) {
-		p := writeTempYAML(t, "server: https://s\nenrollmentPolicy: p\nworkspaceSizeLimit: 20Gi\npodTemplates:\n  big:\n    workspaceSizeLimit: 50Gi\n    spec: {}\n")
+		p := writeTempYAML(t, "server: https://s\nenrollmentPolicy: p\nworkspaceSizeLimit: 20Gi\n")
 		c, err := LoadConfig(p)
 		require.NoError(t, err)
 		assert.Equal(t, "20Gi", c.WorkspaceSizeLimit)
-		assert.Equal(t, "50Gi", c.PodTemplates["big"].WorkspaceSizeLimit)
 	})
 	t.Run("env overrides", func(t *testing.T) {
 		t.Setenv("UNIFIED_K8S_WORKSPACE_SIZE_LIMIT", "5Gi")
@@ -543,13 +521,6 @@ func TestConfig_WorkspaceSizeLimit(t *testing.T) {
 			err := c.Validate()
 			require.Error(t, err, bad)
 			assert.Contains(t, err.Error(), "workspaceSizeLimit", bad)
-
-			c = validCfg()
-			c.PodTemplates = map[string]AgentPodTemplate{"big": {WorkspaceSizeLimit: bad}}
-			err = c.Validate()
-			require.Error(t, err, bad)
-			assert.Contains(t, err.Error(), "workspaceSizeLimit", bad)
-			assert.Contains(t, err.Error(), "big", bad)
 		}
 	})
 	t.Run("malformed env is an error", func(t *testing.T) {
@@ -562,7 +533,7 @@ func TestConfig_WorkspaceSizeLimit(t *testing.T) {
 }
 
 // loadYAML is lenient about unknown keys today (documented on
-// rejectRemovedWorkspacePVC); this pins that the new fields did not change that.
+// LoadConfig); this pins that the new fields did not change that.
 func TestConfig_UnknownKeysBehaviourUnchanged(t *testing.T) {
 	p := writeTempYAML(t, "server: https://s\nenrollmentPolicy: p\nnotAField: 1\n")
 	_, err := LoadConfig(p)

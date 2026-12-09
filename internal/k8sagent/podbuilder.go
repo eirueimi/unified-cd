@@ -147,14 +147,15 @@ func buildArtifactSidecarContainer(sidecar SidecarSpec) (corev1.Container, []cor
 	return sc, []corev1.Volume{tokenVol, spoolVol}
 }
 
-// BuildPod constructs a Pod object from the agent template and Job template.
+// BuildPod constructs a Pod object from the job podTemplate: the controller's
+// snapshot (Resolved) for a named template, patched by its override.
 // shimImage is the image the prepended ucd-shim init container runs (see
 // injectUcdShim) — normally cfg.ShimImage (the k8s-agent's own image).
 //
 // vols are the agent-owned named volumes the pod mounts (see volumes.go); nil
 // for a pod that mounts none, which is every pooled pod. The pod is labelled
 // with each volume it holds, and that label is what BusyVolumes reads.
-func BuildPod(runID, namespace string, agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.JobPodTemplate, fallbackImage string, sidecar SidecarSpec, shimImage string, vols []PodVolume) (*corev1.Pod, error) {
+func BuildPod(runID, namespace string, jobTmpl *dsl.JobPodTemplate, fallbackImage string, sidecar SidecarSpec, shimImage string, vols []PodVolume) (*corev1.Pod, error) {
 	suffix := runID
 	if len(suffix) > 16 {
 		suffix = suffix[:16]
@@ -174,14 +175,16 @@ func BuildPod(runID, namespace string, agentTmpls map[string]AgentPodTemplate, j
 		podSpec = defaultPodSpec(fallbackImage)
 
 	case jobTmpl.Name != "":
-		at, ok := agentTmpls[jobTmpl.Name]
-		if !ok {
-			return nil, fmt.Errorf("pod template %q not found in agent config", jobTmpl.Name)
+		// The controller's snapshot, decoded by the same function the pod
+		// policies use (podSpecFromMap), so a snapshot the policy accepted is the
+		// snapshot this builds.
+		if err := dsl.CheckPodTemplateResolved(jobTmpl); err != nil {
+			return nil, err
 		}
 		var err error
-		podSpec, err = podSpecFromMap(at.Spec)
+		podSpec, err = podSpecFromMap(jobTmpl.Resolved.Template)
 		if err != nil {
-			return nil, fmt.Errorf("parse agent template %q spec: %w", jobTmpl.Name, err)
+			return nil, fmt.Errorf("parse podTemplate %q snapshot: %w", jobTmpl.Name, err)
 		}
 		if jobTmpl.Override != nil {
 			if err := applyPatch(podSpec, jobTmpl.Override); err != nil {
@@ -199,7 +202,7 @@ func BuildPod(runID, namespace string, agentTmpls map[string]AgentPodTemplate, j
 	default:
 		podSpec = defaultPodSpec(fallbackImage)
 	}
-	wsCfg := resolveWorkspaceConfig(agentTmpls, jobTmpl)
+	wsCfg := resolveWorkspaceConfig(jobTmpl)
 
 	// Annotate every reuse pod as in-use at creation time, regardless of
 	// which branch above built its spec — a NAMED template pod carries
@@ -221,7 +224,7 @@ func BuildPod(runID, namespace string, agentTmpls map[string]AgentPodTemplate, j
 	// account, and a job is not entitled to that account's token (podpolicy
 	// denies a job-chosen serviceAccountName unless allowServiceAccounts lists
 	// it). Default the automount off for such Pods. An explicit value is kept,
-	// and a Pod that names a ServiceAccount (an operator's agent template, or
+	// and a Pod that names a ServiceAccount (an operator-declared PodTemplate, or
 	// an inline spec the policy allowed) keeps Kubernetes' default. The
 	// artifact sidecar's store-credential token is an explicit projected
 	// volume and is unaffected.
@@ -491,8 +494,8 @@ func volumesFromMaps(ms []map[string]any) ([]corev1.Volume, error) {
 // the primary "job" container specifically, a non-empty WorkingDir that
 // diverges from the workspace mount is rejected: an inline podTemplate would
 // have already been caught by dsl's validateStepTargetedWorkingDir at
-// apply/parse time, but a NAMED agent template's containers live in agent
-// config, invisible at apply time — this is the only point that ever sees
+// apply/parse time, but a NAMED template's containers live in the controller's
+// snapshot, invisible at apply time — this is the only point that ever sees
 // them, so it is the last chance to catch the same G5 cwd/resolution desync
 // (steps always run at the workspace mount: the k8s executor inherits the
 // container's WorkingDir, while artifact/cache resolution and
@@ -545,16 +548,16 @@ func injectWorkspace(podSpec *corev1.PodSpec, wsCfg *dsl.WorkspaceConfig) error 
 }
 
 // resolveWorkspaceConfig is the workspace configuration a pod built from
-// jobTmpl gets: for a named template the agent template's, overridden by the
-// job's; for an inline spec, or a template with neither a name nor a spec (the
+// jobTmpl gets: for a named template the controller snapshot's, overridden by
+// the job's; for an inline spec, or a template with neither a name nor a spec (the
 // default pod), the job's; none when there is no template.
 //
 // BuildPod uses it to build the pod, and executeRun uses it for the mount path
 // the backend, the volume paths and the workspace wipe all work against. One
 // function, so the pod and the agent's idea of where the workspace is cannot
-// disagree (a named agent template can set workspace.mountPath, which the job
-// alone cannot see).
-func resolveWorkspaceConfig(agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl.JobPodTemplate) *dsl.WorkspaceConfig {
+// disagree (a named template can set workspace.mountPath, which the job alone
+// cannot see).
+func resolveWorkspaceConfig(jobTmpl *dsl.JobPodTemplate) *dsl.WorkspaceConfig {
 	switch {
 	case jobTmpl == nil:
 		return nil
@@ -562,7 +565,10 @@ func resolveWorkspaceConfig(agentTmpls map[string]AgentPodTemplate, jobTmpl *dsl
 		if jobTmpl.Workspace != nil {
 			return jobTmpl.Workspace
 		}
-		return agentTmpls[jobTmpl.Name].Workspace
+		if jobTmpl.Resolved == nil {
+			return nil
+		}
+		return jobTmpl.Resolved.Workspace
 	default:
 		// An inline spec, or neither a name nor a spec (the default pod): the
 		// job's own workspace config, so a lone workspace.mountPath is honoured

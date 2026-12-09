@@ -107,9 +107,9 @@ func TestJobPodPolicy_NilAndDefaultPodPass(t *testing.T) {
 	assert.NoError(t, p.CheckJobPodTemplate(&dsl.JobPodTemplate{Workspace: &dsl.WorkspaceConfig{MountPath: "/w"}}))
 }
 
-func TestJobPodPolicy_DecodeErrorIsLeftToBuildPod(t *testing.T) {
+func TestJobPodPolicy_DecodeErrorFailsClosed(t *testing.T) {
 	tmpl := &dsl.JobPodTemplate{Spec: map[string]any{"containers": "not-a-list"}}
-	assert.NoError(t, (&JobPodPolicy{}).CheckJobPodTemplate(tmpl))
+	assert.Error(t, (&JobPodPolicy{}).CheckJobPodTemplate(tmpl))
 }
 
 func TestJobPodPolicy_ErrorShape(t *testing.T) {

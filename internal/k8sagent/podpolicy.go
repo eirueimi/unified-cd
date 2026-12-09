@@ -241,8 +241,8 @@ func (e *JobPodPolicyError) Error() string {
 // is allowed by p, and otherwise a *JobPodPolicyError listing each refused
 // field. It inspects exactly what BuildPod consumes from jobTmpl: the inline
 // spec when no name is set, the override patch (against the controller's
-// snapshot as base) when one is. A decode error returns nil so BuildPod
-// reports it with its usual message (spec R4).
+// snapshot as base) when one is. It fails closed: a named template without a
+// snapshot, and content that cannot be decoded, are errors, never a pass.
 func (p *JobPodPolicy) CheckJobPodTemplate(jobTmpl *dsl.JobPodTemplate) error {
 	return p.checkJobPodTemplate(jobTmpl, nil)
 }
@@ -255,26 +255,31 @@ func (p *JobPodPolicy) CheckJobPodTemplate(jobTmpl *dsl.JobPodTemplate) error {
 // and is checked against the live set on every claim. A nil reserved reserves
 // nothing.
 //
-// A named template without a snapshot is not checked here: checkClaimPodPolicy
-// refuses it first.
+// It decodes with podSpecFromMap, containersFromMaps and volumesFromMaps, the
+// functions BuildPod builds the pod with, and returns an error for anything
+// they cannot decode, so no input can pass the policy and then be built from
+// content the policy did not see.
 func (p *JobPodPolicy) checkJobPodTemplate(jobTmpl *dsl.JobPodTemplate, reserved func(claim string) (string, bool)) error {
 	if jobTmpl == nil {
 		return nil
 	}
 	switch {
 	case jobTmpl.Name != "":
-		if jobTmpl.Override == nil || jobTmpl.Resolved == nil {
+		if err := dsl.CheckPodTemplateResolved(jobTmpl); err != nil {
+			return err
+		}
+		if jobTmpl.Override == nil {
 			return nil // an unpatched template is checked by podTemplatePolicy
 		}
 		base, err := podSpecFromMap(jobTmpl.Resolved.Template)
 		if err != nil {
-			return nil // BuildPod reports it
+			return fmt.Errorf("k8s: pod policy: cannot decode the snapshot of podTemplate %q: %w", jobTmpl.Name, err)
 		}
 		return p.checkOverride(base, jobTmpl.Override, reserved)
 	case jobTmpl.Spec != nil:
 		spec, err := podSpecFromMap(jobTmpl.Spec)
 		if err != nil {
-			return nil
+			return fmt.Errorf("k8s: job pod policy: cannot decode podTemplate.spec: %w", err)
 		}
 		c := &podPolicyChecker{p: p, policy: policyJobPod, sa: effectiveServiceAccount(spec), reserved: reserved}
 		c.checkPodSpec(spec, "podTemplate.spec")
@@ -284,12 +289,12 @@ func (p *JobPodPolicy) checkJobPodTemplate(jobTmpl *dsl.JobPodTemplate, reserved
 }
 
 // checkSnapshot applies p, as the agent's podTemplatePolicy, to the whole of a
-// controller-declared template's PodSpec: nothing in it is trusted. A decode
-// error returns nil so BuildPod reports it.
+// controller-declared template's PodSpec: nothing in it is trusted. A snapshot
+// that cannot be decoded is an error (fail closed).
 func (p *JobPodPolicy) checkSnapshot(name string, tmpl map[string]any, reserved func(claim string) (string, bool)) error {
 	spec, err := podSpecFromMap(tmpl)
 	if err != nil {
-		return nil
+		return fmt.Errorf("k8s: pod template policy: cannot decode the snapshot of PodTemplate %q: %w", name, err)
 	}
 	c := &podPolicyChecker{p: p, policy: policyPodTemplate, template: name, sa: effectiveServiceAccount(spec), reserved: reserved}
 	c.checkPodSpec(spec, fmt.Sprintf("PodTemplate %q.spec.template", name))
@@ -302,11 +307,11 @@ func (p *JobPodPolicy) checkSnapshot(name string, tmpl map[string]any, reserved 
 func (p *JobPodPolicy) checkOverride(base *corev1.PodSpec, patch *dsl.PodSpecPatch, reserved func(string) (string, bool)) error {
 	containers, err := containersFromMaps(patch.Containers)
 	if err != nil {
-		return nil
+		return fmt.Errorf("k8s: job pod policy: cannot decode podTemplate.override.containers: %w", err)
 	}
 	volumes, err := volumesFromMaps(patch.Volumes)
 	if err != nil {
-		return nil
+		return fmt.Errorf("k8s: job pod policy: cannot decode podTemplate.override.volumes: %w", err)
 	}
 	c := &podPolicyChecker{p: p, policy: policyJobPod, sa: effectiveServiceAccount(base), reserved: reserved}
 	replaced := map[string]bool{}
@@ -530,7 +535,7 @@ func (c *podPolicyChecker) mount(path, subj, name string, templateVolume func(st
 	}
 	if tv := templateVolume(name); tv != nil {
 		c.checkVolumeSource(&tv.VolumeSource, subj, func(string) string { return path },
-			fmt.Sprintf("mounts agent template volume %q, which is ", name))
+			fmt.Sprintf("mounts template volume %q, which is ", name))
 	}
 }
 
@@ -664,7 +669,10 @@ func (c *podPolicyChecker) hostProcess(path, subj string, w *corev1.WindowsSecur
 }
 
 // validate applies spec section 4's startup rules.
-func (p *JobPodPolicy) validate() error {
+// validate checks the policy's lists. block names the config block it was read
+// from (jobPodPolicy or podTemplatePolicy), so a message that points the
+// operator at another setting points at the same block.
+func (p *JobPodPolicy) validate(block string) error {
 	for _, l := range []struct {
 		key   string
 		names []string
@@ -681,13 +689,13 @@ func (p *JobPodPolicy) validate() error {
 			}
 		}
 	}
-	if err := validateEscapeList("allowPodSpecFields", "PodSpec field", p.AllowPodSpecFields, podSpecFieldClass, podSpecCategoryKey); err != nil {
+	if err := validateEscapeList(block, "allowPodSpecFields", "PodSpec field", p.AllowPodSpecFields, podSpecFieldClass, podSpecCategoryKey); err != nil {
 		return err
 	}
-	return validateEscapeList("allowVolumeTypes", "volume type", p.AllowVolumeTypes, volumeSourceClass, volumeCategoryKey)
+	return validateEscapeList(block, "allowVolumeTypes", "volume type", p.AllowVolumeTypes, volumeSourceClass, volumeCategoryKey)
 }
 
-func validateEscapeList(key, kind string, names []string, table map[string]fieldClass, categoryKey map[string]string) error {
+func validateEscapeList(block, key, kind string, names []string, table map[string]fieldClass, categoryKey map[string]string) error {
 	var optIn []string
 	for k, cls := range table {
 		if cls == classOptIn {
@@ -703,7 +711,7 @@ func validateEscapeList(key, kind string, names []string, table map[string]field
 		case cls == classAllowed:
 			return fmt.Errorf("%s: %q is always allowed; remove it", key, n)
 		case cls == classCategory:
-			return fmt.Errorf("%s: %q is governed by jobPodPolicy.%s; use that instead", key, n, categoryKey[n])
+			return fmt.Errorf("%s: %q is governed by %s.%s; use that instead", key, n, block, categoryKey[n])
 		case cls == classNever:
 			return fmt.Errorf("%s: %q cannot be allowed: it cannot be set when a Pod is created", key, n)
 		}

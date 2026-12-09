@@ -507,17 +507,10 @@ func TestRun_ReceivesVolumesFromTheHeartbeat(t *testing.T) {
 	assert.Contains(t, listPVCs(t, cs), "agent1.go-cache")
 }
 
-// srcTemplate is a named AGENT pod template that moves the workspace. The job
-// that names it cannot see the mount path: only the agent config has it.
-func srcTemplate() map[string]AgentPodTemplate {
-	return map[string]AgentPodTemplate{"golang": {
-		Workspace: &dsl.WorkspaceConfig{MountPath: "/src"},
-		Spec:      map[string]any{"containers": []any{map[string]any{"name": "job", "image": "golang"}}},
-	}}
-}
-
-// srcResolved is the controller snapshot of the same template, as a claim
-// carries it: the claim path refuses a named template without one.
+// srcResolved is the controller snapshot of a named PodTemplate that moves the
+// workspace, as a claim carries it (the claim path refuses a named template
+// without one). The job that names it cannot see the mount path: only the
+// snapshot has it.
 func srcResolved() *dsl.ResolvedPodTemplate {
 	return &dsl.ResolvedPodTemplate{
 		Workspace: &dsl.WorkspaceConfig{MountPath: "/src"},
@@ -534,7 +527,6 @@ func srcResolved() *dsl.ResolvedPodTemplate {
 // silently does nothing.
 func TestExecuteRun_AgentTemplateWorkspaceIsHonouredForVolumes(t *testing.T) {
 	f := newVolFixture(t, []api.DesiredVolume{vcfg("unity-main", "exclusive", "1Gi"), vcfg("go-cache", "exclusive", "1Gi")})
-	f.a.cfg.PodTemplates = srcTemplate()
 	var observed []corev1.Pod
 	f.a.exec = &podCapturingExec{inner: f.ex, onExec: func() { observed = f.createdPods(t) }}
 
@@ -563,13 +555,15 @@ func TestExecuteRun_AgentTemplateWorkspaceIsHonouredForVolumes(t *testing.T) {
 }
 
 func TestResolveWorkspaceConfig(t *testing.T) {
-	agent := srcTemplate()
+	named := func(ws *dsl.WorkspaceConfig) *dsl.JobPodTemplate {
+		return &dsl.JobPodTemplate{Name: "golang", Resolved: srcResolved(), Workspace: ws}
+	}
 	job := &dsl.WorkspaceConfig{MountPath: "/job"}
-	assert.Nil(t, resolveWorkspaceConfig(agent, nil))
-	assert.Equal(t, "/src", workspaceMountOf(resolveWorkspaceConfig(agent, &dsl.JobPodTemplate{Name: "golang"})), "a named template's workspace")
-	assert.Equal(t, "/job", workspaceMountOf(resolveWorkspaceConfig(agent, &dsl.JobPodTemplate{Name: "golang", Workspace: job})), "the job overrides it")
-	assert.Equal(t, "/job", workspaceMountOf(resolveWorkspaceConfig(agent, &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{}}, Workspace: job})), "an inline spec uses the job's")
-	assert.Equal(t, "/workspace", workspaceMountOf(resolveWorkspaceConfig(agent, &dsl.JobPodTemplate{Name: "missing"})))
+	assert.Nil(t, resolveWorkspaceConfig(nil))
+	assert.Equal(t, "/src", workspaceMountOf(resolveWorkspaceConfig(named(nil))), "a named template's workspace")
+	assert.Equal(t, "/job", workspaceMountOf(resolveWorkspaceConfig(named(job))), "the job overrides it")
+	assert.Equal(t, "/job", workspaceMountOf(resolveWorkspaceConfig(&dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{}}, Workspace: job})), "an inline spec uses the job's")
+	assert.Equal(t, "/workspace", workspaceMountOf(resolveWorkspaceConfig(&dsl.JobPodTemplate{Name: "missing"})))
 }
 
 // TestBuildPod_UsesResolveWorkspaceConfig keeps the pod and the agent's idea of
@@ -578,14 +572,14 @@ func TestResolveWorkspaceConfig(t *testing.T) {
 func TestBuildPod_UsesResolveWorkspaceConfig(t *testing.T) {
 	for _, jt := range []*dsl.JobPodTemplate{
 		nil,
-		{Name: "golang"},
-		{Name: "golang", Workspace: &dsl.WorkspaceConfig{MountPath: "/job"}},
+		{Name: "golang", Resolved: srcResolved()},
+		{Name: "golang", Resolved: srcResolved(), Workspace: &dsl.WorkspaceConfig{MountPath: "/job"}},
 		{Spec: map[string]any{"containers": []any{map[string]any{"name": "job", "image": "x"}}}, Workspace: &dsl.WorkspaceConfig{MountPath: "/inline"}},
 		{Workspace: &dsl.WorkspaceConfig{MountPath: "/lone-mountpath"}},
 	} {
-		pod, err := BuildPod("run-abc123", testVolNS, srcTemplate(), jt, "img", SidecarSpec{}, testShimImage, nil)
+		pod, err := BuildPod("run-abc123", testVolNS, jt, "img", SidecarSpec{}, testShimImage, nil)
 		require.NoError(t, err)
-		want := workspaceMountOf(resolveWorkspaceConfig(srcTemplate(), jt))
+		want := workspaceMountOf(resolveWorkspaceConfig(jt))
 		got := ""
 		for _, m := range pod.Spec.Containers[0].VolumeMounts {
 			if m.Name == "workspace" {
@@ -607,9 +601,8 @@ func TestExecuteRun_RejectsAnAbsoluteMountPathThatIsTheWorkspace(t *testing.T) {
 		assert.Contains(t, f.logText(), "is the workspace itself")
 		assert.Empty(t, f.createdPods(t))
 	})
-	t.Run("a workspace an agent template moved", func(t *testing.T) {
+	t.Run("a workspace a PodTemplate moved", func(t *testing.T) {
 		f := newVolFixture(t, []api.DesiredVolume{vcfg("unity-main", "exclusive", "1Gi")})
-		f.a.cfg.PodTemplates = srcTemplate()
 		c := f.claim([]dsl.VolumeMount{mount("unity-main", "", "/src")})
 		c.PodTemplate = &dsl.JobPodTemplate{Name: "golang", Resolved: srcResolved()}
 		f.a.executeRun(context.Background(), c)
@@ -624,9 +617,9 @@ func TestExecuteRun_RejectsAnAbsoluteMountPathThatIsTheWorkspace(t *testing.T) {
 // agent. Every consumer of the mount path goes through resolveWorkspaceConfig.
 func TestLoneWorkspaceMountPath(t *testing.T) {
 	jt := &dsl.JobPodTemplate{Workspace: &dsl.WorkspaceConfig{MountPath: "/data"}}
-	assert.Equal(t, "/data", workspaceMountOf(resolveWorkspaceConfig(srcTemplate(), jt)))
+	assert.Equal(t, "/data", workspaceMountOf(resolveWorkspaceConfig(jt)))
 
-	pod, err := BuildPod("run-abc123", testVolNS, srcTemplate(), jt, "img", SidecarSpec{}, testShimImage, nil)
+	pod, err := BuildPod("run-abc123", testVolNS, jt, "img", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	var mounts []string
 	for _, m := range pod.Spec.Containers[0].VolumeMounts {
