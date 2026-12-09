@@ -75,3 +75,42 @@ func TestEvaluateSchedulability_SecurityContext(t *testing.T) {
 	assert.True(t, EvaluateSchedulability(spec, []api.AgentInfo{oldK8s}, nil).Satisfiable,
 		"an agent stored before normalization existed must still count")
 }
+
+// A pod that sets a Kubernetes-only field is pinned to a Kubernetes agent; when
+// only host agents are registered the reason names the field.
+func TestSchedulability_K8sOnlyReason(t *testing.T) {
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Name: "deploy", Resolved: &dsl.ResolvedPodTemplate{
+		Template: map[string]any{"serviceAccountName": "deployer"},
+	}}}
+	host := agent([]string{"native", "container", "securitycontext", "podtemplate"}, nil)
+
+	s := EvaluateSchedulability(spec, []api.AgentInfo{host}, nil)
+	assert.False(t, s.Satisfiable)
+	assert.Equal(t, `requires a Kubernetes agent: podTemplate "deploy" sets serviceAccountName`, s.Reason)
+}
+
+func TestSchedulability_InlineK8sOnlyReason(t *testing.T) {
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{
+		"nodeSelector": map[string]any{"disk": "ssd"},
+		"containers":   []any{map[string]any{"name": "job", "image": "x"}},
+	}}}
+	host := agent([]string{"native", "container", "securitycontext", "podtemplate"}, nil)
+
+	s := EvaluateSchedulability(spec, []api.AgentInfo{host}, nil)
+	assert.False(t, s.Satisfiable)
+	assert.Equal(t, "requires a Kubernetes agent: podTemplate.spec sets nodeSelector", s.Reason)
+}
+
+// Agents that predate the podtemplate capability cannot run a job that names a
+// template, even a portable one; the reason says to upgrade them.
+func TestSchedulability_OldAgentsNeedUpgrade(t *testing.T) {
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Name: "build", Resolved: &dsl.ResolvedPodTemplate{
+		Template: map[string]any{"containers": []any{map[string]any{"name": "job", "image": "x"}}},
+	}}}
+	require.Equal(t, []string{dsl.CapContainer, dsl.CapPodTemplate}, dsl.RequiredCaps(spec))
+	old := agent([]string{"native", "container"}, nil)
+
+	s := EvaluateSchedulability(spec, []api.AgentInfo{old}, nil)
+	assert.False(t, s.Satisfiable)
+	assert.Equal(t, "no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate", s.Reason)
+}
