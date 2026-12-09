@@ -675,7 +675,7 @@ poolIdleTimeout: 10m
 
 # Disk headroom (see "K8s Agent config fields"). minFreeDisk gates claims on the agent's
 # volumes: "1%" (default), "10Gi", a byte count, or 0/"off". workspaceSizeLimit is unset by
-# default; set it to cap each run's workspace emptyDir (a per-template value overrides it).
+# default; set it to cap each run's workspace emptyDir (a PodTemplate's spec.workspaceSizeLimit overrides it).
 minFreeDisk: "1%"
 # workspaceSizeLimit: 20Gi
 
@@ -687,8 +687,9 @@ agentName: ci-main
 # What a job's OWN podTemplate content (an inline spec, an override patch) may put in the Pod.
 # File-only (no environment variables). An absent block is the most restrictive policy: a job that
 # names a ServiceAccount, hostPath, a Secret, a PVC, privileged: true, nodeName, ... is failed at claim
-# time with "k8s: job pod policy: ...". Agent templates below are NOT checked. Names are listed one by
-# one (no wildcards). See operator-manual/kubernetes-integration.md, "Job Pod field policy".
+# time with "k8s: job pod policy: ...". A named kind: PodTemplate is checked by podTemplatePolicy below,
+# not by this block. Names are listed one by one (no wildcards). See
+# operator-manual/kubernetes-integration.md, "Job Pod field policy".
 # jobPodPolicy:
 #   allowServiceAccounts: []        # e.g. [deployer]
 #   allowSecrets: []                # e.g. [db-password]
@@ -701,39 +702,23 @@ agentName: ci-main
 #   allowPodSpecFields: []          # e.g. [runtimeClassName, priorityClassName, hostAliases, dnsConfig]
 #   allowVolumeTypes: []            # e.g. [nfs, csi, ephemeral]
 
-# Named pod templates referenced in Job YAML via podTemplate.name
-podTemplates:
-
-  golang:
-    workspace:
-      mountPath: /workspace
-    # workspaceSizeLimit: 40Gi   # overrides the global workspaceSizeLimit for this template
-    spec:
-      containers:
-        - name: job
-          image: golang:1.24-alpine
-          # command omitted → agent injects ["/.ucd/ucd-sh", "pause"]
-
-  node:
-    workspace:
-      mountPath: /workspace
-    spec:
-      containers:
-        - name: job
-          image: node:20-alpine
-        - name: playwright
-          image: mcr.microsoft.com/playwright:v1.44.0-jammy
-
-  python:
-    workspace:
-      mountPath: /workspace
-    spec:
-      containers:
-        - name: job
-          image: python:3.12-slim
-      volumes:
-        - name: pip-cache
-          emptyDir: {}
+# What a controller-declared PodTemplate (kind: PodTemplate) may put in the Pod. Same keys and the
+# same most restrictive default as jobPodPolicy. The agent checks the whole template before it builds
+# the Pod and fails the run with "k8s: pod template policy: ..." otherwise. A service account listed
+# here is also added to the controller's object-store credential policy by the Helm chart. Named pod
+# templates are no longer configured in this file: a "podTemplates:" key makes the agent refuse to
+# start (see operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md).
+# podTemplatePolicy:
+#   allowServiceAccounts: []        # e.g. [ci-deployer]
+#   allowSecrets: []
+#   allowImagePullSecrets: []
+#   allowPersistentVolumeClaims: []
+#   allowHostAccess: false
+#   allowPrivileged: false
+#   allowUnconfinedProfiles: false
+#   allowNodeName: false
+#   allowPodSpecFields: []
+#   allowVolumeTypes: []
 ```
 
 ### K8s Agent config fields
@@ -758,8 +743,9 @@ podTemplates:
 | `finallyTimeout` | string | No | `10m` | Go duration bounding **each** of a run's post-DAG cleanup phases: the [`spec.finally`](../user-guide/writing-jobs/approval-and-finally.md#finally-block-finally) pipeline, and each `post:`/`cache:` hook drain. Env override: `UNIFIED_K8S_FINALLY_TIMEOUT`. Those phases deliberately keep running after a cancellation — that is what `finally:` is for — which also discards the job-level `spec.timeoutMinutes` deadline, so without this ceiling a cleanup step that never returns (most easily a `call:` waiting on a child run that will never be claimed) pinned the run and the agent's concurrency slot indefinitely. Unset or non-positive falls back to the default; "unbounded" is deliberately not expressible. An **unparseable** value is rejected at startup (`invalid config: finallyTimeout "10 minutes": …`) and the agent exits 1 — it does not fall back. It is a per-phase budget, not a shared total: four phases carry it inside the shared cleanup loop (each hook drain, the `finally` pipeline, and scope/Pod teardown), and this agent adds a fifth after that loop returns — the claim Pod's own deletion or return to the idle pool. So the worst-case post-DAG time here is **5 × this value**, 50m at the default; size a rollout's `terminationGracePeriodSeconds` against that, not against the standard agent's 4 × / 40m. Per-step `timeoutMinutes:` works inside `finally:` and remains the precise tool. Parity with the standard agent's `--finally-timeout`. |
 | `poolIdleTimeout` | string | No | unset (never evicted) | Go duration an idle pooled Pod is kept before it is evicted (e.g. `10m`). Unset or `0` disables idle eviction only; Pods are still pooled for jobs with `podTemplate.reuse: true`. The default differs from the host agent's `poolIdleTimeout`, which is `30m` |
 | `minFreeDisk` | string or int | No | `1%` | Minimum free space on each named volume's filesystem before the agent stops claiming runs that mount it: `"1%"`, `"10Gi"` / `"10GiB"`, a bare byte count, or `0` / `"off"` to disable. A volume is measured only by runs that mount it, so a reading older than 10 minutes no longer gates, so runs that mount the volume are let through until one of them measures it again (a run that starts while the volume is still low logs a warning in its run log, and the gate re-arms from that pre-run measurement); restarting the agent clears the readings, and each replica keeps its own. A malformed value fails startup. Env override: `UNIFIED_K8S_MIN_FREE_DISK`. See [Kubernetes Integration: Disk limits and headroom](../operator-manual/kubernetes-integration.md#disk-limits-and-headroom). The k8s-agent config loader ignores unknown keys, so a misspelled `minFreeDisk` silently leaves the default in place. |
-| `workspaceSizeLimit` | string | No | unset | Kubernetes quantity (e.g. `10Gi`). When set, the agent sets `sizeLimit` on the workspace `emptyDir` and an `ephemeral-storage` **request** (no limit) on the `job` container, so the scheduler reserves the space and the kubelet evicts a run that exceeds it instead of letting it fill the node. Applied only when the workspace is an `emptyDir` and nothing in the pod template already sets `ephemeral-storage`. Scope pods get the global value. Overridable per template with `podTemplates.<name>.workspaceSizeLimit`. Env override: `UNIFIED_K8S_WORKSPACE_SIZE_LIMIT`. Unset by default because a limit that is too small kills legitimate runs; the agent logs an INFO at startup while it is unset. |
-| `podTemplates` | map | No | — | Named Pod templates referenced from Job YAML via `podTemplate.name` (see below) |
+| `workspaceSizeLimit` | string | No | unset | Kubernetes quantity (e.g. `10Gi`). When set, the agent sets `sizeLimit` on the workspace `emptyDir` and an `ephemeral-storage` **request** (no limit) on the `job` container, so the scheduler reserves the space and the kubelet evicts a run that exceeds it instead of letting it fill the node. Applied only when the workspace is an `emptyDir` and nothing in the pod template already sets `ephemeral-storage`. Scope pods get the global value. Overridable per template with a PodTemplate's `spec.workspaceSizeLimit`. Env override: `UNIFIED_K8S_WORKSPACE_SIZE_LIMIT`. Unset by default because a limit that is too small kills legitimate runs; the agent logs an INFO at startup while it is unset. |
+| `podTemplates` | — | — | — | **Removed.** Named pod templates are `kind: PodTemplate` resources on the controller (see [PodTemplate](../user-guide/resources/pod-template.md)). A `podTemplates:` key (with entries, an empty map, or bare) is refused at startup with `k8s agent config: "podTemplates" is no longer supported; declare pod templates on the controller with kind: PodTemplate (see docs/operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md)`. See the [migration guide](../operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md) |
+| `podTemplatePolicy` | map | No | absent = most restrictive | Which Pod fields a controller-declared [`PodTemplate`](../user-guide/resources/pod-template.md) may use on this agent. The keys, the validation and the file-only rule are those of `jobPodPolicy`. The agent checks the whole template (the snapshot the controller sends with the run) before it builds the Pod. A refused run fails with `k8s: pod template policy: ...`. The Helm chart adds the service accounts listed in `allowServiceAccounts` to the controller's object-store credential policy. See [Pod template policy](../operator-manual/kubernetes-integration.md#pod-template-policy) |
 | `jobPodPolicy` | map | No | absent = most restrictive | Which Pod fields a **job's own** `podTemplate` content (an inline `spec`, an `override` patch) may use on this agent. Keys: `allowServiceAccounts`, `allowSecrets`, `allowImagePullSecrets`, `allowPersistentVolumeClaims` (lists of object names, no wildcards), `allowHostAccess`, `allowPrivileged`, `allowUnconfinedProfiles`, `allowNodeName` (booleans), `allowPodSpecFields`, `allowVolumeTypes` (lists of opt-in field/type names; `hostAliases`, `dnsPolicy` and `dnsConfig` are opt-in PodSpec fields because they also steer the artifact sidecar's connections). **File-only: there are no environment variables.** An absent block denies every category. The agent refuses to start on an unknown key under `jobPodPolicy`, a name that is not a valid object name (or contains `*`), or an `allowPodSpecFields` / `allowVolumeTypes` entry that is always allowed, belongs to a category, or is not a known opt-in. A refused run fails with `k8s: job pod policy: ...`; that includes a job that mounts one of the agent's named-volume claims (`<agentName>.<volume>`) directly, even if `allowPersistentVolumeClaims` lists it (checked against the volumes the controller delivered, at claim time). A job-supplied workspace or absolute volume `mountPath` over a system directory (`/usr`, `/etc`, `/usr/local/bin`, ...) is refused whatever this block says. See [Job Pod field policy](../operator-manual/kubernetes-integration.md#job-pod-field-policy) |
 | `agentName` | string | Yes, to provision AgentVolumes | — | Stable name that prefixes this agent's volume PVCs (`<agentName>.<volume>`). A DNS label (lower-case letters, digits, `-`). Without it every delivered volume is reported not ready. **Do not change it while the volumes hold data**: a new name provisions new, empty PVCs and leaves the old ones behind. It is not the agent ID, which the controller assigns per Pod (`k8s:<cluster>:<namespace>:<pod UID>`) and so changes on every restart. Replicas that share one config share one set of PVCs. |
 | `volumes` | — | — | — | **Removed.** Named volumes are `kind: AgentVolume` resources on the controller, delivered to the agent in each heartbeat answer. A `volumes:` key (with entries, an empty list, or bare) is refused at startup with `k8s agent config: "volumes" is no longer supported; declare volumes on the controller with kind: AgentVolume (see docs/operator-manual/migrations/2026-11-18-controller-declared-volumes.md)`. For each delivered volume the agent creates the PVC if missing (existing ones are used as they are, never resized), applies `reclaimPolicy` (with `Delete`, the PVC is deleted once the volume has been out of the set for 10 minutes and no Pod or lock holds it), and a `shared` volume cannot be mounted at the workspace root. An `exclusive` volume is held by one run at a time across all replicas: the run writes its ID to the PVC's `unified-cd/volume-held-by` annotation before its Pod is created and clears it when the Pod has been deleted (a lock whose run has no live Pod is taken over after two minutes). A run waiting for a held volume fails with `the agent is draining` if the agent starts draining. See [Kubernetes integration: Named volumes](../operator-manual/kubernetes-integration.md#named-volumes). |
@@ -770,15 +756,15 @@ The default agent Deployment projects a ServiceAccount token with audience `unif
 `UNIFIED_K8S_FINALLY_TIMEOUT`, `UNIFIED_K8S_MIN_FREE_DISK` and
 `UNIFIED_K8S_WORKSPACE_SIZE_LIMIT` override their config fields.
 
-### Pod template fields
+### Pod templates
 
-| Field | Type | Description |
-|---|---|---|
-| `workspace.mountPath` | string | Mount path inside the pod (default: `/workspace`) |
-| `workspaceSizeLimit` | string | Kubernetes quantity capping this template's workspace `emptyDir`; overrides the global `workspaceSizeLimit` (see [K8s Agent config fields](#k8s-agent-config-fields)) |
-| `spec` | map | Kubernetes PodSpec (containers, volumes, etc.) |
-
-Agent templates are operator-written and trusted: the agent does not filter them. The content a **job** supplies in its own `podTemplate` (an inline `spec`, an `override` patch) is filtered by [`jobPodPolicy`](#k8s-agent-config-fields). The shipped `ci` namespace also enforces Pod Security `baseline`, which applies to template Pods too.
+Named pod templates are not configured in the agent file. Declare them on the controller as
+[`kind: PodTemplate`](../user-guide/resources/pod-template.md) resources (`spec.workspace.mountPath`,
+`spec.workspaceSizeLimit`, `spec.template`); the controller sends the template to the agent with each run.
+The content a PodTemplate supplies is checked by [`podTemplatePolicy`](#k8s-agent-config-fields), and
+the content a **job** supplies in its own `podTemplate` (an inline `spec`, an `override` patch) is filtered by
+[`jobPodPolicy`](#k8s-agent-config-fields). The shipped `ci` namespace also enforces Pod Security
+`baseline`, which applies to template Pods too.
 
 The workspace is always an `emptyDir`: empty when the run starts, discarded with the Pod. The
 former `pvc` block under `workspace` (a persistent claim, or a per-Pod ephemeral one) has
@@ -789,7 +775,7 @@ the controller-declared [`AgentVolume`](../operator-manual/kubernetes-integratio
 A job's `podTemplate.workspace.mountPath` takes effect on the Kubernetes agent whether the
 `podTemplate` names a template (`name`), carries a `spec`, or sets nothing else: a `podTemplate` with
 only `workspace.mountPath` gets the agent's default Pod with the workspace mounted there, the same as on
-the standard agent. A job's value overrides a named agent template's.
+the standard agent. A job's value overrides a named PodTemplate's.
 
 The primary `job` container always receives `["/.ucd/ucd-sh", "pause"]` as
 its keep-alive command (previously `["sleep", "infinity"]`), unconditionally

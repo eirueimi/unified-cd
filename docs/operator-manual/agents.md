@@ -427,12 +427,12 @@ author:
 | `container` | Can run a step inside an isolated container | Standard agent (when a container runtime — docker/podman/nerdctl — is detected), Kubernetes agent (always) |
 | `pod` | Can build a Kubernetes Pod | Kubernetes agent (always) |
 | `securitycontext` | Can honour a job's `securityContext` (`runAsUser`, `fsGroup`, ...) the way Kubernetes does | Standard agent, only when its startup probe passes (see [Job isolation notes](../reference/configuration.md#job-isolation-notes)). The controller adds it to every agent that advertises `pod`; the Kubernetes agent does not report it itself. |
-| `podtemplate` | Can build a pod from a named PodTemplate resource's controller snapshot | Standard agent, whenever a container runtime is detected. A job that names a PodTemplate is routed only to agents that advertise it. |
+| `podtemplate` | Can build a pod from a named [PodTemplate](../user-guide/resources/pod-template.md)'s controller snapshot | Standard agent, whenever a container runtime is detected, and the Kubernetes agent (always). A job that names a PodTemplate is routed only to agents that advertise it, so an agent that predates the resource never claims it. |
 
 The standard agent reports `["native"]`, or `["native", "container", "podtemplate"]` once it
 detects a container runtime at startup, plus `securitycontext` when its startup
 probe shows that runtime honours a `securityContext`. The Kubernetes agent reports
-`["pod", "container"]`.
+`["pod", "container", "podtemplate"]`.
 
 With `--disable-native`, or when the agent finds no native shell at startup, the
 standard agent leaves `native` out of that list (see
@@ -479,10 +479,16 @@ through the same inference), the controller looks at the job's spec and
 works out which capability a run of it needs:
 
 - `spec.native: true` → `native`.
-- `spec.podTemplate` is set and uses a feature the standard agent's claim pod
-  can't honor at all — a named agent-side template, an `override` patch, a
-  pod-spec field beyond `containers` and `securityContext`, or a container field
-  outside the host-supported set (`volumeMounts`, `envFrom`, ...) → `pod`.
+- `spec.podTemplate` is set and the merged pod (the named PodTemplate's snapshot, the job's
+  `override` and any `uses:` contribution, or the inline `spec`) uses a feature the standard
+  agent's claim pod can't honor at all — a pod-spec field beyond `containers`, `volumes` and
+  `securityContext` (`serviceAccountName`, `nodeSelector`, `initContainers`, ...), a volume
+  that is not a plain `emptyDir`, an `emptyDir` with a `sizeLimit` or `medium`, a
+  `workspaceSizeLimit` on the template, or a container field outside the host-supported set
+  (`envFrom`, `ports`, a `volumeMounts` entry for anything but an `emptyDir` volume, ...) →
+  `pod`. See [PodTemplate](../user-guide/resources/pod-template.md#which-agent-runs-a-job-that-names-a-template).
+- `spec.podTemplate` names a template (`podTemplate.name`) → the capability above **plus**
+  `podtemplate`, so an agent that predates the resource never claims it.
 - `spec.podTemplate` sets a `securityContext` (pod level, container level, or
   both) whose fields and values the standard agent honours — the identity fields
   `runAsUser`, `runAsGroup`, `runAsNonRoot`, `supplementalGroups`, `fsGroup`,
@@ -526,8 +532,9 @@ match — both must pass. In practice this means:
 
 - A `native: true` job is only ever claimed by a standard agent, never by a
   Kubernetes agent (which has no concept of running outside a Pod).
-- A `podTemplate` job that only Kubernetes can satisfy (a named template, an
-  `override` patch, `resources.requests`, an unqualified `resources.limits`
+- A `podTemplate` job that only Kubernetes can satisfy (a template or override that sets
+  `serviceAccountName`, `nodeSelector` or another pod-level field, a non-`emptyDir` volume,
+  `resources.requests`, an unqualified `resources.limits`
   key, a non-literal `env` entry, etc.) is only claimed by a Kubernetes
   agent. `podTemplate.workspace.mountPath` and `reuse` are **not** among
   them — the standard agent honors the mount path and pools claim pods for `reuse` (see [Claim-pod
@@ -575,7 +582,7 @@ not) does not strand the runs an old host agent could run correctly. They can
 never claim a `pod` run: a record without capabilities can only belong to a
 host agent, because the Kubernetes agent has always advertised `pod`, and a
 host agent would drop the pod-level fields of a `pod` run (`nodeSelector`,
-`volumes`, `initContainers`, `override`, a named template) and still report
+`volumes`, `initContainers`, `override`, a named template's pod-level fields) and still report
 success. For the same reason they can never claim a `securitycontext` run:
 the baseline does not include `securitycontext`. The same baseline applies to an
 agent ID that has no record at all.
@@ -592,11 +599,13 @@ it stays on the legacy baseline until it restarts and re-registers; during a
 rolling upgrade, upgrade the Kubernetes agents too.
 
 An unknown capability string in an agent's registration request (anything
-other than `native`, `container`, `pod` or `securitycontext`) is rejected with
+other than `native`, `container`, `pod`, `securitycontext` or `podtemplate`) is rejected with
 `400` — the agent is not recorded, rather than silently accepted with a
 capability set that would never match anything. A controller that predates
 `securitycontext` rejects a new standard agent's registration this way
-(`400 unknown capability: securitycontext`). A 4xx is a permanent error, so the agent
+(`400 unknown capability: securitycontext`), and a controller that predates
+[PodTemplate](../user-guide/resources/pod-template.md) rejects a new standard or Kubernetes agent
+with `400 unknown capability: podtemplate`. A 4xx is a permanent error, so the agent
 logs `permanent error, giving up retry` (`status=400`) and exits; restart it after the
 controller is upgraded (or let your service manager do so). Upgrade the controller first,
 then the agents. The [host-agent securityContext migration
@@ -1234,6 +1243,18 @@ tightens one an older agent left `0755` when it starts): other local users canno
 `0777` job directory. The claim pod's containers do not need that access, because the runtime
 bind-mounts the job directory itself. Also keep `wsBase` (the workspace directory) at `0750` or
 stricter. On Windows hosts the `chmod` is best-effort (a failure is logged as a warning).
+
+**`emptyDir` volumes (isolated jobs).** A `podTemplate` (inline, or a [PodTemplate](../user-guide/resources/pod-template.md))
+may declare pod-level `emptyDir` volumes and mount them with `volumeMounts`. The standard agent
+creates one directory per volume, mode `0777` like the workspace, under a per-claim directory
+`<workspace-dir>/.ucd-emptydir-<random>` (mode `0700`, outside `working<N>` so the workspace
+garbage collector never walks it). It bind-mounts each into every container that mounts it, and
+removes the whole directory with the claim pod. With `reuse: true` the directories live as long as
+the pooled pod, as an `emptyDir` lives as long as a reused Kubernetes Pod. A directory an agent
+crash left behind is removed at the next start once it is an hour old. `emptyDir.sizeLimit` and
+`medium: Memory` are not honoured on the host, so a pod that sets either is routed to a Kubernetes
+agent. A mount of an undeclared volume, or one that sets anything beyond `name`, `mountPath` and
+`readOnly`, is Kubernetes-only too.
 
 Files the agent itself writes into the workspace for the job (an artifact download, a cache
 restore) are owned like the files the Kubernetes artifact sidecar writes: by the *pod-level*
