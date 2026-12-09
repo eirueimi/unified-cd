@@ -646,6 +646,8 @@ func buildClaimResponse(c *store.ClaimedRun, globalVars map[string]string) (api.
 	// here, once, so both agents receive final image names. The expansion
 	// copies what it rewrites; the parsed spec is left as written. Strict: an
 	// undefined key or an invalid result fails the run (see the claim handler).
+	// The expansion also covers podTemplate.resolved (the named-template
+	// snapshot), which travels to the agent inside podTemplate.
 	podTemplate, err := dsl.ExpandPodTemplateImages(spec.PodTemplate, c.Params, vars)
 	if err != nil {
 		return api.ClaimResponse{}, err
