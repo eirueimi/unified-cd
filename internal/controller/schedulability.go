@@ -209,19 +209,21 @@ func reasonNoAgent(agents []api.AgentInfo, req, sel []string, vols [][]string, d
 		}
 	}
 	if !capOK {
-		// Name the Kubernetes-only field that pinned the run to a pod agent.
-		if podReason != "" && slices.Contains(req, dsl.CapPod) {
-			return "requires a Kubernetes agent: " + podReason
-		}
-		// A portable named template needs the podtemplate capability; agents that
-		// cover everything else but lack it are simply too old.
+		// A run that needs the podtemplate capability (a named template, or a
+		// pod with volumes) is checked first: an agent that covers everything
+		// else but lacks it is simply too old, even when it is the Kubernetes
+		// agent a Kubernetes-only pod needs.
 		if slices.Contains(req, dsl.CapPodTemplate) {
 			without := slices.DeleteFunc(slices.Clone(req), func(c string) bool { return c == dsl.CapPodTemplate })
 			for _, a := range agents {
 				if capsCover(a.Capabilities, without) {
-					return "no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate"
+					return "no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate or declare pod volumes"
 				}
 			}
+		}
+		// Name the Kubernetes-only field that pinned the run to a pod agent.
+		if podReason != "" && slices.Contains(req, dsl.CapPod) {
+			return "requires a Kubernetes agent: " + podReason
 		}
 		return fmt.Sprintf("no registered agent provides capability %v", req)
 	}

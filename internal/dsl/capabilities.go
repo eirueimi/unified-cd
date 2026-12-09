@@ -13,10 +13,11 @@ const (
 	// a Kubernetes agent has it by construction (pod implies it, see
 	// NormalizeCapabilities).
 	CapSecurityContext = "securitycontext"
-	// CapPodTemplate: the job selects a named PodTemplate resource. The
-	// controller resolves the template and sends the snapshot in the claim, so
-	// only an agent that understands the snapshot may claim the run; an older
-	// agent would ignore it and build the wrong pod.
+	// CapPodTemplate: the agent understands this release's pod schema: named
+	// PodTemplate snapshots and pod volumes (emptyDir) with container
+	// volumeMounts. A run that names a template, or whose pod declares
+	// volumes or volumeMounts, requires it; an older host agent would ignore
+	// those fields and build the wrong pod.
 	CapPodTemplate = "podtemplate"
 )
 
@@ -66,7 +67,8 @@ func ValidCapability(s string) bool {
 //     agent that proved it delivers those semantics (a host agent after its
 //     startup probe, or a Kubernetes agent) may claim it
 //   - ... then podtemplate is appended when the job names a PodTemplate
-//     resource, whatever the routing above decided.
+//     resource (whatever the routing above decided), or when a pod routed to
+//     [container] declares any volumes or container volumeMounts.
 //
 // The merged pod is the controller's snapshot with the job's override applied
 // (effectivePod). A named template without a snapshot classifies as an empty
@@ -77,6 +79,7 @@ func RequiredCaps(spec Spec) []string {
 	}
 	pt := spec.PodTemplate
 	var caps []string
+	needsPodTemplate := pt != nil && pt.Name != ""
 	switch {
 	case KubernetesOnlyReason(pt) != "":
 		caps = []string{CapPod}
@@ -85,7 +88,13 @@ func RequiredCaps(spec Spec) []string {
 	default:
 		caps = []string{CapContainer}
 	}
-	if pt != nil && pt.Name != "" {
+	// A pod routed to a container agent that declares volumes or volumeMounts
+	// also needs the new pod schema: a host agent from before this release
+	// advertises container but drops them silently.
+	if caps[0] == CapContainer && declaresPodVolumes(effectivePod(pt)) {
+		needsPodTemplate = true
+	}
+	if needsPodTemplate {
 		caps = append(caps, CapPodTemplate)
 	}
 	return caps

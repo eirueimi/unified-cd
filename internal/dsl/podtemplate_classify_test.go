@@ -119,6 +119,16 @@ func TestKubernetesOnlyReason_Table(t *testing.T) {
 				"containers": []any{jobWith(map[string]any{"volumeMounts": []any{map[string]any{"mountPath": "/c"}}})}}),
 			`podTemplate "deploy" sets volumes[0].name`},
 		{"a name without a snapshot is an empty base", &JobPodTemplate{Name: "deploy"}, ""},
+		{"containers as a map is malformed",
+			named("deploy", map[string]any{"containers": map[string]any{}}),
+			`podTemplate "deploy" sets containers`},
+		{"containers entry that is not a map is malformed",
+			named("deploy", map[string]any{"containers": []any{"job"}}),
+			`podTemplate "deploy" sets containers[0]`},
+		{"inline containers as a string is malformed",
+			&JobPodTemplate{Spec: map[string]any{"containers": "job"}},
+			`podTemplate.spec sets containers`},
+		{"null containers is unset", named("deploy", map[string]any{"containers": nil}), ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -158,7 +168,33 @@ func TestRequiredCaps_Named(t *testing.T) {
 		"containers": []any{map[string]any{"name": "job", "image": "x", "volumeMounts": []any{
 			map[string]any{"name": "cache", "mountPath": "/cache"}}}},
 	}}
-	assert.Equal(t, []string{"container"}, RequiredCaps(Spec{PodTemplate: inline}))
+	// It also requires podtemplate: a pre-podtemplate host agent drops pod
+	// volumes and container volumeMounts, so it must never claim such a run.
+	assert.Equal(t, []string{"container", "podtemplate"}, RequiredCaps(Spec{PodTemplate: inline}))
+
+	// Volumes without any mount still need the new schema; a pod without
+	// volumes or mounts needs only container.
+	volOnly := &JobPodTemplate{Spec: map[string]any{
+		"volumes":    []any{map[string]any{"name": "cache", "emptyDir": map[string]any{}}},
+		"containers": []any{map[string]any{"name": "job", "image": "x"}},
+	}}
+	assert.Equal(t, []string{"container", "podtemplate"}, RequiredCaps(Spec{PodTemplate: volOnly}))
+	noVols := &JobPodTemplate{Spec: map[string]any{
+		"containers": []any{map[string]any{"name": "job", "image": "x"}}}}
+	assert.Equal(t, []string{"container"}, RequiredCaps(Spec{PodTemplate: noVols}))
+	// With a securityContext the capabilities stack in a stable order.
+	inlineSC := &JobPodTemplate{Spec: map[string]any{
+		"volumes": []any{map[string]any{"name": "cache", "emptyDir": map[string]any{}}},
+		"containers": []any{map[string]any{"name": "job", "image": "x",
+			"securityContext": map[string]any{"runAsUser": 1000}}},
+	}}
+	assert.Equal(t, []string{"container", "securitycontext", "podtemplate"}, RequiredCaps(Spec{PodTemplate: inlineSC}))
+	// A pod that routes to a Kubernetes agent does not need the extra cap.
+	inlineK8s := &JobPodTemplate{Spec: map[string]any{
+		"serviceAccountName": "ci",
+		"volumes":            []any{map[string]any{"name": "cache", "emptyDir": map[string]any{}}},
+	}}
+	assert.Equal(t, []string{"pod"}, RequiredCaps(Spec{PodTemplate: inlineK8s}))
 
 	// An override's securityContext counts even before the template resolves.
 	unresolved := &JobPodTemplate{Name: "t", Override: &PodSpecPatch{Containers: []map[string]any{

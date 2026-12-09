@@ -112,5 +112,34 @@ func TestSchedulability_OldAgentsNeedUpgrade(t *testing.T) {
 
 	s := EvaluateSchedulability(spec, []api.AgentInfo{old}, nil)
 	assert.False(t, s.Satisfiable)
-	assert.Equal(t, "no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate", s.Reason)
+	assert.Equal(t, "no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate or declare pod volumes", s.Reason)
+}
+
+// A Kubernetes-only named template with only an old Kubernetes agent registered
+// (pod, no podtemplate): the agent exists, it is just too old, so the reason
+// reports the missing capability rather than "requires a Kubernetes agent".
+func TestSchedulability_OldK8sAgentReportsMissingPodTemplate(t *testing.T) {
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Name: "deploy", Resolved: &dsl.ResolvedPodTemplate{
+		Template: map[string]any{"serviceAccountName": "deployer"},
+	}}}
+	require.Equal(t, []string{dsl.CapPod, dsl.CapPodTemplate}, dsl.RequiredCaps(spec))
+	oldK8s := agent([]string{"pod", "container", "securitycontext"}, nil)
+
+	s := EvaluateSchedulability(spec, []api.AgentInfo{oldK8s}, nil)
+	assert.False(t, s.Satisfiable)
+	assert.Equal(t, "no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate or declare pod volumes", s.Reason)
+}
+
+// An inline pod with emptyDir volumes needs the podtemplate capability too, so
+// an old host agent reports the upgrade reason.
+func TestSchedulability_InlineVolumesNeedUpgrade(t *testing.T) {
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{
+		"volumes":    []any{map[string]any{"name": "cache", "emptyDir": map[string]any{}}},
+		"containers": []any{map[string]any{"name": "job", "image": "x"}},
+	}}}
+	require.Equal(t, []string{dsl.CapContainer, dsl.CapPodTemplate}, dsl.RequiredCaps(spec))
+	old := agent([]string{"native", "container"}, nil)
+	s := EvaluateSchedulability(spec, []api.AgentInfo{old}, nil)
+	assert.False(t, s.Satisfiable)
+	assert.Contains(t, s.Reason, "capability podtemplate")
 }

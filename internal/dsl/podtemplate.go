@@ -90,7 +90,19 @@ func KubernetesOnlyReason(pt *JobPodTemplate) string {
 	for _, key := range slices.Sorted(maps.Keys(pod.Spec)) {
 		switch key {
 		case "containers":
-			// Checked entry by entry below.
+			// Checked entry by entry below; a shape the host cannot read is
+			// Kubernetes-only rather than silently ignored.
+			if raw := pod.Spec[key]; raw != nil {
+				list, ok := raw.([]any)
+				if !ok {
+					return base + " sets containers"
+				}
+				for i, e := range list {
+					if _, ok := e.(map[string]any); !ok {
+						return fmt.Sprintf("%s sets containers[%d]", base, i)
+					}
+				}
+			}
 		case "volumes":
 			// Checked entry by entry below; a shape the host cannot read is
 			// Kubernetes-only rather than silently ignored.
@@ -169,6 +181,24 @@ func KubernetesOnlyReason(pt *JobPodTemplate) string {
 		}
 	}
 	return ""
+}
+
+// declaresPodVolumes reports whether pt's pod has any volumes entry or any
+// container volumeMounts entry: the pod schema a pre-podtemplate host agent
+// drops silently.
+func declaresPodVolumes(pt *JobPodTemplate) bool {
+	if pt == nil {
+		return false
+	}
+	if len(PodTemplateVolumes(pt)) > 0 {
+		return true
+	}
+	for _, c := range PodTemplateContainers(pt) {
+		if mounts, _ := c["volumeMounts"].([]any); len(mounts) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // effectivePod is the pod a run builds, for classification and capability
