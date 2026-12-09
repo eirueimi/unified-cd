@@ -9,7 +9,7 @@ metadata:
 spec:
   agentSelector:
     - kind:kubernetes
-  # no name + spec present → inline PodSpec, independent of any named agent template
+  # no name + spec present → inline PodSpec, independent of any named PodTemplate
   podTemplate:
     # The workspace is an emptyDir shared by every container in the Pod. It is empty when the
     # run starts and is discarded with the Pod. To keep files between runs, declare a

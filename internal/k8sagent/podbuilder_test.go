@@ -17,7 +17,7 @@ import (
 const testShimImage = "ghcr.io/eirueimi/unified-cd-k8s-agent:test"
 
 func TestBuildPod_Fallback(t *testing.T) {
-	pod, err := BuildPod("run-abc123", "test-ns", nil, nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
+	pod, err := BuildPod("run-abc123", "test-ns", nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	require.Len(t, pod.Spec.Containers, 1)
 	assert.Equal(t, "job", pod.Spec.Containers[0].Name)
@@ -37,38 +37,35 @@ func TestBuildPod_Fallback(t *testing.T) {
 }
 
 func TestBuildPod_TemplateRef(t *testing.T) {
-	agentTmpls := map[string]AgentPodTemplate{
-		"golang": {
-			Spec: map[string]any{
-				"containers": []any{
-					map[string]any{
-						"name":    "job",
-						"image":   "golang:1.24-alpine",
-						"command": []any{"sleep", "3600"},
-					},
+	resolved := &dsl.ResolvedPodTemplate{
+		Template: map[string]any{
+			"containers": []any{
+				map[string]any{
+					"name":    "job",
+					"image":   "golang:1.24-alpine",
+					"command": []any{"sleep", "3600"},
 				},
 			},
 		},
 	}
-	jobTmpl := &dsl.PodTemplate{Name: "golang"}
+	jobTmpl := &dsl.JobPodTemplate{Name: "golang", Resolved: resolved}
 
-	pod, err := BuildPod("run-abc123", "test-ns", agentTmpls, jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
+	pod, err := BuildPod("run-abc123", "test-ns", jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "golang:1.24-alpine", pod.Spec.Containers[0].Image)
 }
 
 func TestBuildPod_Override(t *testing.T) {
-	agentTmpls := map[string]AgentPodTemplate{
-		"golang": {
-			Spec: map[string]any{
-				"containers": []any{
-					map[string]any{"name": "job", "image": "golang:1.24-alpine", "command": []any{"sleep", "3600"}},
-				},
+	resolved := &dsl.ResolvedPodTemplate{
+		Template: map[string]any{
+			"containers": []any{
+				map[string]any{"name": "job", "image": "golang:1.24-alpine", "command": []any{"sleep", "3600"}},
 			},
 		},
 	}
-	jobTmpl := &dsl.PodTemplate{
-		Name: "golang",
+	jobTmpl := &dsl.JobPodTemplate{
+		Name:     "golang",
+		Resolved: resolved,
 		Override: &dsl.PodSpecPatch{
 			Containers: []map[string]any{
 				{"name": "node", "image": "node:20-alpine", "command": []any{"sleep", "3600"}},
@@ -76,7 +73,7 @@ func TestBuildPod_Override(t *testing.T) {
 		},
 	}
 
-	pod, err := BuildPod("run-abc123", "test-ns", agentTmpls, jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
+	pod, err := BuildPod("run-abc123", "test-ns", jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	assert.Len(t, pod.Spec.Containers, 2)
 	names := []string{pod.Spec.Containers[0].Name, pod.Spec.Containers[1].Name}
@@ -85,7 +82,7 @@ func TestBuildPod_Override(t *testing.T) {
 }
 
 func TestBuildPod_InlineSpec(t *testing.T) {
-	jobTmpl := &dsl.PodTemplate{
+	jobTmpl := &dsl.JobPodTemplate{
 		Spec: map[string]any{
 			"containers": []any{
 				map[string]any{"name": "job", "image": "python:3.12-slim", "command": []any{"sleep", "3600"}},
@@ -93,7 +90,7 @@ func TestBuildPod_InlineSpec(t *testing.T) {
 		},
 	}
 
-	pod, err := BuildPod("run-abc123", "test-ns", nil, jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
+	pod, err := BuildPod("run-abc123", "test-ns", jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "python:3.12-slim", pod.Spec.Containers[0].Image)
 }
@@ -103,7 +100,7 @@ func TestBuildPod_InlineSpec(t *testing.T) {
 // host claimContainerDefs check, instead of being rejected only later by the
 // k8s API server as an opaque run-creation failure.
 func TestBuildPod_UnnamedContainerErrors(t *testing.T) {
-	jobTmpl := &dsl.PodTemplate{
+	jobTmpl := &dsl.JobPodTemplate{
 		Spec: map[string]any{
 			"containers": []any{
 				map[string]any{"image": "nginx"}, // no name
@@ -111,7 +108,7 @@ func TestBuildPod_UnnamedContainerErrors(t *testing.T) {
 		},
 	}
 
-	_, err := BuildPod("run-abc123", "test-ns", nil, jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
+	_, err := BuildPod("run-abc123", "test-ns", jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no name")
 }
@@ -120,17 +117,15 @@ func TestBuildPod_UnnamedContainerErrors(t *testing.T) {
 // an emptyDir whatever the template says: persistence comes only from a
 // declared named volume, never from the workspace itself.
 func TestBuildPod_WorkspaceIsAlwaysEmptyDir(t *testing.T) {
-	agentTmpls := map[string]AgentPodTemplate{
-		"golang": {
-			Workspace: &dsl.WorkspaceConfig{MountPath: "/ws"},
-			Spec: map[string]any{
-				"containers": []any{
-					map[string]any{"name": "job", "image": "golang:1.24-alpine", "command": []any{"sleep", "3600"}},
-				},
+	resolved := &dsl.ResolvedPodTemplate{
+		Workspace: &dsl.WorkspaceConfig{MountPath: "/ws"},
+		Template: map[string]any{
+			"containers": []any{
+				map[string]any{"name": "job", "image": "golang:1.24-alpine", "command": []any{"sleep", "3600"}},
 			},
 		},
 	}
-	pod, err := BuildPod("run-abc123", "test-ns", agentTmpls, &dsl.PodTemplate{Name: "golang"}, "", SidecarSpec{}, testShimImage, nil)
+	pod, err := BuildPod("run-abc123", "test-ns", &dsl.JobPodTemplate{Name: "golang", Resolved: resolved}, "", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	var ws *corev1.Volume
 	for i := range pod.Spec.Volumes {
@@ -146,94 +141,86 @@ func TestBuildPod_WorkspaceIsAlwaysEmptyDir(t *testing.T) {
 
 func TestBuildPod_ContainersWorkingDirIsWorkspace(t *testing.T) {
 	t.Run("defaults to /workspace", func(t *testing.T) {
-		pod, err := BuildPod("run-abc123", "test-ns", nil, nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
+		pod, err := BuildPod("run-abc123", "test-ns", nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
 		require.NoError(t, err)
 		require.Len(t, pod.Spec.Containers, 1)
 		assert.Equal(t, "/workspace", pod.Spec.Containers[0].WorkingDir)
 	})
 
 	t.Run("matches customized MountPath", func(t *testing.T) {
-		agentTmpls := map[string]AgentPodTemplate{
-			"golang": {
-				Workspace: &dsl.WorkspaceConfig{MountPath: "/custom-ws"},
-				Spec: map[string]any{
-					"containers": []any{
-						map[string]any{"name": "job", "image": "golang:1.24-alpine", "command": []any{"sleep", "3600"}},
-					},
+		resolved := &dsl.ResolvedPodTemplate{
+			Workspace: &dsl.WorkspaceConfig{MountPath: "/custom-ws"},
+			Template: map[string]any{
+				"containers": []any{
+					map[string]any{"name": "job", "image": "golang:1.24-alpine", "command": []any{"sleep", "3600"}},
 				},
 			},
 		}
-		pod, err := BuildPod("run-abc123", "test-ns", agentTmpls, &dsl.PodTemplate{Name: "golang"}, "", SidecarSpec{}, testShimImage, nil)
+		pod, err := BuildPod("run-abc123", "test-ns", &dsl.JobPodTemplate{Name: "golang", Resolved: resolved}, "", SidecarSpec{}, testShimImage, nil)
 		require.NoError(t, err)
 		require.Len(t, pod.Spec.Containers, 1)
 		assert.Equal(t, "/custom-ws", pod.Spec.Containers[0].WorkingDir)
 		assert.Equal(t, "/custom-ws", pod.Spec.Containers[0].VolumeMounts[0].MountPath)
 	})
 
-	// G5: a named agent template's containers live in agent config, invisible
+	// G5: a named template's containers live in the controller's snapshot, invisible
 	// to dsl's apply-time validateStepTargetedWorkingDir check — pod build is
 	// the only point that ever sees them, so it is the last chance to catch a
 	// job container whose WorkingDir would silently desync step cwd from
 	// artifact/cache resolution (which always uses the workspace mount).
 	t.Run("job container workingDir diverging from workspace mount errors", func(t *testing.T) {
-		agentTmpls := map[string]AgentPodTemplate{
-			"golang": {
-				Spec: map[string]any{
-					"containers": []any{
-						map[string]any{
-							"name":       "job",
-							"image":      "golang:1.24-alpine",
-							"command":    []any{"sleep", "3600"},
-							"workingDir": "/app",
-						},
+		resolved := &dsl.ResolvedPodTemplate{
+			Template: map[string]any{
+				"containers": []any{
+					map[string]any{
+						"name":       "job",
+						"image":      "golang:1.24-alpine",
+						"command":    []any{"sleep", "3600"},
+						"workingDir": "/app",
 					},
 				},
 			},
 		}
-		_, err := BuildPod("run-abc123", "test-ns", agentTmpls, &dsl.PodTemplate{Name: "golang"}, "", SidecarSpec{}, testShimImage, nil)
+		_, err := BuildPod("run-abc123", "test-ns", &dsl.JobPodTemplate{Name: "golang", Resolved: resolved}, "", SidecarSpec{}, testShimImage, nil)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "workingDir")
 		assert.Contains(t, err.Error(), "job")
 	})
 
 	t.Run("job container workingDir matching the workspace mount is allowed", func(t *testing.T) {
-		agentTmpls := map[string]AgentPodTemplate{
-			"golang": {
-				Spec: map[string]any{
-					"containers": []any{
-						map[string]any{
-							"name":       "job",
-							"image":      "golang:1.24-alpine",
-							"command":    []any{"sleep", "3600"},
-							"workingDir": "/workspace",
-						},
+		resolved := &dsl.ResolvedPodTemplate{
+			Template: map[string]any{
+				"containers": []any{
+					map[string]any{
+						"name":       "job",
+						"image":      "golang:1.24-alpine",
+						"command":    []any{"sleep", "3600"},
+						"workingDir": "/workspace",
 					},
 				},
 			},
 		}
-		pod, err := BuildPod("run-abc123", "test-ns", agentTmpls, &dsl.PodTemplate{Name: "golang"}, "", SidecarSpec{}, testShimImage, nil)
+		pod, err := BuildPod("run-abc123", "test-ns", &dsl.JobPodTemplate{Name: "golang", Resolved: resolved}, "", SidecarSpec{}, testShimImage, nil)
 		require.NoError(t, err)
 		require.Len(t, pod.Spec.Containers, 1)
 		assert.Equal(t, "/workspace", pod.Spec.Containers[0].WorkingDir)
 	})
 
 	t.Run("preserves user-set WorkingDir on a sidecar (non-job) container", func(t *testing.T) {
-		agentTmpls := map[string]AgentPodTemplate{
-			"golang": {
-				Spec: map[string]any{
-					"containers": []any{
-						map[string]any{"name": "job", "image": "golang:1.24-alpine", "command": []any{"sleep", "3600"}},
-						map[string]any{
-							"name":       "tools",
-							"image":      "busybox",
-							"command":    []any{"sleep", "3600"},
-							"workingDir": "/app",
-						},
+		resolved := &dsl.ResolvedPodTemplate{
+			Template: map[string]any{
+				"containers": []any{
+					map[string]any{"name": "job", "image": "golang:1.24-alpine", "command": []any{"sleep", "3600"}},
+					map[string]any{
+						"name":       "tools",
+						"image":      "busybox",
+						"command":    []any{"sleep", "3600"},
+						"workingDir": "/app",
 					},
 				},
 			},
 		}
-		pod, err := BuildPod("run-abc123", "test-ns", agentTmpls, &dsl.PodTemplate{Name: "golang"}, "", SidecarSpec{}, testShimImage, nil)
+		pod, err := BuildPod("run-abc123", "test-ns", &dsl.JobPodTemplate{Name: "golang", Resolved: resolved}, "", SidecarSpec{}, testShimImage, nil)
 		require.NoError(t, err)
 		require.Len(t, pod.Spec.Containers, 2)
 		for _, c := range pod.Spec.Containers {
@@ -259,7 +246,7 @@ func TestInjectWorkspace_AllContainers(t *testing.T) {
 }
 
 func TestBuildPod_InjectsArtifactSidecar(t *testing.T) {
-	pod, err := BuildPod("run1", "ns", nil, nil, "job-image:latest",
+	pod, err := BuildPod("run1", "ns", nil, "job-image:latest",
 		SidecarSpec{Image: "sidecar:latest", ControllerURL: "https://controller.example"}, testShimImage, nil)
 	require.NoError(t, err)
 
@@ -287,7 +274,7 @@ func TestBuildPod_InjectsArtifactSidecar(t *testing.T) {
 }
 
 func TestBuildPod_SidecarCommandIsIdle(t *testing.T) {
-	pod, err := BuildPod("run1", "ns", nil, nil, "job-image:latest",
+	pod, err := BuildPod("run1", "ns", nil, "job-image:latest",
 		SidecarSpec{Image: "sidecar:latest"}, testShimImage, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -320,12 +307,12 @@ func findContainer(pod *corev1.Pod, name string) *corev1.Container {
 // runs user code; a token reachable from it would let a job ask the
 // controller for presigned URLs outside its own steps.
 func TestBuildPod_SidecarTokenIsSidecarOnly(t *testing.T) {
-	jobTmpl := &dsl.PodTemplate{Spec: map[string]any{
+	jobTmpl := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "job", "image": "golang:1.24-alpine"},
 		},
 	}}
-	pod, err := BuildPod("run1", "ns", nil, jobTmpl, "job-image:latest",
+	pod, err := BuildPod("run1", "ns", jobTmpl, "job-image:latest",
 		SidecarSpec{Image: "sidecar:latest", ControllerURL: "https://controller.example"}, testShimImage, nil)
 	require.NoError(t, err)
 
@@ -371,7 +358,7 @@ func TestBuildPod_SidecarTokenIsSidecarOnly(t *testing.T) {
 // envFrom Secret. A volume minted with the enrollment audience would hand
 // every job a token that can register an agent.
 func TestBuildPod_SidecarAlwaysGetsProjectedToken(t *testing.T) {
-	pod, err := BuildPod("run1", "ns", nil, nil, "job-image:latest",
+	pod, err := BuildPod("run1", "ns", nil, "job-image:latest",
 		SidecarSpec{Image: "sidecar:latest", ControllerURL: "https://controller.example"}, testShimImage, nil)
 	require.NoError(t, err)
 
@@ -417,14 +404,14 @@ func TestBuildPod_SidecarAlwaysGetsProjectedToken(t *testing.T) {
 // pause subcommand (Component 4 of the step-shell-shim design spec), not
 // "sleep infinity".
 func TestInjectKeepAlive_OnlyJobContainerKeptAlive(t *testing.T) {
-	jobTmpl := &dsl.PodTemplate{Spec: map[string]any{
+	jobTmpl := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "job", "image": "golang:1.24-alpine"},
 			map[string]any{"name": "mysql", "image": "mysql:8"},
 		},
 	}}
 
-	pod, err := BuildPod("run-abc123", "test-ns", nil, jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
+	pod, err := BuildPod("run-abc123", "test-ns", jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 
 	var job, mysql *corev1.Container
@@ -468,7 +455,7 @@ func TestInjectKeepAlive_JobForcesPauseOverExplicitArgs(t *testing.T) {
 // prepended with the exact image/command the spec requires, and that it
 // mounts the ucd-tools volume at /.ucd.
 func TestBuildPod_UcdShimInitContainer(t *testing.T) {
-	pod, err := BuildPod("run-abc123", "test-ns", nil, nil, "golang:1.24-alpine", SidecarSpec{}, "ghcr.io/eirueimi/unified-cd-k8s-agent:latest", nil)
+	pod, err := BuildPod("run-abc123", "test-ns", nil, "golang:1.24-alpine", SidecarSpec{}, "ghcr.io/eirueimi/unified-cd-k8s-agent:latest", nil)
 	require.NoError(t, err)
 
 	require.Len(t, pod.Spec.InitContainers, 1)
@@ -497,14 +484,14 @@ func TestBuildPod_UcdShimInitContainer(t *testing.T) {
 // needs the shim just like the primary (Component 3 of the step-shell-shim
 // design spec).
 func TestBuildPod_UcdShimMountOnEveryContainer(t *testing.T) {
-	jobTmpl := &dsl.PodTemplate{Spec: map[string]any{
+	jobTmpl := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "job", "image": "golang:1.24-alpine"},
 			map[string]any{"name": "mysql", "image": "mysql:8"},
 			map[string]any{"name": "redis", "image": "redis:7"},
 		},
 	}}
-	pod, err := BuildPod("run-abc123", "test-ns", nil, jobTmpl, "fallback:latest",
+	pod, err := BuildPod("run-abc123", "test-ns", jobTmpl, "fallback:latest",
 		SidecarSpec{Image: "sidecar:latest"}, testShimImage, nil)
 	require.NoError(t, err)
 
@@ -526,7 +513,7 @@ func TestBuildPod_UcdShimMountOnEveryContainer(t *testing.T) {
 // runs InitContainers strictly in order and every later init container (or
 // regular container) may itself want to rely on /.ucd being installed.
 func TestBuildPod_UcdShimInitContainerIsFirst(t *testing.T) {
-	jobTmpl := &dsl.PodTemplate{Spec: map[string]any{
+	jobTmpl := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "job", "image": "golang:1.24-alpine"},
 		},
@@ -534,7 +521,7 @@ func TestBuildPod_UcdShimInitContainerIsFirst(t *testing.T) {
 			map[string]any{"name": "warmup", "image": "busybox:1.36", "command": []any{"echo", "warm"}},
 		},
 	}}
-	pod, err := BuildPod("run-abc123", "test-ns", nil, jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
+	pod, err := BuildPod("run-abc123", "test-ns", jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 
 	require.Len(t, pod.Spec.InitContainers, 2, "ucd-shim plus the podTemplate's own initContainer")
@@ -554,7 +541,7 @@ func TestBuildPod_UcdShimInitContainerIsFirst(t *testing.T) {
 // "" for an unnamed template, which is expected (annoPoolStatus alone is the
 // pool/GC/Restore marker for "pool-managed").
 func TestBuildPod_InlineReuseAnnotatedAtCreation(t *testing.T) {
-	jobTmpl := &dsl.PodTemplate{
+	jobTmpl := &dsl.JobPodTemplate{
 		Reuse: true,
 		Spec: map[string]any{
 			"containers": []any{
@@ -563,7 +550,7 @@ func TestBuildPod_InlineReuseAnnotatedAtCreation(t *testing.T) {
 		},
 	}
 
-	pod, err := BuildPod("run-abc123", "test-ns", nil, jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
+	pod, err := BuildPod("run-abc123", "test-ns", jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	assert.Equal(t, poolStatusInUse, pod.Annotations[annoPoolStatus])
 	assert.Equal(t, "", pod.Annotations[annoPoolTemplate])
@@ -574,7 +561,7 @@ func TestBuildPod_InlineReuseAnnotatedAtCreation(t *testing.T) {
 // only jobTmpl.Reuse should trigger the annotations, not merely taking the
 // inline-spec branch.
 func TestBuildPod_InlineNonReuseNotAnnotated(t *testing.T) {
-	jobTmpl := &dsl.PodTemplate{
+	jobTmpl := &dsl.JobPodTemplate{
 		Spec: map[string]any{
 			"containers": []any{
 				map[string]any{"name": "job", "image": "python:3.12-slim"},
@@ -582,7 +569,7 @@ func TestBuildPod_InlineNonReuseNotAnnotated(t *testing.T) {
 		},
 	}
 
-	pod, err := BuildPod("run-abc123", "test-ns", nil, jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
+	pod, err := BuildPod("run-abc123", "test-ns", jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	assert.NotContains(t, pod.Annotations, annoPoolStatus)
 }
@@ -607,7 +594,7 @@ func TestMergeContainers(t *testing.T) {
 // plain container that has no securityContext of its own; if this test fails,
 // that emulation, and the host's chown-as rule that mirrors it, are wrong.
 func TestBuildPod_ArtifactSidecarHasNoContainerSecurityContext(t *testing.T) {
-	tpl := &dsl.PodTemplate{Spec: map[string]any{
+	tpl := &dsl.JobPodTemplate{Spec: map[string]any{
 		"securityContext": map[string]any{"runAsUser": 1000, "fsGroup": 1000},
 		"containers": []any{map[string]any{
 			"name": "job", "image": "job-image:latest",
@@ -618,7 +605,7 @@ func TestBuildPod_ArtifactSidecarHasNoContainerSecurityContext(t *testing.T) {
 		{Image: "sidecar:latest"},
 		{Image: "sidecar:latest", ControllerURL: "http://controller"},
 	} {
-		pod, err := BuildPod("run1", "ns", nil, tpl, "job-image:latest", sc, testShimImage, nil)
+		pod, err := BuildPod("run1", "ns", tpl, "job-image:latest", sc, testShimImage, nil)
 		require.NoError(t, err)
 		sidecar := findContainer(pod, artifactSidecarName)
 		require.NotNil(t, sidecar, "pod must include the unified-artifact sidecar (%+v)", sc)
@@ -655,8 +642,8 @@ func requireInjectedPrimary(t *testing.T, pod *corev1.Pod) {
 }
 
 func TestBuildPod_InlineSidecarOnlyInjectsPrimaryJob(t *testing.T) {
-	jobTmpl := &dsl.PodTemplate{Spec: sidecarOnlySpec()}
-	pod, err := BuildPod("run-abc123", "test-ns", nil, jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
+	jobTmpl := &dsl.JobPodTemplate{Spec: sidecarOnlySpec()}
+	pod, err := BuildPod("run-abc123", "test-ns", jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	requireInjectedPrimary(t, pod)
 	// The injected container must not shift the sidecar ordinals the
@@ -665,30 +652,30 @@ func TestBuildPod_InlineSidecarOnlyInjectsPrimaryJob(t *testing.T) {
 }
 
 func TestBuildPod_NamedTemplateWithoutJobInjectsPrimaryJob(t *testing.T) {
-	agentTmpls := map[string]AgentPodTemplate{"db": {Spec: sidecarOnlySpec()}}
-	pod, err := BuildPod("run-abc123", "test-ns", agentTmpls, &dsl.PodTemplate{Name: "db"}, "fallback:latest", SidecarSpec{}, testShimImage, nil)
+	resolved := &dsl.ResolvedPodTemplate{Template: sidecarOnlySpec()}
+	pod, err := BuildPod("run-abc123", "test-ns", &dsl.JobPodTemplate{Name: "db", Resolved: resolved}, "fallback:latest", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	requireInjectedPrimary(t, pod)
 }
 
 func TestBuildPod_NamedTemplateWithOverrideWithoutJobInjectsPrimaryJob(t *testing.T) {
-	agentTmpls := map[string]AgentPodTemplate{"db": {Spec: sidecarOnlySpec()}}
-	jobTmpl := &dsl.PodTemplate{Name: "db", Override: &dsl.PodSpecPatch{Containers: []map[string]any{
+	resolved := &dsl.ResolvedPodTemplate{Template: sidecarOnlySpec()}
+	jobTmpl := &dsl.JobPodTemplate{Name: "db", Resolved: resolved, Override: &dsl.PodSpecPatch{Containers: []map[string]any{
 		{"name": "mysql", "image": "mysql:8"},
 	}}}
-	pod, err := BuildPod("run-abc123", "test-ns", agentTmpls, jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
+	pod, err := BuildPod("run-abc123", "test-ns", jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	requireInjectedPrimary(t, pod)
 }
 
 func TestBuildPod_DeclaredJobIsNotDuplicated(t *testing.T) {
-	jobTmpl := &dsl.PodTemplate{Spec: map[string]any{
+	jobTmpl := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "job", "image": "golang:1.24"},
 			map[string]any{"name": "mysql", "image": "mysql:8"},
 		},
 	}}
-	pod, err := BuildPod("run-abc123", "test-ns", nil, jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
+	pod, err := BuildPod("run-abc123", "test-ns", jobTmpl, "fallback:latest", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	require.Len(t, pod.Spec.Containers, 2)
 	assert.Equal(t, "job", pod.Spec.Containers[0].Name)
@@ -700,12 +687,12 @@ func TestBuildPod_DeclaredJobIsNotDuplicated(t *testing.T) {
 // ServiceAccount token automounted: jobs cannot pick a ServiceAccount, so the
 // token is an API credential they are not entitled to.
 func TestBuildPod_AutomountServiceAccountTokenDefaultsFalse(t *testing.T) {
-	inline := &dsl.PodTemplate{Spec: map[string]any{
+	inline := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{map[string]any{"name": "job", "image": "golang:1.24-alpine"}},
 	}}
-	for name, tmpl := range map[string]*dsl.PodTemplate{"fallback": nil, "inline": inline} {
+	for name, tmpl := range map[string]*dsl.JobPodTemplate{"fallback": nil, "inline": inline} {
 		t.Run(name, func(t *testing.T) {
-			pod, err := BuildPod("run1", "ns", nil, tmpl, "job-image:latest", SidecarSpec{}, testShimImage, nil)
+			pod, err := BuildPod("run1", "ns", tmpl, "job-image:latest", SidecarSpec{}, testShimImage, nil)
 			require.NoError(t, err)
 			require.NotNil(t, pod.Spec.AutomountServiceAccountToken)
 			assert.False(t, *pod.Spec.AutomountServiceAccountToken)
@@ -718,18 +705,18 @@ func TestBuildPod_AutomountServiceAccountTokenExplicitValueKept(t *testing.T) {
 		"automountServiceAccountToken": false,
 		"containers":                   []any{map[string]any{"name": "job", "image": "golang:1.24-alpine"}},
 	}
-	pod, err := BuildPod("run1", "ns", nil, &dsl.PodTemplate{Spec: spec}, "job-image:latest", SidecarSpec{}, testShimImage, nil)
+	pod, err := BuildPod("run1", "ns", &dsl.JobPodTemplate{Spec: spec}, "job-image:latest", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	require.NotNil(t, pod.Spec.AutomountServiceAccountToken)
 	assert.False(t, *pod.Spec.AutomountServiceAccountToken)
 
-	// An operator-written agent template may opt in explicitly (job-supplied
+	// An operator-declared PodTemplate may opt in explicitly (job-supplied
 	// true is refused by the pod policy before BuildPod); that is kept.
-	agentTmpls := map[string]AgentPodTemplate{"t": {Spec: map[string]any{
+	resolved := &dsl.ResolvedPodTemplate{Template: map[string]any{
 		"automountServiceAccountToken": true,
 		"containers":                   []any{map[string]any{"name": "job", "image": "golang:1.24-alpine"}},
-	}}}
-	pod, err = BuildPod("run1", "ns", agentTmpls, &dsl.PodTemplate{Name: "t"}, "job-image:latest", SidecarSpec{}, testShimImage, nil)
+	}}
+	pod, err = BuildPod("run1", "ns", &dsl.JobPodTemplate{Name: "t", Resolved: resolved}, "job-image:latest", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	require.NotNil(t, pod.Spec.AutomountServiceAccountToken)
 	assert.True(t, *pod.Spec.AutomountServiceAccountToken)
@@ -738,7 +725,7 @@ func TestBuildPod_AutomountServiceAccountTokenExplicitValueKept(t *testing.T) {
 // Disabling the automount must not take the sidecar's store-credential token
 // with it: that one is an explicit projected volume, not the automounted one.
 func TestBuildPod_SidecarTokenSurvivesAutomountDisabled(t *testing.T) {
-	pod, err := BuildPod("run1", "ns", nil, nil, "job-image:latest",
+	pod, err := BuildPod("run1", "ns", nil, "job-image:latest",
 		SidecarSpec{Image: "sidecar:latest", ControllerURL: "https://controller.example"}, testShimImage, nil)
 	require.NoError(t, err)
 	require.NotNil(t, pod.Spec.AutomountServiceAccountToken)
@@ -761,7 +748,7 @@ func TestBuildPod_SidecarTokenSurvivesAutomountDisabled(t *testing.T) {
 	assert.NotNil(t, sc.VolumeMounts)
 }
 
-// A Pod that names a ServiceAccount (operator agent template, or an inline
+// A Pod that names a ServiceAccount (a PodTemplate snapshot, or an inline
 // spec the policy allowed) keeps Kubernetes' default automount behaviour.
 func TestBuildPod_AutomountDefaultKeptWhenServiceAccountNamed(t *testing.T) {
 	for _, field := range []string{"serviceAccountName", "serviceAccount"} {
@@ -770,7 +757,7 @@ func TestBuildPod_AutomountDefaultKeptWhenServiceAccountNamed(t *testing.T) {
 				field:        "deployer",
 				"containers": []any{map[string]any{"name": "job", "image": "golang:1.24-alpine"}},
 			}
-			pod, err := BuildPod("run1", "ns", nil, &dsl.PodTemplate{Spec: spec}, "job-image:latest", SidecarSpec{}, testShimImage, nil)
+			pod, err := BuildPod("run1", "ns", &dsl.JobPodTemplate{Spec: spec}, "job-image:latest", SidecarSpec{}, testShimImage, nil)
 			require.NoError(t, err)
 			assert.Nil(t, pod.Spec.AutomountServiceAccountToken)
 		})
@@ -816,7 +803,7 @@ func TestArtifactSidecar_SpoolsToDedicatedVolume(t *testing.T) {
 	}
 	sidecar := SidecarSpec{Image: "sidecar:latest", ControllerURL: "https://controller.example"}
 	t.Run("BuildPod", func(t *testing.T) {
-		pod, err := BuildPod("run1", "ns", nil, nil, "job-image:latest", sidecar, testShimImage, nil)
+		pod, err := BuildPod("run1", "ns", nil, "job-image:latest", sidecar, testShimImage, nil)
 		require.NoError(t, err)
 		check(t, pod.Spec)
 	})

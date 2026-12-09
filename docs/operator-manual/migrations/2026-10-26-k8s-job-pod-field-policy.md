@@ -17,6 +17,8 @@ Two breaking changes land together.
 
 The policy and the tables are described in [Job Pod field policy](../kubernetes-integration.md#job-pod-field-policy).
 
+> **Superseded in part.** Agent templates (`podTemplates:` in the k8s-agent config), described as unfiltered below, no longer exist: named templates are now `kind: PodTemplate` resources, and the agent checks them with `podTemplatePolicy`. See [Migrating to controller-declared pod templates](2026-12-09-controller-declared-pod-templates.md).
+
 ## The job Pod field policy
 
 Agent templates (`podTemplates:` in the k8s-agent config) are operator-written and are **not**

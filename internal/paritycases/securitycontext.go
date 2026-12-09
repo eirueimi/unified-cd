@@ -63,12 +63,12 @@ func jobContainer() map[string]any {
 	return map[string]any{"name": "job", "image": SecurityContextImage}
 }
 
-func podTemplate(podSC map[string]any, containers ...any) *dsl.PodTemplate {
+func podTemplate(podSC map[string]any, containers ...any) *dsl.JobPodTemplate {
 	spec := map[string]any{"containers": append([]any{jobContainer()}, containers...)}
 	if podSC != nil {
 		spec["securityContext"] = podSC
 	}
-	return &dsl.PodTemplate{Spec: spec}
+	return &dsl.JobPodTemplate{Spec: spec}
 }
 
 func step(i int, name, run string) api.ClaimStage {
@@ -94,7 +94,7 @@ func expectStdout(steps []string, lines map[string][]string) Expectation {
 	return e
 }
 
-func isolatedClaim(runID string, podTpl *dsl.PodTemplate, vols []dsl.VolumeMount, stages ...api.ClaimStage) api.ClaimResponse {
+func isolatedClaim(runID string, podTpl *dsl.JobPodTemplate, vols []dsl.VolumeMount, stages ...api.ClaimStage) api.ClaimResponse {
 	return api.ClaimResponse{
 		RunID:       runID,
 		JobName:     runID,
@@ -178,7 +178,7 @@ func secUIDOnlyWithoutPasswdEntry() Case {
 const artifactCheck = `echo "dl=$(stat -c '%u %g' dl/a.txt)"
 { echo y >> dl/a.txt; } 2>/dev/null && echo "write=ok" || echo "write=denied"`
 
-func artifactClaim(runID string, podTpl *dsl.PodTemplate) api.ClaimResponse {
+func artifactClaim(runID string, podTpl *dsl.JobPodTemplate) api.ClaimResponse {
 	return isolatedClaim(runID, podTpl, nil,
 		api.ClaimStage{Step: &api.ClaimStep{
 			Index: 0, StageIndex: 0, Name: "fetch",
@@ -216,7 +216,7 @@ func secArtifactContainerLevel() Case {
 	return Case{
 		Name: "secctx-artifact-container-level",
 		Claim: func() api.ClaimResponse {
-			tpl := &dsl.PodTemplate{Spec: map[string]any{"containers": []any{job}}}
+			tpl := &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{job}}}
 			return artifactClaim("run-secctx-artifact-container", tpl)
 		},
 		Artifacts: artifactFiles,
@@ -351,7 +351,7 @@ func secHardeningCapsAndPrivileges() Case {
 	return Case{
 		Name: "secctx-hardening-caps-nonewprivs",
 		Claim: func() api.ClaimResponse {
-			tpl := &dsl.PodTemplate{Spec: map[string]any{"containers": []any{job, nbs, plain}}}
+			tpl := &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{job, nbs, plain}}}
 			return isolatedClaim("run-secctx-hardening-caps", tpl, nil,
 				step(0, "dropped", procStatus),
 				containerStep(1, "nbs", "nbs", procStatus),
@@ -381,7 +381,7 @@ func secHardeningReadOnlyRootfs() Case {
 	return Case{
 		Name: "secctx-hardening-readonly-rootfs",
 		Claim: func() api.ClaimResponse {
-			tpl := &dsl.PodTemplate{Spec: map[string]any{"containers": []any{job}}}
+			tpl := &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{job}}}
 			return isolatedClaim("run-secctx-hardening-ro", tpl, dataVolume, step(0, "check", check))
 		},
 		Expect: expectStdout([]string{"check"}, map[string][]string{"check": {

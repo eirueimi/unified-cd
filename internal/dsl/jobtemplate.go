@@ -132,7 +132,7 @@ func rejectTemplateMetrics(entries []StepEntry, prefix string) error {
 }
 
 // ToSpec converts the template into the dsl.Spec shape the uses: expansion
-// consumes: the podTemplate subset becomes a regular PodTemplate whose Spec map
+// consumes: the podTemplate subset becomes a regular JobPodTemplate whose Spec map
 // carries only containers/volumes.
 func (t *JobTemplate) ToSpec() Spec {
 	spec := Spec{
@@ -158,7 +158,7 @@ func (t *JobTemplate) ToSpec() Spec {
 			}
 			m["volumes"] = list
 		}
-		spec.PodTemplate = &PodTemplate{Spec: m}
+		spec.PodTemplate = &JobPodTemplate{Spec: m}
 	}
 	return spec
 }

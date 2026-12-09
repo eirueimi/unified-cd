@@ -1,8 +1,14 @@
-# Demonstrates: named podTemplate — reference a template defined in the k8s-agent config
+# Demonstrates: named podTemplate — reference a kind: PodTemplate declared on the controller
 # Usage:
-#   Ensure the k8s-agent config defines a "golang" template (see examples/config/k8s-agent.yaml)
+#   unified-cd apply -f examples/resources/podtemplate.yaml   # declares the "golang" template
 #   unified-cd apply -f examples/jobs/k8s/pod-named.yaml
 #   unified-cd run trigger go-build
+#
+# The "golang" template in examples/resources/podtemplate.yaml sets serviceAccountName, which only a
+# Kubernetes agent can honour, so this job runs on a Kubernetes agent. That agent must allow the
+# service account in its podTemplatePolicy (see examples/config/k8s-agent.yaml), or the run fails
+# with "k8s: pod template policy: ...". A template with only portable fields (plain containers,
+# emptyDir volumes) would need no agentSelector and could run on a host agent too.
 apiVersion: unified-cd/v1
 kind: Job
 metadata:
@@ -10,7 +16,7 @@ metadata:
 spec:
   agentSelector:
     - kind:kubernetes
-  # references the "golang" named template from the k8s-agent configuration file
+  # references the "golang" PodTemplate resource; the controller resolves it when the run is created
   podTemplate:
     name: golang
   steps:
@@ -19,15 +25,3 @@ spec:
 
     - name: test
       run: cd /workspace && go test ./...
-
-# Corresponding agent config entry (examples/config/k8s-agent.yaml):
-#
-# podTemplates:
-#   golang:
-#     workspace:
-#       mountPath: /workspace
-#     spec:
-#       containers:
-#         - name: job
-#           image: golang:1.24-alpine
-#           # command omitted → agent injects ["/.ucd/ucd-sh", "pause"] automatically

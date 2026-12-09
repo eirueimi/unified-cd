@@ -16,7 +16,7 @@ func TestAgentCapabilities_NativeAlways(t *testing.T) {
 	// runtimeAvailable == false -> only native
 	assert.Equal(t, []string{"native"}, agentCapabilities(false, false))
 	// runtimeAvailable == true -> native + container
-	assert.ElementsMatch(t, []string{"native", "container"}, agentCapabilities(true, false))
+	assert.ElementsMatch(t, []string{"native", "container", "podtemplate"}, agentCapabilities(true, false))
 }
 
 // recordHandler keeps every record so a test can assert on what was logged.
@@ -83,12 +83,12 @@ func TestLogRegistration_RuntimePresentDoesNotWarn(t *testing.T) {
 	assert.Equal(t, slog.LevelInfo, h.records[0].Level)
 	caps, ok := attr(h.records[0], "capabilities")
 	require.True(t, ok)
-	assert.ElementsMatch(t, []string{"native", "container", "securitycontext"}, caps.Any())
+	assert.ElementsMatch(t, []string{"native", "container", "securitycontext", "podtemplate"}, caps.Any())
 }
 
 func TestAgentCapabilities_SecurityContextOnlyWithPassingProbe(t *testing.T) {
-	assert.ElementsMatch(t, []string{"native", "container", "securitycontext"}, agentCapabilities(true, true))
-	assert.ElementsMatch(t, []string{"native", "container"}, agentCapabilities(true, false))
+	assert.ElementsMatch(t, []string{"native", "container", "securitycontext", "podtemplate"}, agentCapabilities(true, true))
+	assert.ElementsMatch(t, []string{"native", "container", "podtemplate"}, agentCapabilities(true, false))
 	// Without a runtime the probe cannot have passed.
 	assert.Equal(t, []string{"native"}, agentCapabilities(false, true))
 }
@@ -124,8 +124,8 @@ func TestAgentCapabilities_UsesProbeOnce(t *testing.T) {
 	a := &Agent{ToolsDir: "/t", PauseImage: "p", WorkspaceDir: t.TempDir()}
 	a.resolvedRuntime = &probeFakeRT{}
 	a.runtimeOnce.Do(func() {})
-	assert.ElementsMatch(t, []string{"native", "container", "securitycontext"}, a.capabilities())
-	assert.ElementsMatch(t, []string{"native", "container", "securitycontext"}, a.capabilities())
+	assert.ElementsMatch(t, []string{"native", "container", "securitycontext", "podtemplate"}, a.capabilities())
+	assert.ElementsMatch(t, []string{"native", "container", "securitycontext", "podtemplate"}, a.capabilities())
 	assert.Equal(t, 1, calls, "the probe runs once per process")
 	assert.Equal(t, int64(65536), a.securityContextProbe().MaxMappedID)
 }
@@ -141,7 +141,7 @@ func TestAgentCapabilities_ProbeSkippedWithoutToolsDir(t *testing.T) {
 	a := &Agent{PauseImage: "p"}
 	a.resolvedRuntime = &probeFakeRT{}
 	a.runtimeOnce.Do(func() {})
-	assert.Equal(t, []string{"native", "container"}, a.capabilities())
+	assert.Equal(t, []string{"native", "container", "podtemplate"}, a.capabilities())
 	assert.NotEmpty(t, a.securityContextProbe().Reason)
 }
 

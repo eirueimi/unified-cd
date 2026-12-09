@@ -101,8 +101,14 @@ type K8sAgent struct {
 // agent that advertises pod (dsl.NormalizeCapabilities). Advertising it
 // explicitly would make a new k8s agent fail registration against an older
 // controller that does not know the name.
+//
+// podtemplate IS listed, for the opposite reason: the agent builds named
+// templates only from the controller's snapshot, so a new agent against an
+// older controller (which sends only the template name) must be refused. That
+// controller rejects the registration with `unknown capability: podtemplate`,
+// which enforces "upgrade the controller first".
 func k8sAgentCapabilities() []string {
-	return []string{dsl.CapPod, dsl.CapContainer}
+	return []string{dsl.CapPod, dsl.CapContainer, dsl.CapPodTemplate}
 }
 
 // NewK8sAgent creates a new K8sAgent.
@@ -110,7 +116,7 @@ func NewK8sAgent(cfg Config, agentClient *agentlib.Client, pm *PodManager, exec 
 	a := &K8sAgent{cfg: cfg, client: agentClient, pm: pm, exec: exec, pool: pool, podBindings: newPodBindingSet()}
 	if pool != nil {
 		a.kube = pool.client
-		pool.limitFor = func(name string) (resource.Quantity, bool) { return resolveWorkspaceSizeLimit(a.cfg, name) }
+		pool.limitFor = func(pt *dsl.JobPodTemplate) (resource.Quantity, bool) { return resolveWorkspaceSizeLimit(a.cfg, pt) }
 	}
 	a.dispatch = a.executeRun
 	return a
@@ -363,17 +369,17 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 		a.failRun(ctx, c.RunID, fmt.Sprintf("k8s: step %q targets container %q, which is reserved for the agent (the artifact sidecar holds the object-store credentials; ucd-shim has exited before steps run); no step may run in it. Re-apply the job with container: %q or a podTemplate container", name, ctr, dsl.PrimaryContainerName))
 		return
 	}
-
-	// The job pod field policy (podpolicy.go). Checked before the pool, any
-	// volume lock and BuildPod: a reused pod is handed out without BuildPod,
+	// The pod policies (podpolicy.go): podTemplatePolicy on the controller's
+	// snapshot, jobPodPolicy on the job's own content. Checked before the pool,
+	// any volume lock and BuildPod: a reused pod is handed out without BuildPod,
 	// and a refused run must neither wait for nor take a volume.
-	if err := a.cfg.JobPodPolicy.checkJobPodTemplate(a.cfg.PodTemplates, c.PodTemplate, a.namedVolumeOfClaim); err != nil {
+	if err := a.checkClaimPodPolicy(c.PodTemplate); err != nil {
 		a.failRun(ctx, c.RunID, err.Error())
 		return
 	}
 	// Job-chosen mount paths are mounted into the artifact sidecar too; no
 	// jobPodPolicy setting allows a path over its binaries or credentials.
-	if err := CheckJobMountPaths(c.PodTemplate, a.workspaceMount(c.PodTemplate), c.Volumes); err != nil {
+	if err := CheckClaimMountPaths(c.PodTemplate, a.workspaceMount(c.PodTemplate), c.Volumes); err != nil {
 		a.failRun(ctx, c.RunID, err.Error())
 		return
 	}
@@ -403,11 +409,7 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	rootVolume := false
 
 	if usePool {
-		templateName := ""
-		if c.PodTemplate != nil {
-			templateName = c.PodTemplate.Name
-		}
-		pp, err := a.pool.ClaimPod(ctx, c.RunID, templateName, a.cfg.PodTemplates, c.PodTemplate, a.cfg.PodImage,
+		pp, err := a.pool.ClaimPod(ctx, c.RunID, c.PodTemplate, a.cfg.PodImage,
 			SidecarSpec{Image: a.cfg.SidecarImage, ControllerURL: a.cfg.Server}, a.cfg.ShimImage)
 		if err != nil {
 			a.failRun(ctx, c.RunID, fmt.Sprintf("k8s: failed to acquire Pod: %v", err))
@@ -526,7 +528,7 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	// installs the masker itself via SetMasker after fetching secrets, so
 	// this wrapper does neither).
 	backend := newK8sBackend(a, c.RunID, c.JobName, podName, mountPath, dsl.SidecarContainerNames(c.PodTemplate), claimSince)
-	backend.tmplName = claimTemplateName(c.PodTemplate)
+	backend.podTmpl = c.PodTemplate
 	backend.volumePaths = volumePaths
 	backend.volumes = mountedVolumes(mountPath, volumeMounts)
 

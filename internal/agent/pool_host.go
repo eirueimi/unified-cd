@@ -46,6 +46,7 @@ func reuseWithVolumes(c api.ClaimResponse) bool {
 type hostPodFingerprintInput struct {
 	JobName, WorkDir, MountPath string
 	Defs                        []containerDef // claimContainerDefs output, incl. Security
+	EmptyDirs                   []string       // every declared emptyDir, mounted or not
 	PodSecurity                 dsl.EffectiveSecurity
 	ImageIDs                    map[string]string // from pullClaimImages
 	PauseImage, RunnerImage     string
@@ -330,7 +331,7 @@ func gcActiveSet(snapshot func() []string, pool *hostPodPool) map[string]struct{
 // workspace from inside the pod, as root in the pause container (the previous
 // run's files may belong to any uid), then re-applies the pod's fsGroup, which
 // Start does only at creation. A failure means the pod must not be reused.
-func (m *claimPodManager) prepareReuse(ctx context.Context, pt *dsl.PodTemplate) error {
+func (m *claimPodManager) prepareReuse(ctx context.Context, pt *dsl.JobPodTemplate) error {
 	podEff, err := dsl.ResolveSecurity(podSecurityContext(pt), nil)
 	if err != nil {
 		return fmt.Errorf("claim pod: %w", err)

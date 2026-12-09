@@ -20,6 +20,7 @@
   import AppSourceList from "./routes/AppSourceList.svelte";
   import SecretList from "./routes/SecretList.svelte";
   import AgentVolumeList from "./routes/AgentVolumeList.svelte";
+  import PodTemplateList from "./routes/PodTemplateList.svelte";
 
   const routes = {
     "/": JobList,
@@ -31,6 +32,7 @@
     "/agents": AgentMonitor,
     "/agents/:id": AgentDetail,
     "/volumes": AgentVolumeList,
+    "/pod-templates": PodTemplateList,
     "/tokens": TokenList,
     "/accounts": AccountList,
     "/resources/schedules": ScheduleList,
@@ -76,6 +78,7 @@
   <a href="#/">Jobs</a>
   {#if allows($grants, 'agent.read')}<a href="#/agents">Agents</a>{/if}
   {#if allows($grants, 'agentvolume.read')}<a href="#/volumes">Volumes</a>{/if}
+  {#if allows($grants, 'podtemplate.read')}<a href="#/pod-templates">Pod templates</a>{/if}
   {#if showSchedules || showWebhooks || showGitCredentials || showAppSources || showSecrets}
   <div class="dropdown">
     <span class="dropdown-trigger" class:nav-active={router.location.startsWith('/resources/')} tabindex="0" role="button" aria-haspopup="true">Resources ▾</span>

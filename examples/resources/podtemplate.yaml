@@ -1,0 +1,35 @@
+# PodTemplate — a named pod template that jobs select with podTemplate.name.
+# The controller resolves the name when a run is created, so the template behaves the same
+# whichever agent runs the job. spec.template is a Kubernetes PodSpec subset.
+#
+# Usage:
+#   unified-cd apply -f examples/resources/podtemplate.yaml
+# Then, in a job:
+#   spec:
+#     podTemplate:
+#       name: golang
+#
+# A template that defines no container named "job" uses the agent's default image for it.
+# Container names "unified-artifact" and "ucd-shim" and volume names "workspace" and "ucd-tools"
+# are reserved. Every volumeMounts[].name must refer to a volume declared in spec.template.volumes.
+# The Kubernetes agent still applies its podTemplatePolicy to the template before it builds a pod.
+
+apiVersion: unified-cd/v1
+kind: PodTemplate
+metadata:
+  name: golang            # DNS-1123 label
+spec:
+  workspace:
+    mountPath: /workspace # optional
+  workspaceSizeLimit: 40Gi # optional; Kubernetes agent only
+  template:
+    serviceAccountName: ci-deployer
+    containers:
+      - name: job
+        image: golang:1.24-alpine
+        volumeMounts: [{ name: cache, mountPath: /cache }]
+      - name: db
+        image: postgres:16
+    volumes:
+      - name: cache
+        emptyDir: {}

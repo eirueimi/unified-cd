@@ -4,10 +4,12 @@ kind: Namespace
 metadata:
   name: {{ .Values.jobNamespace.name }}
   labels:
-    # Job Pods. The k8s agent's jobPodPolicy is the unified-cd-side check; this is the
-    # cluster-side one. baseline rejects privileged, hostPath, host namespaces and
-    # Unconfined profiles even in operator templates: an agent template that needs them
-    # (Docker-in-Docker, rootless BuildKit) needs a namespace labelled privileged.
+    # Job Pods. The k8s agent's jobPodPolicy (a job's own pod content) and
+    # podTemplatePolicy (controller-declared PodTemplates) are the unified-cd-side
+    # checks; this is the cluster-side one. baseline rejects privileged, hostPath,
+    # host namespaces and Unconfined profiles even in operator templates: a PodTemplate
+    # that needs them (Docker-in-Docker, rootless BuildKit) needs a namespace labelled
+    # privileged.
     # restricted is audited only: agent-built Pods do not meet it, and a warn label
     # would print a warning on every Pod the agent creates.
     pod-security.kubernetes.io/enforce: {{ .Values.jobNamespace.podSecurity.enforce }}

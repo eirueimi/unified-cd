@@ -42,8 +42,10 @@ func TestEvaluateSchedulability(t *testing.T) {
 // banner never reports satisfiable a pod job that the claim would never hand it.
 func TestEvaluateSchedulability_NullCapabilitiesAgentIsAHostAgent(t *testing.T) {
 	legacy := agent(nil, nil)
-	podSpec := dsl.Spec{PodTemplate: &dsl.PodTemplate{Name: "agent-side-template"}}
-	require.Equal(t, []string{dsl.CapPod}, dsl.RequiredCaps(podSpec))
+	podSpec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Name: "k8s-template", Resolved: &dsl.ResolvedPodTemplate{
+		Template: map[string]any{"serviceAccountName": "ci"},
+	}}}
+	require.Equal(t, []string{dsl.CapPod, dsl.CapPodTemplate}, dsl.RequiredCaps(podSpec))
 
 	s := EvaluateSchedulability(podSpec, []api.AgentInfo{legacy}, nil)
 	assert.False(t, s.Satisfiable)
@@ -57,7 +59,7 @@ func TestEvaluateSchedulability_NullCapabilitiesAgentIsAHostAgent(t *testing.T) 
 // an old Kubernetes agent (pod implies securitycontext), but not by an old host
 // agent or a NULL-capabilities agent, which would silently drop the fields.
 func TestEvaluateSchedulability_SecurityContext(t *testing.T) {
-	spec := dsl.Spec{PodTemplate: &dsl.PodTemplate{Spec: map[string]any{
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{
 		"securityContext": map[string]any{"runAsUser": 1000},
 		"containers":      []any{map[string]any{"name": "job", "image": "x"}},
 	}}}
@@ -72,4 +74,72 @@ func TestEvaluateSchedulability_SecurityContext(t *testing.T) {
 	assert.True(t, EvaluateSchedulability(spec, []api.AgentInfo{newHost}, nil).Satisfiable)
 	assert.True(t, EvaluateSchedulability(spec, []api.AgentInfo{oldK8s}, nil).Satisfiable,
 		"an agent stored before normalization existed must still count")
+}
+
+// A pod that sets a Kubernetes-only field is pinned to a Kubernetes agent; when
+// only host agents are registered the reason names the field.
+func TestSchedulability_K8sOnlyReason(t *testing.T) {
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Name: "deploy", Resolved: &dsl.ResolvedPodTemplate{
+		Template: map[string]any{"serviceAccountName": "deployer"},
+	}}}
+	host := agent([]string{"native", "container", "securitycontext", "podtemplate"}, nil)
+
+	s := EvaluateSchedulability(spec, []api.AgentInfo{host}, nil)
+	assert.False(t, s.Satisfiable)
+	assert.Equal(t, `requires a Kubernetes agent: podTemplate "deploy" sets serviceAccountName`, s.Reason)
+}
+
+func TestSchedulability_InlineK8sOnlyReason(t *testing.T) {
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{
+		"nodeSelector": map[string]any{"disk": "ssd"},
+		"containers":   []any{map[string]any{"name": "job", "image": "x"}},
+	}}}
+	host := agent([]string{"native", "container", "securitycontext", "podtemplate"}, nil)
+
+	s := EvaluateSchedulability(spec, []api.AgentInfo{host}, nil)
+	assert.False(t, s.Satisfiable)
+	assert.Equal(t, "requires a Kubernetes agent: podTemplate.spec sets nodeSelector", s.Reason)
+}
+
+// Agents that predate the podtemplate capability cannot run a job that names a
+// template, even a portable one; the reason says to upgrade them.
+func TestSchedulability_OldAgentsNeedUpgrade(t *testing.T) {
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Name: "build", Resolved: &dsl.ResolvedPodTemplate{
+		Template: map[string]any{"containers": []any{map[string]any{"name": "job", "image": "x"}}},
+	}}}
+	require.Equal(t, []string{dsl.CapContainer, dsl.CapPodTemplate}, dsl.RequiredCaps(spec))
+	old := agent([]string{"native", "container"}, nil)
+
+	s := EvaluateSchedulability(spec, []api.AgentInfo{old}, nil)
+	assert.False(t, s.Satisfiable)
+	assert.Equal(t, "no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate or declare pod volumes", s.Reason)
+}
+
+// A Kubernetes-only named template with only an old Kubernetes agent registered
+// (pod, no podtemplate): the agent exists, it is just too old, so the reason
+// reports the missing capability rather than "requires a Kubernetes agent".
+func TestSchedulability_OldK8sAgentReportsMissingPodTemplate(t *testing.T) {
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Name: "deploy", Resolved: &dsl.ResolvedPodTemplate{
+		Template: map[string]any{"serviceAccountName": "deployer"},
+	}}}
+	require.Equal(t, []string{dsl.CapPod, dsl.CapPodTemplate}, dsl.RequiredCaps(spec))
+	oldK8s := agent([]string{"pod", "container", "securitycontext"}, nil)
+
+	s := EvaluateSchedulability(spec, []api.AgentInfo{oldK8s}, nil)
+	assert.False(t, s.Satisfiable)
+	assert.Equal(t, "no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate or declare pod volumes", s.Reason)
+}
+
+// An inline pod with emptyDir volumes needs the podtemplate capability too, so
+// an old host agent reports the upgrade reason.
+func TestSchedulability_InlineVolumesNeedUpgrade(t *testing.T) {
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{
+		"volumes":    []any{map[string]any{"name": "cache", "emptyDir": map[string]any{}}},
+		"containers": []any{map[string]any{"name": "job", "image": "x"}},
+	}}}
+	require.Equal(t, []string{dsl.CapContainer, dsl.CapPodTemplate}, dsl.RequiredCaps(spec))
+	old := agent([]string{"native", "container"}, nil)
+	s := EvaluateSchedulability(spec, []api.AgentInfo{old}, nil)
+	assert.False(t, s.Satisfiable)
+	assert.Contains(t, s.Reason, "capability podtemplate")
 }

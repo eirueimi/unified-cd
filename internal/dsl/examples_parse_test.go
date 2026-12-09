@@ -86,6 +86,8 @@ func TestExamplesParse(t *testing.T) {
 					_, parseErr = ParseGitCredential(strings.NewReader(doc))
 				case "AgentVolume":
 					_, parseErr = ParseAgentVolume(strings.NewReader(doc))
+				case "PodTemplate":
+					_, parseErr = ParsePodTemplate(strings.NewReader(doc))
 				default:
 					t.Fatalf("doc %d: unknown kind %q", i, kindProbe.Kind)
 				}

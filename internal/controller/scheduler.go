@@ -188,7 +188,6 @@ func checkAndFireSchedules(ctx context.Context, st store.Store, now time.Time) {
 			var displayName string
 			runSpec := job.Spec
 			if serr == nil {
-				requiredCaps = dsl.RequiredCaps(jobSpec)
 				var selErr error
 				agentSelector, selErr = dsl.ExpandAgentSelector(jobSpec.AgentSelector, params)
 				if selErr != nil {
@@ -233,6 +232,17 @@ func checkAndFireSchedules(ctx context.Context, st store.Store, now time.Time) {
 					slog.Warn("checkAndFireSchedules: secret name resolution failed", "schedule", sc.Name, "error", err)
 					continue
 				}
+				// Snapshot the named PodTemplate before inferring routing, as the
+				// API and webhook paths do. A missing template or an invalid
+				// container reference is a deterministic job error, so skip the
+				// fire and leave last_fired_at untouched; the schedule fires
+				// once the template is declared.
+				runSpec, err = resolvePodTemplate(ctx, st, runSpec, &jobSpec)
+				if err != nil {
+					slog.Warn("checkAndFireSchedules: podTemplate resolution failed, skipping fire", "schedule", sc.Name, "job", sc.JobName, "error", err)
+					continue
+				}
+				requiredCaps = dsl.RequiredCaps(jobSpec)
 			}
 			scheduledAt := next
 			_, err := st.CreateRun(ctx, sc.JobName, params, runSpec, agentSelector, requiredCaps, "schedule:"+sc.Name, displayName, store.RunOrigin{Trigger: api.TriggerSchedule, JobLabels: job.Labels, JobAnnotations: job.Annotations, ScheduledAt: &scheduledAt})
@@ -413,15 +423,13 @@ func resolveGitPendingRuns(ctx context.Context, st store.Store, resolver *gittem
 			failResolved("forbidden step container target", verr)
 			continue
 		}
-		// A named podTemplate (podTemplate.name) references a template whose
-		// containers live in agent config — the controller cannot see them, so
-		// container references cannot be validated here. They are validated at
-		// pod build time on the agent instead.
-		if rspec.PodTemplate == nil || rspec.PodTemplate.Name == "" {
-			if verr := dsl.ValidateContainerReferences(rspec); verr != nil {
-				failResolved("invalid container reference", verr)
-				continue
-			}
+		// Container references are validated against the merged pod, which for
+		// a named podTemplate is the run's resolved snapshot plus the job's
+		// override and any uses: contributions. This is the first point where
+		// that pod is complete: apply defers named-template jobs to here.
+		if verr := dsl.ValidateContainerReferences(rspec); verr != nil {
+			failResolved("invalid container reference", verr)
+			continue
 		}
 		// bo.Success is deferred until the UpdateRunSpec write actually lands.
 		// Marking success right after a successful resolve (before the write)

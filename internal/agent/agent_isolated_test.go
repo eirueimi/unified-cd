@@ -379,7 +379,7 @@ func TestExecuteRun_Isolated_EmptyRunnerImage_OKWhenPodTemplateSuppliesJob(t *te
 	a.resolvedRuntime = f
 
 	// podTemplate supplies the "job" primary, so RunnerImage is not needed.
-	jobTemplate := &dsl.PodTemplate{Spec: map[string]any{
+	jobTemplate := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "job", "image": "golang:1.22"},
 		},

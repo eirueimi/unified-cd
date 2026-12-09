@@ -47,16 +47,16 @@ The artifact sidecar (`unified-artifact`) and the shim init container
 
 > **A `uses:`-free job's `container:` references are now validated at
 > `apply` time, not just at run creation/exec.** Applying a plain job (no
-> `uses:` step anywhere in `steps:`/`finally:`, and no named agent-side
+> `uses:` step anywhere in `steps:`/`finally:`, and no named
 > `podTemplate.name`) whose `container:` names something the job's own
 > inline `podTemplate` doesn't define now fails immediately with the same
 > `step "x" references container "y", which is not defined in the job's
 > podTemplate` error — previously this only surfaced at run creation (for a
 > uses-bearing spec) or opaquely at step-exec time. A spec that carries any
-> `uses:` step, or a named agent-side `podTemplate.name` (its containers live
-> in agent config, invisible at apply time), still defers this check to
-> resolution/pod-build, since the template's pod-shape merge or the agent's
-> template may supply the reference later. See [Job fails apply with a dangling `container:`
+> `uses:` step, or a named `podTemplate.name` (its containers live in a
+> [PodTemplate](../resources/pod-template.md) resource, which `apply` does not look
+> up), still defers this check to run creation, since the template's pod-shape
+> merge or the PodTemplate may supply the reference then. See [Job fails apply with a dangling `container:`
 > reference](../../troubleshooting/templates-and-uses.md#job-fails-apply-with-a-dangling-container-reference)
 > in Troubleshooting.
 
@@ -190,6 +190,14 @@ the **caller's** `podTemplate` so the inlined steps have somewhere to run:
   or `ucd-tools`, fails run creation — those names are owned by the system
   (the primary container, the artifact/cache sidecar, and the injected
   workspace/tools volumes).
+- **With a named PodTemplate, the contribution joins the job's `override`.** When the caller
+  names a [PodTemplate](../resources/pod-template.md) (`podTemplate.name`), the template's
+  containers and volumes are gap-filled into the caller's `override`, never into the PodTemplate's
+  own content, so the two stay separate. The same rules apply: a name the PodTemplate or the
+  caller's `override` already defines with a different definition is a run-creation error, and a
+  container that the `uses:` template adds satisfies a step's `container:` reference. The run's
+  class is recomputed on the merged result, so a contribution with a Kubernetes-only field (such
+  as a `hostPath` volume) moves the run to a Kubernetes agent.
 
 In **scope** mode (`runsIn.image` on the `uses:` step), the template runs in
 its own throwaway container/pod, not the caller's — so a template `podTemplate`

@@ -48,6 +48,13 @@ const (
 	ServiceAccountToken Permission = "serviceaccount.token"
 )
 
+// PodTemplate permissions (catalogue positions 30-31, global-only; read is in
+// the viewer bundle, write is admin only).
+const (
+	PodTemplateRead  Permission = "podtemplate.read"
+	PodTemplateWrite Permission = "podtemplate.write"
+)
+
 // folderScopableCount is the number of leading catalogue entries that may be
 // granted on a folder.
 const folderScopableCount = 9
@@ -67,6 +74,7 @@ var catalogue = []Permission{
 	AgentEnroll,
 	AgentVolumeRead, AgentVolumeWrite,
 	AccountManage, ServiceAccountToken,
+	PodTemplateRead, PodTemplateWrite,
 }
 
 // bitOf returns the Set bit index of p, or -1 when p is not in the catalogue.
@@ -102,7 +110,7 @@ var RoleNames = []string{"admin", "developer", "viewer"}
 
 // Bundle returns the global permission set of a built-in role.
 func Bundle(role string) (Set, bool) {
-	viewer := Set(0).With(JobRead, VarsRead, WebhookRead, AppSourceRead, AgentRead, AgentVolumeRead)
+	viewer := Set(0).With(JobRead, VarsRead, WebhookRead, AppSourceRead, AgentRead, AgentVolumeRead, PodTemplateRead)
 	switch role {
 	case "viewer":
 		return viewer, true

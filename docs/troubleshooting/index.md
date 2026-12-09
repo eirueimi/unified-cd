@@ -8,6 +8,8 @@ covers it.
 - [Run stays `Queued` forever](runs-and-scheduling.md#run-stays-queued-forever)
 - [Run failed with "no eligible agent available to claim it"](runs-and-scheduling.md#run-failed-with-no-eligible-agent-available-to-claim-it)
 - [Job stays Queued / unschedulable warning](runs-and-scheduling.md#job-stays-queued-unschedulable-warning)
+- [Run stays Queued: `requires a Kubernetes agent`](runs-and-scheduling.md#run-stays-queued-requires-a-kubernetes-agent)
+- [Run creation fails: `PodTemplate "<name>" is not declared`](runs-and-scheduling.md#run-creation-fails-podtemplate-is-not-declared)
 - [Job stays Queued: no agent declares volume](runs-and-scheduling.md#job-stays-queued-no-agent-declares-volume)
 - [Run stays Queued: the volume it mounts is below `minFreeDisk`](runs-and-scheduling.md#run-stays-queued-the-volume-it-mounts-is-below-minfreedisk)
 - [Run marked `Failed` with "agent lost"](runs-and-scheduling.md#run-marked-failed-with-agent-lost)
@@ -35,6 +37,7 @@ covers it.
 - [Run fails: `container has runAsNonRoot and image will run as root`](steps-and-execution.md#run-fails-container-has-runasnonroot-and-image-will-run-as-root)
 - [A securityContext job stays Queued: `container runtime cannot honour securityContext`](steps-and-execution.md#a-securitycontext-job-stays-queued-container-runtime-cannot-honour-securitycontext)
 - [Agent exits after an upgrade: `permanent error, giving up retry` with `status=400`](steps-and-execution.md#agent-exits-after-an-upgrade-permanent-error-giving-up-retry-with-status400)
+- [Run fails immediately on Kubernetes: `k8s: pod template policy: ...`](steps-and-execution.md#run-fails-immediately-on-kubernetes-k8s-pod-template-policy)
 
 **Artifacts and Storage**
 
@@ -78,6 +81,10 @@ covers it.
 - [A Kubernetes agent fails at startup with `k8s agent config: "volumes" is no longer supported`](agents-and-enrollment.md#a-kubernetes-agent-fails-at-startup-with-k8s-agent-config-volumes-is-no-longer-supported)
 - [A Kubernetes agent reports a volume not ready](agents-and-enrollment.md#a-kubernetes-agent-reports-a-volume-not-ready-get-apiv1agents)
 - [A Kubernetes agent fails at startup with `workspace.pvc was removed`](agents-and-enrollment.md#a-kubernetes-agent-fails-at-startup-with-workspacepvc-was-removed)
+- [A Kubernetes agent fails at startup with `"podTemplates" is no longer supported`](agents-and-enrollment.md#a-kubernetes-agent-fails-at-startup-with-podtemplates-is-no-longer-supported)
+- [An agent exits after an upgrade with `unknown capability: podtemplate`](agents-and-enrollment.md#an-agent-exits-after-an-upgrade-with-status400-and-unknown-capability-podtemplate)
+- [A run fails with `controller did not resolve podTemplate <name>; upgrade the controller`](agents-and-enrollment.md#a-run-fails-with-controller-did-not-resolve-podtemplate-name-upgrade-the-controller)
+- [A host agent run fails with `host agent cannot run this pod`](agents-and-enrollment.md#a-host-agent-run-fails-with-host-agent-cannot-run-this-pod)
 - [A host agent is not claiming: `free disk space below minimum, skipping claim`](agents-and-enrollment.md#a-host-agent-is-not-claiming-free-disk-space-below-minimum-skipping-claim)
 
 **Controller and Database**

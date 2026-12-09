@@ -23,6 +23,7 @@ func TestApplyResource_EachKind(t *testing.T) {
 		{"WebhookReceiver", "wh1", "apiVersion: unified-cd/v1\nkind: WebhookReceiver\nmetadata:\n  name: wh1\nspec:\n  trigger:\n    job: j1\n  auth:\n    type: none\n    allowUnauthenticated: true"},
 		{"GitCredential", "gc1", "apiVersion: unified-cd/v1\nkind: GitCredential\nmetadata:\n  name: gc1\nspec:\n  host: github.com\n  type: token\n  secretRef: s"},
 		{"AppSource", "as1", "apiVersion: unified-cd/v1\nkind: AppSource\nmetadata:\n  name: as1\nspec:\n  repoURL: https://x/y\n  targetRevision: main\n  path: jobs"},
+		{"PodTemplate", "pt1", "apiVersion: unified-cd/v1\nkind: PodTemplate\nmetadata:\n  name: pt1\nspec:\n  template:\n    containers:\n      - name: tools\n        image: golang:1.22"},
 	}
 	for _, c := range cases {
 		got, err := applyResource(ctx, pg, c.kind, "", []byte(c.doc))
@@ -33,6 +34,23 @@ func TestApplyResource_EachKind(t *testing.T) {
 			t.Errorf("%s: name = %q, want %q", c.kind, got, c.wantName)
 		}
 	}
+}
+
+func TestApplyResource_PodTemplate(t *testing.T) {
+	pg := storetest.NewTestPostgres(t)
+	ctx := context.Background()
+	doc := "apiVersion: unified-cd/v1\nkind: PodTemplate\nmetadata:\n  name: pt2\nspec:\n  template:\n    containers:\n      - name: tools\n        image: alpine"
+	got, err := applyResource(ctx, pg, "PodTemplate", "", []byte(doc))
+	require.NoError(t, err)
+	require.Equal(t, "pt2", got)
+	rec, err := pg.GetPodTemplate(ctx, "pt2")
+	require.NoError(t, err)
+	require.NotNil(t, rec)
+
+	require.NoError(t, deleteResource(ctx, pg, "PodTemplate", "pt2"))
+	rec, err = pg.GetPodTemplate(ctx, "pt2")
+	require.NoError(t, err)
+	require.Nil(t, rec)
 }
 
 func TestApplyResource_UnknownAndBad(t *testing.T) {

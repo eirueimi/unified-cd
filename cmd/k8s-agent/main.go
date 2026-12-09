@@ -68,9 +68,10 @@ func main() {
 		slog.Info("volume disk gate: minFreeDisk=" + th.String())
 	}
 	if cfg.WorkspaceSizeLimitUnset() {
-		slog.Info("workspaceSizeLimit is unset: a run can fill the node's ephemeral storage; set workspaceSizeLimit (or podTemplates.<name>.workspaceSizeLimit) to cap the workspace emptyDir")
+		slog.Info("workspaceSizeLimit is unset: a run can fill the node's ephemeral storage; set workspaceSizeLimit (or spec.workspaceSizeLimit on a kind: PodTemplate) to cap the workspace emptyDir")
 	}
 	slog.Info("k8s: job pod policy", "allowed", cfg.JobPodPolicy.Summary())
+	slog.Info("k8s: pod template policy", "allowed", cfg.PodTemplatePolicy.Summary())
 
 	restCfg, err := buildRestConfig(cfg.Kubeconfig)
 	if err != nil {

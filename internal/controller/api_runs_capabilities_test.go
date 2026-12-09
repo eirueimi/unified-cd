@@ -80,7 +80,7 @@ func TestTriggerRun_PersistsRequiredCaps(t *testing.T) {
 	t.Run("kubernetes-only podTemplate requires pod", func(t *testing.T) {
 		s, pg := newTestServer(t)
 		spec := `{"agentSelector":["kind:docker"],` +
-			`"podTemplate":{"spec":{"containers":[{"name":"job","image":"busybox","volumeMounts":[]}]}},` +
+			`"podTemplate":{"spec":{"containers":[{"name":"job","image":"busybox","ports":[]}]}},` +
 			`"steps":[{"name":"s","run":"echo x"}]}`
 		_, _ = pg.UpsertJob(t.Context(), "podjob-k8sonly-caps", "unified-cd/v1", []byte(spec), store.JobMeta{})
 		triggerAndQueue(t, s, "podjob-k8sonly-caps")

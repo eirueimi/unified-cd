@@ -15,7 +15,7 @@ import (
 )
 
 // podSecurityContext returns pt's pod-level securityContext map, or nil.
-func podSecurityContext(pt *dsl.PodTemplate) map[string]any {
+func podSecurityContext(pt *dsl.JobPodTemplate) map[string]any {
 	if pt == nil {
 		return nil
 	}
@@ -207,6 +207,11 @@ func (m *claimPodManager) applyFSGroup(ctx context.Context, fsGroup int64, polic
 	for _, v := range m.volumeMounts {
 		roots = append(roots, v.ContainerPath)
 	}
+	// The emptyDirs, as the pause container sees them (Kubernetes applies
+	// fsGroup to emptyDir volumes too).
+	for _, n := range podEmptyDirNames(m.podTemplate) {
+		roots = append(roots, emptyDirPauseRoot+"/"+n)
+	}
 	argv := []string{"/.ucd/ucd-sh", "fsgroup", "--policy=" + policy}
 	for _, r := range roots {
 		argv = append(argv, "--exclude="+r)
@@ -263,7 +268,7 @@ func (m *claimPodManager) agentWriteOwner() (string, bool) {
 // setsIdentity reports whether pt sets runAsUser, runAsGroup or fsGroup at pod
 // level, or runAsUser/runAsGroup on any container: the fields that make a job
 // care who owns its files.
-func setsIdentity(pt *dsl.PodTemplate) bool {
+func setsIdentity(pt *dsl.JobPodTemplate) bool {
 	has := func(sc map[string]any, keys ...string) bool {
 		for _, k := range keys {
 			if sc[k] != nil {

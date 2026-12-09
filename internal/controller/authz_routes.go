@@ -170,6 +170,10 @@ var routeTable = []routeRule{
 	global(mPost, "/api/v1/agent-volumes", authz.AgentVolumeWrite),
 	global(mGet, "/api/v1/agent-volumes", authz.AgentVolumeRead),
 	global(mDelete, "/api/v1/agent-volumes/{name}", authz.AgentVolumeWrite),
+	global(mPost, "/api/v1/pod-templates", authz.PodTemplateWrite),
+	global(mGet, "/api/v1/pod-templates", authz.PodTemplateRead),
+	global(mGet, "/api/v1/pod-templates/{name}", authz.PodTemplateRead),
+	global(mDelete, "/api/v1/pod-templates/{name}", authz.PodTemplateWrite),
 
 	{Method: mPost, Pattern: "/api/v1/schedules", Perm: authz.ScheduleConfigure, Scope: scopeScheduleBody},
 	{Method: mGet, Pattern: "/api/v1/schedules", Perm: authz.JobRead, Scope: scopeFiltered},

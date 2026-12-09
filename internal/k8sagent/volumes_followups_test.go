@@ -54,7 +54,7 @@ func TestEnsurePVC_UsesDottedName(t *testing.T) {
 	vols, _, err := planPodVolumes(agent, map[string]declaredVolume{vol: {Name: vol, Mode: "exclusive"}},
 		[]dsl.VolumeMount{{Name: dsl.StringOrSlice{vol}, MountPath: "cache"}}, "/workspace")
 	require.NoError(t, err)
-	pod, err := BuildPod("run-abc123", testVolNS, nil, nil, "img", SidecarSpec{Image: "sidecar:1"}, testShimImage, vols)
+	pod, err := BuildPod("run-abc123", testVolNS, nil, "img", SidecarSpec{Image: "sidecar:1"}, testShimImage, vols)
 	require.NoError(t, err)
 	var sawClaim bool
 	for _, v := range pod.Spec.Volumes {

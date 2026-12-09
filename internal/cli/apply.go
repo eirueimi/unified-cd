@@ -130,6 +130,9 @@ func applyOneDocument(cmd *cobra.Command, cfg Config, httpClient *http.Client, b
 	case "AgentVolume":
 		endpoint = cfg.Server + "/api/v1/agent-volumes/"
 		bodyBytes, _ = json.Marshal(api.ApplyAgentVolumeRequest{YAML: string(b)})
+	case "PodTemplate":
+		endpoint = cfg.Server + "/api/v1/pod-templates/"
+		bodyBytes, _ = json.Marshal(api.ApplyPodTemplateRequest{YAML: string(b)})
 	default:
 		endpoint = cfg.Server + "/api/v1/jobs"
 		bodyBytes, _ = json.Marshal(api.ApplyJobRequest{YAML: string(b)})
@@ -191,6 +194,12 @@ func applyOneDocument(cmd *cobra.Command, cfg Config, httpClient *http.Client, b
 			return err
 		}
 		fmt.Fprintf(cmd.OutOrStdout(), "agent volume applied: %s\n", meta.Name)
+	case "PodTemplate":
+		var meta api.PodTemplateMeta
+		if err := json.Unmarshal(respBody, &meta); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "pod template applied: %s (%s)\n", meta.Name, meta.Class)
 	default:
 		var job api.Job
 		if err := json.Unmarshal(respBody, &job); err != nil {
@@ -249,6 +258,12 @@ func applyOneDocumentDryRun(cmd *cobra.Command, kind string, b []byte, docIndex 
 			return fmt.Errorf("document %d: %w", docIndex+1, err)
 		}
 		name = v.Metadata.Name
+	case "PodTemplate":
+		p, err := dsl.ParsePodTemplate(bytes.NewReader(b))
+		if err != nil {
+			return fmt.Errorf("document %d: %w", docIndex+1, err)
+		}
+		name = p.Metadata.Name
 	default:
 		j, err := dsl.Parse(bytes.NewReader(b))
 		if err != nil {

@@ -33,6 +33,7 @@ var exportKindDir = map[string]string{
 	"AppSource":       "appsources",
 	"Vars":            "vars",
 	"AgentVolume":     "agent-volumes",
+	"PodTemplate":     "pod-templates",
 }
 
 // isReservedExportDir reports whether seg is one of the top-level directories
@@ -58,7 +59,7 @@ func newExportCmdWithClient(resolve func() (Config, error), httpClient *http.Cli
 	cmd := &cobra.Command{
 		Use:   "export",
 		Short: "export all resources as a YAML tree consumable by an AppSource",
-		Long: `Export Jobs, Schedules, WebhookReceivers, GitCredentials, Vars, AgentVolumes and AppSources
+		Long: `Export Jobs, Schedules, WebhookReceivers, GitCredentials, Vars, AgentVolumes, PodTemplates and AppSources
 as one YAML file per resource. Jobs are placed at their qualified path so the
 output directory can be committed to Git and used directly as an AppSource
 path. Secret values cannot be exported.`,
@@ -254,6 +255,24 @@ func runExport(out io.Writer, cfg Config, httpClient *http.Client, outDir string
 		}
 		doc := exportDoc{APIVersion: "unified-cd/v1", Kind: "AgentVolume", Metadata: exportMetadata{Name: v.Name}, Spec: v.Spec}
 		if err := writeExportDoc(filepath.Join(outDir, exportKindDir["AgentVolume"], v.Name+".yaml"), doc); err != nil {
+			return err
+		}
+		exported++
+	}
+
+	// PodTemplates: controller-declared pod templates. The spec round-trips
+	// as-is; class and reason are derived on read and are not exported.
+	var podTemplates []api.PodTemplateMeta
+	if err := getJSON(cfg, httpClient, "/api/v1/pod-templates", &podTemplates); err != nil {
+		return fmt.Errorf("list pod templates: %w", err)
+	}
+	for _, p := range podTemplates {
+		if skip("PodTemplate", p.Name) {
+			skipped++
+			continue
+		}
+		doc := exportDoc{APIVersion: "unified-cd/v1", Kind: "PodTemplate", Metadata: exportMetadata{Name: p.Name}, Spec: p.Spec}
+		if err := writeExportDoc(filepath.Join(outDir, exportKindDir["PodTemplate"], p.Name+".yaml"), doc); err != nil {
 			return err
 		}
 		exported++

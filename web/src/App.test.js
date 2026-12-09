@@ -225,6 +225,19 @@ describe('App — permission-aware navigation', () => {
     unmount();
   });
 
+  it('shows the Pod templates link only with podtemplate.read', async () => {
+    currentUser.set({ email: 'a@example.com', permissions: { global: ['job.read'], folders: {} } });
+    authReady.set(true);
+    const first = render(App);
+    await waitFor(() => expect(screen.getByText('Jobs')).toBeInTheDocument());
+    expect(screen.queryByText('Pod templates')).not.toBeInTheDocument();
+    first.unmount();
+    currentUser.set({ email: 'a@example.com', permissions: { global: ['job.read', 'podtemplate.read'], folders: {} } });
+    const second = render(App);
+    await waitFor(() => expect(screen.getByText('Pod templates')).toBeInTheDocument());
+    second.unmount();
+  });
+
   it('shows all navigation while grants are unknown', async () => {
     currentUser.set({ email: 'a@example.com' });
     authReady.set(true);

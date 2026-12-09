@@ -98,27 +98,18 @@ derived from it (the store-credential ServiceAccounts, the namespace check).
 {{/*
 ServiceAccounts the default store-credential policy allows, as a YAML list:
 "default" plus every ServiceAccount the rendered agent config can run a job Pod
-under (podTemplates.<name>.spec.serviceAccountName or .serviceAccount, and
+under (podTemplatePolicy.allowServiceAccounts and
 jobPodPolicy.allowServiceAccounts), sorted and de-duplicated.
 */}}
 {{- define "unified-cd.storeServiceAccounts" -}}
 {{- $agent := include "unified-cd.agentConfig" . | fromYaml -}}
 {{- $sas := list "default" -}}
-{{- range $name, $tpl := (get $agent "podTemplates" | default dict) -}}
-{{- if kindIs "map" $tpl -}}
-{{- $spec := get $tpl "spec" | default dict -}}
-{{- if kindIs "map" $spec -}}
-{{- range (list "serviceAccountName" "serviceAccount") -}}
-{{- $sa := get $spec . -}}
-{{- if and $sa (kindIs "string" $sa) -}}{{- $sas = append $sas $sa -}}{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- end -}}
-{{- $policy := get $agent "jobPodPolicy" | default dict -}}
+{{- range (list "podTemplatePolicy" "jobPodPolicy") -}}
+{{- $policy := get $agent . | default dict -}}
 {{- if kindIs "map" $policy -}}
 {{- range (get $policy "allowServiceAccounts" | default list) -}}
 {{- $sas = append $sas . -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- toYaml ($sas | uniq | sortAlpha) -}}
@@ -160,7 +151,7 @@ agentAuth:
   Lets the agent's job Pods ask the controller for presigned object URLs for
   the artifact sidecar (the field keeps its pre-presign name). The allowed
   ServiceAccounts are "default" plus those the rendered agent config can run
-  job Pods under (podTemplates, jobPodPolicy.allowServiceAccounts). A
+  job Pods under (podTemplatePolicy and jobPodPolicy allowServiceAccounts). A
   kubernetesStoreCredentialPolicies list in controller.config replaces this
   one entirely.
   */}}
@@ -185,6 +176,9 @@ Render-time value checks. Included from every top-level template so an invalid
 combination fails the render with a message naming the value to change.
 */}}
 {{- define "unified-cd.validate" -}}
+{{- if hasKey (.Values.agent.config | default dict) "podTemplates" -}}
+{{- fail "agent.config.podTemplates is no longer supported; declare pod templates with kind: PodTemplate and list their service accounts in agent.config.podTemplatePolicy.allowServiceAccounts (see docs/operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md)" -}}
+{{- end -}}
 {{- if and (not .Values.controller.enabled) (not .Values.agent.enabled) -}}
 {{- fail "nothing to install: enable controller.enabled or agent.enabled" -}}
 {{- end -}}

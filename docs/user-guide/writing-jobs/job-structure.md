@@ -18,7 +18,7 @@ spec:
   native: false                   # true = host-process job, no containers at all (see isolation-and-containers.md)
   volumes: [ ... ]                # named volumes (kind: AgentVolume): the only data that survives between runs (see volumes.md)
   cleanWorkspace: false           # true = empty a volume mounted at "." before this run (see volumes.md)
-  podTemplate: { ... }            # sidecar containers for an isolated job (both agents honor this)
+  podTemplate: { ... }            # sidecar containers for an isolated job, inline or a named kind: PodTemplate (both agents honor this)
   steps:
     - name: <string>              # step name (required, unique within job)
       if: <expression>            # run condition

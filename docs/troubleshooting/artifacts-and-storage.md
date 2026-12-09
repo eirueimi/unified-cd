@@ -21,7 +21,7 @@ The Kubernetes sidecar holds no store credentials. It asks the controller for pr
 
 - `requires UNIFIED_CONTROLLER_URL and UNIFIED_POD_TOKEN_FILE`: the sidecar container was started without the two variables the k8s-agent sets, usually because the sidecar image and the agent are different releases or the Pod was not built by this agent.
 - `401 unauthorized`: the controller could not authenticate the Pod's token. Either it trusts no cluster for job Pods (the log says `no kubernetes cluster is trusted for job Pod tokens`; set `agentAuth.kubernetesStoreCredentialPolicies`, which an external controller serving an agent-only install must always have), or every configured cluster rejected the token (`object request: token rejected by cluster`, with `cluster` and `reason`: the token was reviewed against the wrong cluster, the audience is wrong, the Pod no longer exists, or the Pod does not match the token). The token is never logged.
-- `403 forbidden: this namespace or service account may not request object URLs`: the job Pod's namespace and ServiceAccount are not in the controller's `agentAuth.kubernetesStoreCredentialPolicies` for this cluster. The Helm chart renders a policy for the job namespace and the ServiceAccounts named in `agent.config.podTemplates` and `agent.config.jobPodPolicy.allowServiceAccounts` (plus `default`); a job Pod under any other ServiceAccount or namespace must be added (a list in `controller.config` replaces the computed one). The controller logs the refused namespace, ServiceAccount and Pod as a `level=WARN` line, `object request refused: namespace or service account not allowed ...`, and the audit row carries the namespace and ServiceAccount.
+- `403 forbidden: this namespace or service account may not request object URLs`: the job Pod's namespace and ServiceAccount are not in the controller's `agentAuth.kubernetesStoreCredentialPolicies` for this cluster. The Helm chart renders a policy for the job namespace and the ServiceAccounts named in `agent.config.podTemplatePolicy.allowServiceAccounts` and `agent.config.jobPodPolicy.allowServiceAccounts` (plus `default`); a job Pod under any other ServiceAccount or namespace must be added (a list in `controller.config` replaces the computed one). The controller logs the refused namespace, ServiceAccount and Pod as a `level=WARN` line, `object request refused: namespace or service account not allowed ...`, and the audit row carries the namespace and ServiceAccount.
 - `503 unavailable: kubernetes identity unavailable`: the controller could not verify the Pod's token. The usual cause is missing RBAC: the controller reads the job Pod in the Pod's own namespace, so its ServiceAccount needs `get` on `pods` there, and without it the Pod lookup is refused (`403`). The chart grants this (Role `unified-cd-controller-job-pods`) from v0.21.1 on; v0.21.0 and earlier granted it only in the release namespace, so every job in another namespace (the default `ci`) failed this way. Other causes are an unreachable cluster API or a TokenReview timeout. The controller logs the real cause as a `level=WARN` line, `kubernetes identity unavailable for object request` with `cluster=<name>` and `error=...` (for example `pods "ucd-run-abc" is forbidden: User "system:serviceaccount:unified-cd:unified-cd-controller" cannot get resource "pods" in API group "" in the namespace "ci"`). To check the permission:
 
   ```bash
@@ -148,7 +148,7 @@ CreateContainerConfigError: secret "db-password" not found)
 
 A container references a Secret that does not exist **in the job Pod's namespace**, for example a
 `secretKeyRef` or `envFrom.secretRef` in the job's `podTemplate` (permitted through
-`jobPodPolicy.allowSecrets`) or in an agent template. The reference is a `LocalObjectReference` and has no
+`jobPodPolicy.allowSecrets`) or in a PodTemplate (permitted through `podTemplatePolicy.allowSecrets`). The reference is a `LocalObjectReference` and has no
 namespace field, so Kubernetes always resolves it in the Pod's own namespace (the agent's `namespace:`
 field, `ci` in the shipped manifests); a Secret one namespace over is invisible. The artifact sidecar
 itself uses no Secret.
@@ -171,7 +171,7 @@ words:
 
 ```
 k8s: pod <pod name> was evicted: Usage of EmptyDir volume "workspace" exceeds the limit "20Gi".
-The workspace emptyDir is limited to 20Gi by the agent workspaceSizeLimit; use a larger podTemplate (podTemplates.<name>.workspaceSizeLimit), or keep large data in a named volume (spec.volumes).
+The workspace emptyDir is limited to 20Gi by the agent workspaceSizeLimit; use a larger PodTemplate (spec.workspaceSizeLimit on kind: PodTemplate), or keep large data in a named volume (spec.volumes).
 (exec error: ...)
 ```
 
@@ -189,9 +189,9 @@ for node-pressure reasons; the kubelet message is then shown without the hint.
 
 Pick whichever fits the job:
 
-1. **Raise the limit for the template this job uses**: `podTemplates.<name>.workspaceSizeLimit`
-   (a Kubernetes quantity such as `80Gi`) overrides the global value. Restart the agent after
-   changing its config.
+1. **Raise the limit for the template this job uses**: `spec.workspaceSizeLimit` of its
+   [PodTemplate](../user-guide/resources/pod-template.md) (a Kubernetes quantity such as `80Gi`)
+   overrides the global value. Re-apply the template; new runs use it.
 2. **Raise the global `workspaceSizeLimit`** (or `UNIFIED_K8S_WORKSPACE_SIZE_LIMIT`) if every job needs
    more room.
 3. **Keep the large data out of the workspace**: put it in a [named

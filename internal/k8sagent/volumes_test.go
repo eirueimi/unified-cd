@@ -86,7 +86,7 @@ func TestBusyVolumes_NothingHeldIsEmptyNotNil(t *testing.T) {
 // and the reader: a pod BuildPod produced is busy, and a volume nobody mounted
 // is not.
 func TestBusyVolumes_ReadsWhatBuildPodLabels(t *testing.T) {
-	pod, err := BuildPod("run-abc123", testVolNS, nil, nil, "img", SidecarSpec{}, testShimImage, []PodVolume{
+	pod, err := BuildPod("run-abc123", testVolNS, nil, "img", SidecarSpec{}, testShimImage, []PodVolume{
 		{Name: "go-cache", ClaimName: "agent1.go-cache", Agent: "agent1", MountPath: ".ucd-cache/go"},
 	})
 	require.NoError(t, err)
@@ -103,13 +103,13 @@ func TestBuildPod_MountsNamedVolumes(t *testing.T) {
 		{Name: "go-cache", ClaimName: "agent1.go-cache", Agent: "agent1", MountPath: ".ucd-cache/go"},
 		{Name: "tool-cache", ClaimName: "agent1.tool-cache", Agent: "agent1", MountPath: "/root/.cache"},
 	}
-	jobTmpl := &dsl.PodTemplate{Spec: map[string]any{
+	jobTmpl := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "job", "image": "golang"},
 			map[string]any{"name": "db", "image": "postgres"},
 		},
 	}}
-	pod, err := BuildPod("run-abc123", testVolNS, nil, jobTmpl, "img", SidecarSpec{Image: "sidecar:1"}, testShimImage, vols)
+	pod, err := BuildPod("run-abc123", testVolNS, jobTmpl, "img", SidecarSpec{Image: "sidecar:1"}, testShimImage, vols)
 	require.NoError(t, err)
 
 	volByName := map[string]corev1.Volume{}
@@ -158,11 +158,11 @@ func TestBuildPod_MountsNamedVolumes(t *testing.T) {
 }
 
 func TestBuildPod_MountsVolumesRelativeToACustomWorkspace(t *testing.T) {
-	jobTmpl := &dsl.PodTemplate{
+	jobTmpl := &dsl.JobPodTemplate{
 		Workspace: &dsl.WorkspaceConfig{MountPath: "/src"},
 		Spec:      map[string]any{"containers": []any{map[string]any{"name": "job", "image": "golang"}}},
 	}
-	pod, err := BuildPod("run-abc123", testVolNS, nil, jobTmpl, "img", SidecarSpec{}, testShimImage, []PodVolume{
+	pod, err := BuildPod("run-abc123", testVolNS, jobTmpl, "img", SidecarSpec{}, testShimImage, []PodVolume{
 		{Name: "go-cache", ClaimName: "agent1.go-cache", Agent: "agent1", MountPath: "cache/go"},
 	})
 	require.NoError(t, err)
@@ -174,7 +174,7 @@ func TestBuildPod_MountsVolumesRelativeToACustomWorkspace(t *testing.T) {
 }
 
 func TestBuildPod_NoVolumesAddsNoLabelsOrClaims(t *testing.T) {
-	pod, err := BuildPod("run-abc123", testVolNS, nil, nil, "img", SidecarSpec{}, testShimImage, nil)
+	pod, err := BuildPod("run-abc123", testVolNS, nil, "img", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	for k := range pod.Labels {
 		assert.NotContains(t, k, volumeLabelPrefix)

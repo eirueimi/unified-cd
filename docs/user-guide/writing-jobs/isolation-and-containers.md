@@ -39,7 +39,7 @@ defines no container named `job` (as in the `mysql`-only example above), the age
 (`--runner-image`, default `ghcr.io/eirueimi/unified-cd-runner` at the tag of the agent's own release version, e.g. `:v0.7.0`) as
 the primary, after the containers you declared. The Kubernetes agent does the
 same with its `podImage` (default: the runner image of the agent's own release):
-a `podTemplate` (inline `spec`, or a named agent template with or without
+a `podTemplate` (inline `spec`, or a named PodTemplate with or without
 `override`) that declares no `job` container gets one injected with that image,
 the same keep-alive, workspace mount and shim as a declared `job` container.
 Supported container runtimes are **docker, podman, and
@@ -196,9 +196,10 @@ so it stays alive as the exec target for `container:`-less steps. Put your
 actual workload in `steps:`, not on the `job` container's `command`/`args`
 — a `command` set there never runs. Sidecar containers still honor
 `command`/`args` as described in the table above. Other unsupported
-PodSpec fields (`volumeMounts` and any other container field outside the
-host-supported set) already require a Kubernetes agent — the run is pinned
-there rather than degraded on the standard agent. `securityContext` is
+PodSpec fields (any container field outside the host-supported set, and a
+`volumeMounts` entry that does not mount an `emptyDir` volume) already require a
+Kubernetes agent — the run is pinned there rather than degraded on the standard
+agent. `emptyDir` volumes and mounts of them are honoured on both. `securityContext` is
 honoured in part: see [Running as a non-root
 user](#running-as-a-non-root-user) for which fields run on a standard agent
 and which still pin the job to Kubernetes. An `env`
@@ -217,8 +218,9 @@ capabilities, `Unconfined` seccomp/AppArmor profiles, `nodeName`, Kubernetes Sec
 (`secretKeyRef`, `secretRef`, `secret` volumes), PersistentVolumeClaims, and any field it has not
 classified. A refused run fails at claim time, before a Pod exists, with an error that starts
 `k8s: job pod policy:` and names each field and the agent setting that would allow it. Your
-operator either adds that setting or moves the content into an agent template (`podTemplate.name`),
-which is not filtered. See [Job Pod field
+operator either adds that setting or declares the content in a [PodTemplate](../resources/pod-template.md)
+(`podTemplate.name`), which the agent checks against its own `podTemplatePolicy` instead; a refusal
+there starts `k8s: pod template policy:`. See [Job Pod field
 policy](../../operator-manual/kubernetes-integration.md#job-pod-field-policy) and
 [Run fails immediately on Kubernetes: "k8s: job pod
 policy: ..."](../../troubleshooting/steps-and-execution.md#run-fails-immediately-on-kubernetes-k8s-job-pod-policy).
@@ -257,6 +259,10 @@ standard agent and the k8s-agent:
   Kubernetes agent — the run is pinned there rather than having the entry
   silently dropped on the standard agent. See the [migration
   guide](../../operator-manual/migrations/podtemplate-subfield-routing.md).
+- **`podTemplate.name` must be a DNS-1123 label.** A job that names a PodTemplate resource is
+  checked at apply time: a name that can never be a PodTemplate (uppercase, underscores, spaces,
+  leading `-`, longer than 63 characters) fails `apply` with `podTemplate.name is invalid: ...`
+  instead of failing later at run creation.
 - **Every container needs a `name`.** A `podTemplate` container with no
   `name` is a **hard error at job start on both backends**
   (`podTemplate container at index N has no name`) — add a `name` to every
@@ -295,20 +301,27 @@ standard agent and the k8s-agent:
   script instead of relying on the container's `workingDir`.
 
 **Routing is automatic and capability-based**, not selector-based: the
-controller infers whether a `podTemplate` needs real Kubernetes (a named
-agent-side template, an `override` patch, a pod-spec field beyond
-`containers` and `securityContext`, a container field the host claim pod can't
+controller infers whether the pod a run will build needs real Kubernetes (the
+named [PodTemplate](../resources/pod-template.md), the job's `override` and any
+`uses:` contribution, or the inline `spec`, merged; a pod-spec field beyond
+`containers`, `volumes` and `securityContext` such as `serviceAccountName`, a
+volume that is not a plain `emptyDir`, a container field the host claim pod can't
 honor at all, a `securityContext` value the host doesn't honor (see [Running as
 a non-root user](#running-as-a-non-root-user)), or a sub-field of a
 host-supported field the host only partially honors — `resources.requests`; a
 `resources.limits` key other than `cpu`/`memory` as a string, including
 `resources.claims`; or an `env` entry without a literal `value`) or is
 host-runnable (plain `name`/`image` containers, literal `env` values,
-`resources.limits` restricted to `cpu`/`memory` as strings, a
-`workspace.mountPath`, a host-honoured `securityContext`). A host-runnable
+`resources.limits` restricted to `cpu`/`memory` as strings, `emptyDir` volumes and
+mounts of them, a `workspace.mountPath`, a host-honoured `securityContext`). A host-runnable
 `podTemplate` can run on **either** a standard agent or a k8s-agent with no
-hand-written selector required to make that work; a Kubernetes-only
-`podTemplate` is routed to a k8s-agent only. This is judged on the spec that
+hand-written selector required to make that work, whether it is inline or a named
+PodTemplate; a Kubernetes-only `podTemplate` is routed to a k8s-agent only. A run that
+names a PodTemplate, or whose pod declares `volumes` or container `volumeMounts`, also needs an
+agent that advertises `podtemplate`. When a run stays
+`Queued` because it is Kubernetes-only, the reason names the first field that made it
+so, for example `requires a Kubernetes agent: podTemplate "deploy" sets
+serviceAccountName`. This is judged on the spec that
 will actually run, so a `uses:` git template that contributes a Kubernetes-only
 field (such as pod-level `volumes`) moves the run to a k8s-agent once it is
 resolved. See [Capabilities and
@@ -316,32 +329,37 @@ routing](../../operator-manual/agents.md#capabilities-and-routing) for the full 
 
 See the [Kubernetes Integration Guide](../../operator-manual/kubernetes-integration.md) for full details.
 
-The example below uses a named agent-side template and an `override` patch,
-both of which always force Kubernetes regardless of `agentSelector` — so its
-`agentSelector: [kind:kubernetes]` is redundant here, but harmless, and documents
-the intent:
+Select a named PodTemplate, and patch it with an `override`. This example pins
+`agentSelector: [kind:kubernetes]` because it assumes the `golang` template sets a
+`serviceAccountName`; with a portable template the selector would not be needed:
 
 ```yaml
 spec:
   agentSelector:
     - kind:kubernetes
   podTemplate:
-    name: golang              # reference a named template from k8s-agent config
+    name: golang              # a kind: PodTemplate declared on the controller
+    reuse: false              # pool the pod for the next run of the same job (only the workspace is emptied; both agents pool; the host agent also keeps one per maxConcurrent slot)
+    cleanWorkspace: false     # wipe a volume mounted at "." before the run (an ordinary workspace is always emptied)
+    override:                 # replace or add containers/volumes by name, on top of the template
+      containers:
+        - name: trivy
+          image: aquasec/trivy:latest
+```
 
-    # Or define inline:
+`name` and `spec` are alternatives: a job that sets both is refused at `apply` with
+`podTemplate.name and podTemplate.spec cannot both be set; use podTemplate.override to patch a named template`.
+To define the pod in the job itself, leave `name` out:
+
+```yaml
+spec:
+  podTemplate:
     workspace:
       mountPath: /workspace   # an emptyDir: empty at the start of every run
     spec:
       containers:
         - name: job
           image: golang:1.24-alpine
-
-    reuse: false              # pool the pod for the next run of the same job (only the workspace is emptied; both agents pool; the host agent also keeps one per maxConcurrent slot)
-    cleanWorkspace: false     # wipe a volume mounted at "." before the run (an ordinary workspace is always emptied)
-    override:                 # merge additional containers/volumes into base spec
-      containers:
-        - name: trivy
-          image: aquasec/trivy:latest
 ```
 
 A host-runnable `podTemplate` — no `name`, no `override`, only host-supported
@@ -445,12 +463,12 @@ Container images (`containers[].image`, `initContainers[].image` and `override.c
 
 | Field | Type | Description |
 |---|---|---|
-| `name` | string | Name of a template defined in the k8s-agent config file |
+| `name` | string | Name of a [`kind: PodTemplate`](../resources/pod-template.md) declared on the controller. The controller looks it up when the run is created (`PodTemplate "<name>" is not declared` if it does not exist) and snapshots it into the run. Cannot be set together with `spec` |
 | `spec` | map | Inline Kubernetes PodSpec (used when `name` is empty). A Kubernetes agent refuses some fields unless its operator allows them (`k8s: job pod policy: ...`); see [Job Pod field policy](../../operator-manual/kubernetes-integration.md#job-pod-field-policy) |
 | `workspace.mountPath` | string | Path inside the pod where the (ephemeral) workspace is mounted. Must be absolute and clean, and not `/` or on, inside or above a system directory such as `/usr`, `/etc`, `/proc`, `/var/run` or `/.ucd`; `apply` rejects it otherwise |
 | `reuse` | bool | Return the pod to a pool after the run and reuse it for subsequent runs. Both agents pool: the Kubernetes agent keeps the Pod, the host agent keeps the claim pod's containers (see [Claim-pod pool](../../operator-manual/agents.md#claim-pod-pool-podtemplatereuse); the host pool is per job and per slot, a run cancelled or timed out while a step is executing discards its pod, and a detached run, a runtime without container inspection or `poolMaxIdle: 0` is never pooled). The workspace of a reused pod is emptied before every run (on Kubernetes the run fails and the pod is deleted if that is impossible; on the host agent a fresh pod is started instead), but everything else is kept: sidecar state and data, background processes, `/tmp`, `$HOME` and installed packages. Not allowed together with `spec.volumes` |
 | `cleanWorkspace` | bool | Empty a [volume](volumes.md) mounted at the workspace root (`mountPath: "."`) before the run. Equivalent to `spec.cleanWorkspace`; the two are ORed. An ordinary workspace is always emptied, so this changes nothing without such a volume |
-| `override.containers` | []map | Additional containers to merge into the pod spec. Subject to the same agent-side [field policy](../../operator-manual/kubernetes-integration.md#job-pod-field-policy) as `spec`, including volumes of the agent template that a patch container mounts |
+| `override.containers` | []map | Additional containers to merge into the pod spec. Subject to the same agent-side [field policy](../../operator-manual/kubernetes-integration.md#job-pod-field-policy) as `spec`, including volumes of the named PodTemplate that a patch container mounts |
 | `override.volumes` | []map | Additional volumes to merge into the pod spec. Subject to the same agent-side field policy as `spec` (`hostPath`, Secret and PVC volumes are refused unless allowed) |
 
 The workspace is **always ephemeral**. The `pvc` block that an earlier release accepted under `workspace`

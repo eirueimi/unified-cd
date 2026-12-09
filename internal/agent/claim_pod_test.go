@@ -3,7 +3,11 @@ package agent
 import (
 	"context"
 	"io"
+	"os"
+	"path/filepath"
+	"runtime"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,8 +71,8 @@ func (f *podFakeRT) LastLogTime(_ context.Context, h crt.ContainerHandle) (time.
 	return f.logTimes[h.ID], nil
 }
 
-func (f *podFakeRT) Name() string                                  { return "fake" }
-func (f *podFakeRT) Available() bool                                { return true }
+func (f *podFakeRT) Name() string    { return "fake" }
+func (f *podFakeRT) Available() bool { return true }
 func (f *podFakeRT) Pull(_ context.Context, image string) error {
 	// A successful pull makes the image present, as on a real runtime.
 	if f.imageIDs == nil {
@@ -107,10 +111,10 @@ func (f *podFakeRT) Logs(context.Context, crt.ContainerHandle, io.Writer, io.Wri
 	return nil
 }
 func (f *podFakeRT) ExitCode(context.Context, crt.ContainerHandle) (int, error) { return 0, nil }
-func fmtID(i int) string { return "c" + string(rune('0'+i)) }
+func fmtID(i int) string                                                        { return "c" + string(rune('0'+i)) }
 
-func mysqlTemplate() *dsl.PodTemplate {
-	return &dsl.PodTemplate{Spec: map[string]any{
+func mysqlTemplate() *dsl.JobPodTemplate {
+	return &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "mysql", "image": "mysql:8"},
 		},
@@ -155,7 +159,7 @@ func TestClaimPod_StartPauseFirstThenEager(t *testing.T) {
 // not the image's default entrypoint.
 func TestClaimPod_SidecarCommandHonored(t *testing.T) {
 	f := &podFakeRT{}
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{
 				"name":    "redis",
@@ -182,7 +186,7 @@ func TestClaimPod_SidecarCommandHonored(t *testing.T) {
 // regardless, since it is the exec target for every container:-less step.
 func TestClaimPod_PrimaryJobIgnoresTemplateCommand(t *testing.T) {
 	f := &podFakeRT{}
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "job", "image": "golang:1.22", "command": []any{"go", "version"}},
 		},
@@ -200,7 +204,7 @@ func TestClaimPod_PrimaryJobIgnoresTemplateCommand(t *testing.T) {
 
 func TestClaimPod_JobFromTemplateNotInjected(t *testing.T) {
 	f := &podFakeRT{}
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "job", "image": "golang:1.22"},
 		},
@@ -254,7 +258,7 @@ func TestClaimPod_CloseAllRemovesContainersThenPause(t *testing.T) {
 // for the same podTemplate.
 func TestClaimPod_SidecarHandlesMatchesSidecarContainerNamesOrder(t *testing.T) {
 	f := &podFakeRT{}
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "mysql", "image": "mysql:8"},
 			map[string]any{"name": "redis", "image": "redis:7"},
@@ -285,7 +289,7 @@ func TestClaimPod_SidecarHandlesMatchesSidecarContainerNamesOrder(t *testing.T) 
 // ordinals even though the input is malformed.
 func TestClaimPod_SidecarHandlesDuplicateName_MatchesControllerOrdinals(t *testing.T) {
 	f := &podFakeRT{}
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "tools", "image": "node:18"},
 			map[string]any{"name": "tools", "image": "node:20"},
@@ -330,7 +334,7 @@ func TestClaimContainerDefs_NilTemplate(t *testing.T) {
 // already defines "job": it is used as-is and not duplicated with the
 // injected default.
 func TestClaimContainerDefs_JobPresentNotDuplicated(t *testing.T) {
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "job", "image": "golang:1.22"},
 		},
@@ -346,7 +350,7 @@ func TestClaimContainerDefs_JobPresentNotDuplicated(t *testing.T) {
 // definition wins (deterministic) and the later duplicate is dropped with a
 // WARN, rather than silently overwriting the earlier container's handle.
 func TestClaimContainerDefs_DuplicateNameKeepsFirst(t *testing.T) {
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{"name": "tools", "image": "node:18"},
 			map[string]any{"name": "tools", "image": "node:20"},
@@ -361,26 +365,24 @@ func TestClaimContainerDefs_DuplicateNameKeepsFirst(t *testing.T) {
 	assert.Equal(t, containerDef{Name: "job", Image: "runner:img"}, defs[1])
 }
 
-// TestParseContainerDef_WarnsOnUnsupportedField documents (via absence of a
-// panic/error — WARN is a log side effect) that unsupported podTemplate
-// container fields are ignored rather than rejected. This is exercised
-// through claimContainerDefs, the only remaining caller path once
-// namedContainerManager is retired in Task 7.
-func TestParseContainerDef_WarnsOnUnsupportedField(t *testing.T) {
-	pt := &dsl.PodTemplate{Spec: map[string]any{
+// TestParseContainerDef_UndeclaredVolumeMountErrors: a container volumeMount
+// that does not name an emptyDir volume of the pod is an error, not something
+// dropped. It is exercised through claimContainerDefs, the path the claim pod
+// takes. (Fields the host does not honour at all never reach here: the claim is
+// refused earlier, see dsl.KubernetesOnlyReason.)
+func TestParseContainerDef_UndeclaredVolumeMountErrors(t *testing.T) {
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
 		"containers": []any{
 			map[string]any{
 				"name":         "tools",
 				"image":        "node:20",
-				"volumeMounts": []any{map[string]any{"name": "x", "mountPath": "/x"}}, // unsupported: triggers WARN, not an error
+				"volumeMounts": []any{map[string]any{"name": "x", "mountPath": "/x"}},
 			},
 		},
 	}}
-	defs, err := claimContainerDefs(pt, "runner:img")
-	require.NoError(t, err)
-	require.Len(t, defs, 2)
-	assert.Equal(t, "tools", defs[0].Name)
-	assert.Equal(t, "node:20", defs[0].Image)
+	_, err := claimContainerDefs(pt, "runner:img")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is not an emptyDir volume")
 }
 
 // TestParseContainerDef_CommandAndArgsCarried is the regression test for the
@@ -503,7 +505,7 @@ func TestParseContainerDef_MissingEnvValueStillSkipsNoError(t *testing.T) {
 // unnamed podTemplate container hard-errors at pod-build time on the host,
 // matching the k8s side (BuildPod), instead of being silently skipped.
 func TestClaimContainerDefs_UnnamedContainerErrors(t *testing.T) {
-	pt := &dsl.PodTemplate{Spec: map[string]any{"containers": []any{
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{
 		map[string]any{"image": "nginx"}, // no name
 	}}}
 	_, err := claimContainerDefs(pt, "runner:latest")
@@ -529,4 +531,190 @@ func TestClaimPod_NoLabelsWithoutAgentID(t *testing.T) {
 	for _, spec := range f.created {
 		assert.Nil(t, spec.Labels)
 	}
+}
+
+// emptyDirTemplate declares one emptyDir volume "cache", mounted by the job
+// container at /cache and by a "db" sidecar at /data.
+func emptyDirTemplate(readOnlyInDB bool) *dsl.JobPodTemplate {
+	return &dsl.JobPodTemplate{Spec: map[string]any{
+		"volumes": []any{map[string]any{"name": "cache", "emptyDir": map[string]any{}}},
+		"containers": []any{
+			map[string]any{"name": "job", "image": "job:1", "volumeMounts": []any{
+				map[string]any{"name": "cache", "mountPath": "/cache"},
+			}},
+			map[string]any{"name": "db", "image": "mysql:8", "volumeMounts": []any{
+				map[string]any{"name": "cache", "mountPath": "/data", "readOnly": readOnlyInDB},
+			}},
+		},
+	}}
+}
+
+func emptyDirManager(t *testing.T, f *podFakeRT) *claimPodManager {
+	t.Helper()
+	m := newClaimPodManager(f, t.TempDir(), "/workspace", "pause:img", "runner:img", "")
+	m.emptyDirBase = t.TempDir()
+	return m
+}
+
+// With no emptyDir base the claim pod fails instead of falling back to a
+// directory beside the workspace, which workspace GC walks.
+func TestClaimPod_EmptyDirWithoutBaseFails(t *testing.T) {
+	f := &podFakeRT{}
+	work := t.TempDir()
+	m := newClaimPodManager(f, work, "/workspace", "pause:img", "runner:img", "")
+	err := m.Start(context.Background(), emptyDirTemplate(false))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "emptyDir")
+	entries, _ := os.ReadDir(filepath.Dir(work))
+	for _, e := range entries {
+		assert.False(t, strings.HasPrefix(e.Name(), ".ucd-emptydir-"), "no emptyDir root may be created beside the workspace: %s", e.Name())
+	}
+}
+
+func findMount(s crt.CreateSpec, containerPath string) (crt.Mount, bool) {
+	for _, mt := range s.Mounts {
+		if mt.ContainerPath == containerPath {
+			return mt, true
+		}
+	}
+	return crt.Mount{}, false
+}
+
+func TestClaimPod_EmptyDirSharedBetweenContainers(t *testing.T) {
+	f := &podFakeRT{}
+	m := emptyDirManager(t, f)
+	require.NoError(t, m.Start(context.Background(), emptyDirTemplate(false)))
+	require.NotEmpty(t, m.emptyDirRoot)
+	assert.True(t, strings.HasPrefix(filepath.Base(m.emptyDirRoot), ".ucd-emptydir-"))
+
+	// created: pause, job, db (template order).
+	require.Len(t, f.created, 3)
+	jobMnt, ok := findMount(f.created[1], "/cache")
+	require.True(t, ok, "job mounts the emptyDir at /cache")
+	dbMnt, ok := findMount(f.created[2], "/data")
+	require.True(t, ok, "db mounts the emptyDir at /data")
+	assert.Equal(t, jobMnt.HostPath, dbMnt.HostPath, "one directory backs both mounts")
+	assert.Equal(t, filepath.Join(m.emptyDirRoot, "cache"), jobMnt.HostPath)
+	fi, err := os.Stat(jobMnt.HostPath)
+	require.NoError(t, err)
+	assert.True(t, fi.IsDir())
+	if runtime.GOOS != "windows" {
+		assert.Equal(t, os.FileMode(0o777), fi.Mode().Perm())
+	}
+	// A container mounts only the volumes it names, and the workspace stays.
+	_, ok = findMount(f.created[1], "/data")
+	assert.False(t, ok)
+	_, ok = findMount(f.created[1], "/workspace")
+	assert.True(t, ok)
+	// The pause container mounts every emptyDir for the fsGroup helper.
+	pauseMnt, ok := findMount(f.created[0], "/.ucd-emptydir/cache")
+	require.True(t, ok)
+	assert.Equal(t, jobMnt.HostPath, pauseMnt.HostPath)
+}
+
+func TestClaimPod_EmptyDirRemovedOnClose(t *testing.T) {
+	f := &podFakeRT{}
+	m := emptyDirManager(t, f)
+	require.NoError(t, m.Start(context.Background(), emptyDirTemplate(false)))
+	root := m.emptyDirRoot
+	require.DirExists(t, root)
+	m.CloseAll(context.Background())
+	assert.NoDirExists(t, root)
+}
+
+func TestClaimPod_EmptyDirReadOnly(t *testing.T) {
+	f := &podFakeRT{}
+	m := emptyDirManager(t, f)
+	require.NoError(t, m.Start(context.Background(), emptyDirTemplate(true)))
+	jobMnt, _ := findMount(f.created[1], "/cache")
+	dbMnt, _ := findMount(f.created[2], "/data")
+	assert.False(t, jobMnt.ReadOnly)
+	assert.True(t, dbMnt.ReadOnly)
+}
+
+func TestClaimPod_NonEmptyDirMountFails(t *testing.T) {
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
+		"volumes": []any{map[string]any{"name": "h", "hostPath": map[string]any{"path": "/etc"}}},
+		"containers": []any{map[string]any{"name": "job", "image": "j", "volumeMounts": []any{
+			map[string]any{"name": "h", "mountPath": "/h"},
+		}}},
+	}}
+	f := &podFakeRT{}
+	m := emptyDirManager(t, f)
+	err := m.Start(context.Background(), pt)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `container "job": volumeMount "h" is not an emptyDir volume`)
+	assert.Empty(t, f.created, "nothing is created for a rejected template")
+}
+
+func TestClaimPod_MountOfUndeclaredVolumeFails(t *testing.T) {
+	// Job named volumes reach containers through claimPodManager.volumeMounts,
+	// never through a container's own volumeMounts, so this is a defensive error.
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{
+		"containers": []any{map[string]any{"name": "job", "image": "j", "volumeMounts": []any{
+			map[string]any{"name": "data", "mountPath": "/data"},
+		}}},
+	}}
+	f := &podFakeRT{}
+	m := emptyDirManager(t, f)
+	err := m.Start(context.Background(), pt)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `volumeMount "data" is not an emptyDir volume`)
+	assert.Empty(t, f.created)
+}
+
+func TestClaimPod_UnhonouredMountKeysFail(t *testing.T) {
+	for name, mnt := range map[string]any{
+		"subPath":      map[string]any{"name": "cache", "mountPath": "/c", "subPath": "x"},
+		"readOnly str": map[string]any{"name": "cache", "mountPath": "/c", "readOnly": "true"},
+		"not a map":    "cache",
+	} {
+		t.Run(name, func(t *testing.T) {
+			pt := emptyDirTemplate(false)
+			pt.Spec["containers"].([]any)[0].(map[string]any)["volumeMounts"] = []any{mnt}
+			m := emptyDirManager(t, &podFakeRT{})
+			require.Error(t, m.Start(context.Background(), pt))
+		})
+	}
+}
+
+func TestClaimPod_EmptyDirRootIsPrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits")
+	}
+	m := emptyDirManager(t, &podFakeRT{})
+	require.NoError(t, m.Start(context.Background(), emptyDirTemplate(false)))
+	fi, err := os.Stat(m.emptyDirRoot)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o700), fi.Mode().Perm())
+}
+
+func TestClaimPod_EmptyDirKeptWhenPooled(t *testing.T) {
+	f := &podFakeRT{}
+	m := emptyDirManager(t, f)
+	require.NoError(t, m.Start(context.Background(), emptyDirTemplate(false)))
+	first, _ := findMount(f.created[1], "/cache")
+	require.NoError(t, os.WriteFile(filepath.Join(first.HostPath, "x"), []byte("1"), 0o644))
+
+	// Released to the pool: the pod and its directories stay.
+	f.running = map[string]bool{"c0": true, "c1": true, "c2": true}
+	pool := newHostPodPool(f, 0, 2)
+	pool.Release(context.Background(), m.workDir, "j", "fp", m, true)
+	assert.DirExists(t, m.emptyDirRoot)
+	got, hit := pool.Acquire(context.Background(), m.workDir, "j", "fp")
+	require.True(t, hit)
+	assert.Same(t, m, got)
+	assert.FileExists(t, filepath.Join(first.HostPath, "x"), "emptyDir contents survive reuse")
+	assert.Equal(t, filepath.Join(m.emptyDirRoot, "cache"), first.HostPath, "reuse keeps the same HostPath")
+}
+
+func TestClaimPod_FSGroupCoversEmptyDirs(t *testing.T) {
+	f := &podFakeRT{}
+	m := emptyDirManager(t, f)
+	pt := emptyDirTemplate(false)
+	pt.Spec["securityContext"] = map[string]any{"fsGroup": int64(2000)}
+	require.NoError(t, m.Start(context.Background(), pt))
+	require.NotEmpty(t, f.execSpecs)
+	argv := append(append([]string{}, f.execSpecs[0].Shell...), f.execSpecs[0].Script)
+	assert.Contains(t, argv, "/.ucd-emptydir/cache")
 }

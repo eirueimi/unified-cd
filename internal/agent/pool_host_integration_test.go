@@ -108,8 +108,8 @@ func TestClaimPod_PoolReuse_SidecarLogsStartAfterPreviousRun(t *testing.T) {
 	t.Cleanup(func() { a.hostPool.Close(context.Background()) })
 
 	sidecarScript := `echo boot-out; echo boot-err >&2; i=0; while true; do sleep 1; if [ -f /workspace/on ]; then i=$((i+1)); echo $i > /tmp/count; echo tick-$i >&2; fi; done`
-	pt := func() *dsl.PodTemplate {
-		return &dsl.PodTemplate{Reuse: true, Spec: map[string]any{"containers": []any{
+	pt := func() *dsl.JobPodTemplate {
+		return &dsl.JobPodTemplate{Reuse: true, Spec: map[string]any{"containers": []any{
 			map[string]any{"name": "svc", "image": poolBusybox, "command": []any{"sh", "-c", sidecarScript}},
 		}}}
 	}
@@ -195,7 +195,7 @@ func TestClaimPod_PoolReuse_ExitedSidecarDiscardsPodOnAcquire(t *testing.T) {
 	m := newClaimPodManager(rt, rootCleanedTempDir(t, &Agent{RuntimePref: testRuntimePref()}), "/workspace", poolBusybox, poolBusybox, installShimOrSkip(t))
 	m.agentID = agentID
 	t.Cleanup(func() { m.CloseAll(context.Background()) })
-	pt := &dsl.PodTemplate{Reuse: true, Spec: map[string]any{"containers": []any{
+	pt := &dsl.JobPodTemplate{Reuse: true, Spec: map[string]any{"containers": []any{
 		map[string]any{"name": "svc", "image": poolBusybox, "command": []any{"sh", "-c",
 			"while [ ! -f /workspace/stop ]; do sleep 0.2; done"}},
 	}}}

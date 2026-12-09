@@ -156,7 +156,7 @@ func TestClaimPod_Integration_SidecarLocalhostAndWorkspace(t *testing.T) {
 		// bug where every claim-pod container used to get "sleep infinity"
 		// regardless of role. See TestClaimPod_Integration_RedisSidecarEntrypointRuns
 		// below for the real-entrypoint-sidecar case this masked.
-		PodTemplate: &dsl.PodTemplate{Spec: map[string]any{
+		PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{
 			"containers": []any{
 				map[string]any{"name": "web", "image": "docker.io/library/busybox:1.36", "command": []any{"sleep", "infinity"}},
 			},
@@ -238,7 +238,7 @@ func TestClaimPod_Integration_RedisSidecarEntrypointRuns(t *testing.T) {
 		// No "command" on the redis container: this is the exact real-world
 		// shape (see examples/jobs/pod-sidecar.yaml's mysql sidecar) that
 		// exposed the bug — a sidecar's image entrypoint must run untouched.
-		PodTemplate: &dsl.PodTemplate{Spec: map[string]any{
+		PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{
 			"containers": []any{
 				map[string]any{"name": "redis", "image": "docker.io/library/redis:7"},
 			},
@@ -572,7 +572,7 @@ func TestClaimPod_Integration_SidecarCommandOverridesImageEntrypoint(t *testing.
 		// and then stays alive. If command: only appended to (rather than
 		// replaced) the image ENTRYPOINT, httpd-foreground would run
 		// instead and the marker would never be written.
-		PodTemplate: &dsl.PodTemplate{Spec: map[string]any{
+		PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{
 			"containers": []any{
 				map[string]any{
 					"name":    "web",
@@ -656,7 +656,7 @@ func TestClaimPod_Integration_SidecarLogsStreamed(t *testing.T) {
 		// No "command" on the marker container: its own entrypoint (busybox's
 		// default sh) runs the script, printing SIDECAR_MARKER on its own
 		// stdout before any step exists to observe it directly.
-		PodTemplate: &dsl.PodTemplate{Spec: map[string]any{
+		PodTemplate: &dsl.JobPodTemplate{Spec: map[string]any{
 			"containers": []any{
 				map[string]any{
 					"name":    "marker",

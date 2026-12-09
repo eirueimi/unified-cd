@@ -662,7 +662,7 @@ func (p *alreadyExistsOncePM) CreatePod(ctx context.Context, pod *corev1.Pod) (*
 func TestVolumeLock_AlreadyExistsFromAnEarlierAttemptIsRetried(t *testing.T) {
 	cs := lockCluster(t, vcfg("unity-main", "exclusive", "1Gi"))
 	ctl := newControllerStub(t)
-	leftover, err := BuildPod("run-a", testVolNS, nil, nil, "img", SidecarSpec{}, testShimImage, nil)
+	leftover, err := BuildPod("run-a", testVolNS, nil, "img", SidecarSpec{}, testShimImage, nil)
 	require.NoError(t, err)
 	_, err = cs.CoreV1().Pods(testVolNS).Create(context.Background(), leftover, metav1.CreateOptions{})
 	require.NoError(t, err)
@@ -720,7 +720,7 @@ func TestUniqueMountPath_ComparesTheContainerPathNotTheSpelling(t *testing.T) {
 	}{
 		{"relative and the absolute path it resolves to", "/workspace", ".cache", "/workspace/.cache", true},
 		{"in the other order", "/workspace", "/workspace/.cache", ".cache", true},
-		{"under a workspace an agent template moved", "/src", ".cache", "/src/.cache", true},
+		{"under a workspace a PodTemplate moved", "/src", ".cache", "/src/.cache", true},
 		{"relative path that only looks like the absolute one", "/src", ".cache", "/workspace/.cache", false},
 		{"different directories", "/workspace", ".cache", ".other", false},
 		{"unnormalised spellings", "/workspace", "a/../.cache", "./.cache/", true},

@@ -335,7 +335,7 @@ func containerSecurityNeedsKubernetes(sc map[string]any) bool {
 
 // HasSecurityContext reports whether pt sets a non-empty pod-level or
 // container-level securityContext.
-func HasSecurityContext(pt *PodTemplate) bool {
+func HasSecurityContext(pt *JobPodTemplate) bool {
 	if pt == nil {
 		return false
 	}
@@ -353,7 +353,7 @@ func HasSecurityContext(pt *PodTemplate) bool {
 // validatePodTemplateSecurityContext is the apply-time check of design
 // section 4.3: Kubernetes rejects these values when it decodes the PodSpec, so
 // the DSL rejects them up front and both backends fail identically and early.
-func validatePodTemplateSecurityContext(pt *PodTemplate) error {
+func validatePodTemplateSecurityContext(pt *JobPodTemplate) error {
 	if pt == nil {
 		return nil
 	}

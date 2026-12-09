@@ -59,7 +59,7 @@ func TestServerAuth_AdminAccountHoldsAllPermissions(t *testing.T) {
 	assert.Equal(t, pat.ID, p.OwnerPATID)
 	assert.Equal(t, "pat:"+pat.ID, p.AuditActorID())
 	all := authz.All()
-	require.Len(t, all, 30)
+	require.Len(t, all, 32)
 	for _, perm := range all {
 		assert.True(t, p.Grants.Can(perm, ""), string(perm))
 		assert.True(t, p.Grants.HeldAnywhere(perm), string(perm))

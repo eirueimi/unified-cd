@@ -108,6 +108,7 @@ func NewRoot() *cobra.Command {
 	root.AddCommand(newScheduleCmd(resolve))
 	root.AddCommand(newWebhookCmd(resolve))
 	root.AddCommand(newAppSourceCmd(resolve))
+	root.AddCommand(newPodTemplateCmd(resolve))
 	root.AddCommand(newTokenCmd(resolve))
 	root.AddCommand(newAccountCmd(resolve))
 	root.AddCommand(newServiceAccountCmd(resolve))

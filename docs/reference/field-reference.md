@@ -14,6 +14,7 @@
 - [AppSource](#appsource)
 - [GitCredential](#gitcredential)
 - [AgentVolume](#agentvolume)
+- [PodTemplate](#podtemplate)
 - [Vars](#vars)
 
 ---
@@ -49,7 +50,7 @@
 | `metrics` | []MetricDef | no | Metrics are custom Prometheus metrics evaluated when the run finishes. |
 | `native` | boolean | no | Native opts the whole job into host-process execution (no claim pod, no podTemplate, no container: steps). Host agents only; the default (false) is the isolated pod model on both backends. |
 | `params` | Params | no | Params is optional: a job with no declared inputs/outputs omits it entirely (the common case — see examples/jobs/*.yaml). Validate does not require it, so the generated schema must not either (schemagen derives "required" from the absence of omitempty/pointer). |
-| `podTemplate` | PodTemplate | no |  |
+| `podTemplate` | JobPodTemplate | no |  |
 | `shell` | []string | no | Shell overrides the default interpreter argv for every step in this job that does not declare its own step-level shell:. Array-only (no scalar shorthand); the run: script is appended as the final argv element. See Step.Shell for the full resolution priority. |
 | `steps` | []StepEntry | yes | Steps is the main DAG of steps to execute. (failFast was removed — all started steps run to completion.) |
 | `timeoutMinutes` | number | no |  |
@@ -367,7 +368,7 @@ Job must be a git:// URI; unlike CallStep, it never references a registered job 
 | `name` | string | yes |  |
 | `type` | `string` \| `bool` \| `int` \| `artifact` | yes | "string", "bool", "int", "artifact" |
 
-### PodTemplate
+### JobPodTemplate
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
@@ -937,6 +938,46 @@ the volume; an empty selector means every agent.
 | `reclaimPolicy` | string | no | ReclaimPolicy is "Retain" (the default) or "Delete". With Delete the agent removes the volume's data once the volume has been absent from its desired set for 10 minutes without interruption and no run holds it. |
 | `size` | string | yes | Size is a Kubernetes quantity such as 200Gi. It must be positive. It sets the PVC request on Kubernetes agents and has no effect on host agents. |
 | `storageClassName` | string | no | StorageClassName is the storage class for Kubernetes agents' PVCs. |
+
+## PodTemplate
+
+PodTemplate declares a named pod template that jobs select with
+podTemplate.name. The template name is metadata.name.
+
+spec.template is a Kubernetes PodSpec subset (containers, volumes,
+serviceAccountName, ...). The controller resolves the name when a run is
+created and sends the content to the agent in the claim, so a template
+behaves the same whichever agent runs the job. A template without a
+container named "job" uses the agent's default image for it.
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `apiVersion` | string | yes |  |
+| `kind` | string | yes |  |
+| `metadata` | Metadata | yes |  |
+| `spec` | PodTemplateSpec | yes |  |
+
+### Metadata
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `annotations` | map[string]string | no |  |
+| `labels` | map[string]string | no |  |
+| `name` | string | yes |  |
+
+### PodTemplateSpec
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `template` | map[string]any | no | Template is the Kubernetes PodSpec subset: containers, volumes, serviceAccountName, nodeSelector, and so on. |
+| `workspace` | WorkspaceConfig | no | Workspace configures the workspace mount, like a job's podTemplate.workspace. |
+| `workspaceSizeLimit` | string | no | WorkspaceSizeLimit caps the workspace emptyDir (a Kubernetes quantity such as 40Gi). It applies to Kubernetes agents only. |
+
+### WorkspaceConfig
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `mountPath` | string | no |  |
 
 ## Vars
 

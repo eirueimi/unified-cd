@@ -43,6 +43,7 @@ var rootDisplayOrder = []string{
 	"AppSource",
 	"GitCredential",
 	"AgentVolume",
+	"PodTemplate",
 }
 
 // deriveRoots returns the top-level YAML resource kinds: every parsed struct

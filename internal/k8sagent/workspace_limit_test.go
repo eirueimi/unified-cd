@@ -113,39 +113,47 @@ func TestApplyWorkspaceLimit_MissingPartsLeavePodUntouched(t *testing.T) {
 func TestPoolKey_FoldsInWorkspaceLimit(t *testing.T) {
 	tmpl := inlineTemplate("golang:1.24-alpine")
 	k := func(l string) string {
-		return poolKeyWithLimit("", nil, tmpl, "fb", SidecarSpec{}, testShimImage, l)
+		return poolKeyWithLimit(tmpl, "fb", SidecarSpec{}, testShimImage, l)
 	}
 	assert.Equal(t, k("20Gi"), k("20Gi"))
 	assert.NotEqual(t, k("20Gi"), k("50Gi"))
 	assert.NotEqual(t, k("20Gi"), k(""))
-	assert.Equal(t, k(""), poolKey("", nil, tmpl, "fb", SidecarSpec{}, testShimImage), "unset limit keeps the existing key")
+	assert.Equal(t, k(""), poolKey(tmpl, "fb", SidecarSpec{}, testShimImage), "unset limit keeps the existing key")
 }
 
 func TestResolveWorkspaceSizeLimit(t *testing.T) {
-	cfg := Config{
-		WorkspaceSizeLimit: "20Gi",
-		PodTemplates: map[string]AgentPodTemplate{
-			"big":   {WorkspaceSizeLimit: "100Gi"},
-			"plain": {},
-		},
-	}
-	q, ok := resolveWorkspaceSizeLimit(cfg, "big")
+	cfg := Config{WorkspaceSizeLimit: "20Gi"}
+	big := &dsl.JobPodTemplate{Name: "big", Resolved: &dsl.ResolvedPodTemplate{WorkspaceSizeLimit: "100Gi"}}
+	plain := &dsl.JobPodTemplate{Name: "plain", Resolved: &dsl.ResolvedPodTemplate{}}
+	q, ok := resolveWorkspaceSizeLimit(cfg, big)
 	require.True(t, ok)
 	assert.Equal(t, "100Gi", q.String())
-	q, ok = resolveWorkspaceSizeLimit(cfg, "plain")
+	q, ok = resolveWorkspaceSizeLimit(cfg, plain)
 	require.True(t, ok)
 	assert.Equal(t, "20Gi", q.String())
-	q, ok = resolveWorkspaceSizeLimit(cfg, "")
+	q, ok = resolveWorkspaceSizeLimit(cfg, nil)
 	require.True(t, ok)
 	assert.Equal(t, "20Gi", q.String())
 
-	_, ok = resolveWorkspaceSizeLimit(Config{}, "")
+	_, ok = resolveWorkspaceSizeLimit(Config{}, nil)
 	assert.False(t, ok)
-	_, ok = resolveWorkspaceSizeLimit(Config{PodTemplates: map[string]AgentPodTemplate{"big": {WorkspaceSizeLimit: "1Gi"}}}, "other")
+	_, ok = resolveWorkspaceSizeLimit(Config{}, plain)
 	assert.False(t, ok)
 	// an unparsable value (Validate rejects it at startup) must not apply
-	_, ok = resolveWorkspaceSizeLimit(Config{WorkspaceSizeLimit: "lots"}, "")
+	_, ok = resolveWorkspaceSizeLimit(Config{WorkspaceSizeLimit: "lots"}, nil)
 	assert.False(t, ok)
+}
+
+// An unparsable snapshot limit fails closed: the global cap still applies
+// instead of the run getting no cap at all.
+func TestResolveWorkspaceSizeLimit_BadSnapshotFallsBackToGlobal(t *testing.T) {
+	bad := &dsl.JobPodTemplate{Name: "bad", Resolved: &dsl.ResolvedPodTemplate{WorkspaceSizeLimit: "lots"}}
+	q, ok := resolveWorkspaceSizeLimit(Config{WorkspaceSizeLimit: "20Gi"}, bad)
+	require.True(t, ok, "the global cap must still apply")
+	assert.Equal(t, "20Gi", q.String())
+
+	_, ok = resolveWorkspaceSizeLimit(Config{}, bad)
+	assert.False(t, ok, "no global cap configured: nothing to fall back to")
 }
 
 func TestBuildAndCreate_AppliesConfiguredLimit(t *testing.T) {
@@ -176,7 +184,7 @@ func TestBuildAndCreate_NoConfigIsIdenticalToBuildPod(t *testing.T) {
 	a := &K8sAgent{cfg: cfg, pm: pm}
 	_, err := a.buildAndCreate(context.Background(), api.ClaimResponse{RunID: "run1"}, SidecarSpec{}, nil, nil)
 	require.NoError(t, err)
-	golden, err := BuildPod("run1", cfg.Namespace, cfg.PodTemplates, nil, cfg.PodImage, SidecarSpec{}, cfg.ShimImage, nil)
+	golden, err := BuildPod("run1", cfg.Namespace, nil, cfg.PodImage, SidecarSpec{}, cfg.ShimImage, nil)
 	require.NoError(t, err)
 	assert.Equal(t, golden, pm.created)
 	assert.Nil(t, wsVol(pm.created).EmptyDir.SizeLimit)
@@ -203,11 +211,13 @@ func TestPool_CreatePoolPodGetsTheTemplateLimit(t *testing.T) {
 	cs := fake.NewSimpleClientset()
 	pm := NewPodManager(cs, "default", "img")
 	pool := NewPodPool(cs, "default", pm)
-	cfg := Config{Namespace: "default", WorkspaceSizeLimit: "20Gi", PodTemplates: map[string]AgentPodTemplate{
-		"big": {WorkspaceSizeLimit: "100Gi", Spec: map[string]any{"containers": []any{map[string]any{"name": "job", "image": "x"}}}},
+	cfg := Config{Namespace: "default", WorkspaceSizeLimit: "20Gi"}
+	big := &dsl.JobPodTemplate{Name: "big", Reuse: true, Resolved: &dsl.ResolvedPodTemplate{
+		WorkspaceSizeLimit: "100Gi",
+		Template:           map[string]any{"containers": []any{map[string]any{"name": "job", "image": "x"}}},
 	}}
 	_ = NewK8sAgent(cfg, nil, pm, nil, pool) // wires the pool's limit resolver
-	_, err := pool.createPoolPod(context.Background(), "run1", "k", cfg.PodTemplates, &dsl.PodTemplate{Name: "big", Reuse: true}, "img", SidecarSpec{}, "")
+	_, err := pool.createPoolPod(context.Background(), "run1", "k", big, "img", SidecarSpec{}, "")
 	require.NoError(t, err)
 	pods, err := cs.CoreV1().Pods("default").List(context.Background(), metav1.ListOptions{})
 	require.NoError(t, err)
@@ -218,7 +228,7 @@ func TestPool_CreatePoolPodGetsTheTemplateLimit(t *testing.T) {
 }
 
 func TestPodTemplateNeedsKubernetes_NotAffectedByInjectedRequest(t *testing.T) {
-	pt := &dsl.PodTemplate{Spec: map[string]any{"containers": []any{map[string]any{"name": "job", "image": "x"}}}}
+	pt := &dsl.JobPodTemplate{Spec: map[string]any{"containers": []any{map[string]any{"name": "job", "image": "x"}}}}
 	require.False(t, dsl.PodTemplateNeedsKubernetes(pt))
 	// the agent-side injection works on the built pod, never on the job's template
 	p := limitFixturePod()

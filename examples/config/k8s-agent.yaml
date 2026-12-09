@@ -49,8 +49,8 @@ poolIdleTimeout: ""
 # workspaceSizeLimit: cap each run's workspace emptyDir (sizeLimit) and reserve the same amount as an
 # ephemeral-storage request on the job container, so one run cannot fill the node. UNSET by default
 # (no cap); a limit that is too small evicts legitimate runs. Not applied when the pod template already
-# sets ephemeral-storage or the workspace is a named volume. A podTemplates.<name>.workspaceSizeLimit
-# overrides it for that template.
+# sets ephemeral-storage or the workspace is a named volume. A PodTemplate's
+# spec.workspaceSizeLimit overrides it for that template.
 # workspaceSizeLimit: 20Gi
 
 # podImage: fallback image when a Job does not specify a podTemplate. Leave it unset to get the
@@ -63,8 +63,8 @@ poolIdleTimeout: ""
 # patch) may use on this agent. File-only (no environment variables). Every key is optional and
 # the values below are the defaults: with this block absent or empty, a job that names a
 # ServiceAccount, hostPath, a Kubernetes Secret, a PVC, privileged: true, nodeName, ... is failed
-# at claim time with "k8s: job pod policy: ...", before any Pod is created. The podTemplates below
-# are operator-written and are NOT filtered. Names are listed one by one (no wildcards). The agent
+# at claim time with "k8s: job pod policy: ...", before any Pod is created. A named kind: PodTemplate
+# is NOT checked by this block; see podTemplatePolicy below. Names are listed one by one (no wildcards). The agent
 # refuses to start on an unknown key or a bad name. Uncomment only what your jobs need. See
 # docs/operator-manual/kubernetes-integration.md, "Job Pod field policy".
 # jobPodPolicy:
@@ -81,41 +81,27 @@ poolIdleTimeout: ""
 #   allowPodSpecFields: []          # e.g. [runtimeClassName, priorityClassName, shareProcessNamespace]
 #   allowVolumeTypes: []            # e.g. [nfs, csi, ephemeral]
 
-podTemplates:
-  # template name: referenced by podTemplate.name in Job YAML
-  golang:
-    workspace:
-      mountPath: /workspace
-      # The workspace is always an emptyDir: empty at the start of every run, discarded with the
-      # Pod. (podTemplate.reuse keeps the Pod, but the agent empties the workspace on every claim.)
-      # To keep data between runs, declare a kind: AgentVolume on the controller and mount it
-      # from the job with spec.volumes.
-    # workspaceSizeLimit: 40Gi   # overrides the global workspaceSizeLimit for this template
-    spec:
-      containers:
-        - name: job
-          image: golang:1.24-alpine
-          # command omitted → agent injects ["/.ucd/ucd-sh", "pause"] automatically
-          # workspace volumeMount is injected by the agent — no need to specify it
-        # NOTE: the shipped `ci` namespace enforces Pod Security `baseline`
-        # (charts/unified-cd/templates/job-namespace.yaml), which REFUSES `privileged: true`, even in an
-        # operator template like this one. To use this Docker-in-Docker container, run this agent
-        # in a separate namespace labelled pod-security.kubernetes.io/enforce=privileged (or
-        # relabel `ci`). jobPodPolicy does not apply here: templates are not filtered.
-        - name: docker
-          image: docker:29-dind
-          securityContext:
-            privileged: true
-      volumes:
-        - name: docker-sock
-          emptyDir: {}
-
-  node:
-    workspace:
-      mountPath: /workspace
-    spec:
-      containers:
-        - name: job
-          image: node:20-alpine
-        - name: playwright
-          image: mcr.microsoft.com/playwright:v1.44.0-jammy
+# podTemplatePolicy: which Pod fields a controller-declared kind: PodTemplate may use on this
+# agent. Same keys, same validation and the same most restrictive default as jobPodPolicy; the
+# agent checks the whole template before it builds the Pod and fails the run with
+# "k8s: pod template policy: ..." otherwise. Named pod templates are NOT configured in this file:
+# declare them on the controller (see examples/resources/podtemplate.yaml). A "podTemplates:" key
+# here makes the agent refuse to start. See docs/operator-manual/kubernetes-integration.md,
+# "Pod template policy".
+#
+# The example template in examples/resources/podtemplate.yaml sets serviceAccountName: ci-deployer,
+# so this agent needs the first line below for it to run. With the Helm chart, set
+# agent.config.podTemplatePolicy.allowServiceAccounts instead: the chart also adds the account to
+# the controller's object-store credential policy.
+# podTemplatePolicy:
+#   allowServiceAccounts: [ci-deployer]
+#   allowSecrets: []
+#   allowImagePullSecrets: []
+#   allowPersistentVolumeClaims: []
+#   allowHostAccess: false
+#   allowPrivileged: false          # NOTE: the shipped `ci` namespace enforces Pod Security `baseline`,
+#                                   # which refuses privileged: true whatever this says
+#   allowUnconfinedProfiles: false
+#   allowNodeName: false
+#   allowPodSpecFields: []
+#   allowVolumeTypes: []

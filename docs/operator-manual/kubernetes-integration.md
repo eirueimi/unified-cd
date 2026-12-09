@@ -41,11 +41,12 @@ seam) — only the execution backend differs per agent. The remaining intentiona
   now match standard Kubernetes/OCI ENTRYPOINT/CMD semantics on **both** backends —
   see [Host container command/args
   semantics](#host-container-commandargs-semantics) below for the full truth table
-  and per-runtime support matrix. Other host-unsupported `podTemplate` fields (a named
-  agent-side template, an override patch, extra pod-spec beyond `containers` and
-  `securityContext`, `volumeMounts`, and any other container field outside the
-  host-supported set) already require a Kubernetes agent — the run is pinned there, not
-  degraded on the standard agent. An
+  and per-runtime support matrix. Other host-unsupported `podTemplate` fields (extra
+  pod-spec beyond `containers`, `volumes` and `securityContext`, a `serviceAccountName` in a
+  named [PodTemplate](../user-guide/resources/pod-template.md), a volume that is not a plain
+  `emptyDir`, and any other container field outside the host-supported set) require a
+  Kubernetes agent — the run is pinned there, not degraded on the standard agent. Mounts of an
+  `emptyDir` volume are honoured on the standard agent too. An
   `env` entry that sets `valueFrom` instead of a literal `value` also requires a
   Kubernetes agent: the standard agent's docker/podman backend has no Kubernetes API
   to resolve `valueFrom` against, so a container that needs it is pinned to a
@@ -197,33 +198,17 @@ podImage: golang:1.24-alpine
 # to provision any volume and must never change while they hold data.
 # agentName: ci-main
 
-# Templates registered with this agent (referenced by name in Job YAML)
-podTemplates:
-  golang:
-    workspace:
-      mountPath: /workspace
-    spec:
-      containers:
-        - name: job
-          image: golang:1.24-alpine
-          # command omitted → agent auto-injects ["/.ucd/ucd-sh", "pause"]
-
-  node:
-    workspace:
-      mountPath: /workspace
-    spec:
-      containers:
-        - name: job
-          image: node:20-alpine
+# Named pod templates are declared on the controller (kind: PodTemplate), not here;
+# a `podTemplates:` key makes the agent refuse to start (see "Pod template policy" below).
 ```
 
-Agent templates are operator-written and are **not** subject to the [Job Pod field policy](#job-pod-field-policy); a template may set any Pod field. The one limit is the namespace's Pod Security level: the shipped `ci` namespace enforces `baseline`, which refuses `privileged: true`, `hostPath` and the like in a template as well. If you add a template with a Docker-in-Docker container (`privileged: true`), relabel the namespace or run it from a separate agent and namespace.
+Named pod templates are controller resources: apply a `kind: PodTemplate` with `unified-cli apply` (see [PodTemplate](../user-guide/resources/pod-template.md)). The controller sends the template to the agent with the run, and the agent checks it against its `podTemplatePolicy` before it builds the Pod; see [Pod template policy](#pod-template-policy). A `podTemplates:` key in this file is refused at startup ([migration guide](migrations/2026-12-09-controller-declared-pod-templates.md)). The namespace's Pod Security level is a second limit: the shipped `ci` namespace enforces `baseline`, which refuses `privileged: true`, `hostPath` and the like in a template as well. If you add a template with a Docker-in-Docker container (`privileged: true`), relabel the namespace or run it from a separate agent and namespace.
 
-Job-side policy opt-ins go in the same file, in a `jobPodPolicy:` block (see [Job Pod field policy](#job-pod-field-policy)). Leave it out for the most restrictive policy.
+Policy opt-ins go in the same file: a `jobPodPolicy:` block for what a job writes itself (see [Job Pod field policy](#job-pod-field-policy)) and a `podTemplatePolicy:` block for what a controller-declared template may use (see [Pod template policy](#pod-template-policy)). Leave either out for the most restrictive policy.
 
 ### 2. Starting the agent
 
-Before starting a Pod agent, configure the controller with a Kubernetes cluster verifier and an enabled policy that binds the exact agent ServiceAccount and namespace. The Helm chart and the release bundles declare `in-cluster` and `unified-cd-k8s-agents`; its policy accepts only ServiceAccount `unified-cd-k8s-agent` in the release namespace (`unified-cd` in the bundles), `kind:kubernetes`, and `pod`/`container` capabilities. The controller must run with the TokenReview and bounded Pod-read RBAC in [`charts/unified-cd/templates/controller/rbac.yaml`](https://github.com/eirueimi/unified-cd/blob/main/charts/unified-cd/templates/controller/rbac.yaml). To replace the policy list, set `controller.config.agentAuth.kubernetesEnrollmentPolicies` in the chart values; a list you supply replaces the computed one entirely.
+Before starting a Pod agent, configure the controller with a Kubernetes cluster verifier and an enabled policy that binds the exact agent ServiceAccount and namespace. The Helm chart and the release bundles declare `in-cluster` and `unified-cd-k8s-agents`; its policy accepts only ServiceAccount `unified-cd-k8s-agent` in the release namespace (`unified-cd` in the bundles) and the label `kind:kubernetes`. The policy does not assign capabilities: the agent reports `pod`, `container` and `podtemplate` itself. The controller must run with the TokenReview and bounded Pod-read RBAC in [`charts/unified-cd/templates/controller/rbac.yaml`](https://github.com/eirueimi/unified-cd/blob/main/charts/unified-cd/templates/controller/rbac.yaml). To replace the policy list, set `controller.config.agentAuth.kubernetesEnrollmentPolicies` in the chart values; a list you supply replaces the computed one entirely.
 
 The chart also renders the controller config key `externalUrl` (the controller's public base URL). Set `controller.externalUrl` explicitly, or leave it empty to derive it from the first `ingress.hosts` entry when the Ingress is enabled: `https://<host>` if an `ingress.tls` entry lists that host, otherwise `http://<host>`. With no value and no Ingress host the key is omitted. `controller.config.externalUrl` overrides both.
 
@@ -358,7 +343,7 @@ API server, so size `maxConcurrent` against your API server's capacity.
 
 ### Pattern 1: Named template reference
 
-Reference a template defined in the agent config file by name.
+Reference a [PodTemplate](../user-guide/resources/pod-template.md) declared on the controller by name.
 
 ```yaml
 apiVersion: unified-cd/v1
@@ -369,7 +354,7 @@ spec:
   agentSelector:
     - kind:kubernetes
   podTemplate:
-    name: golang        # uses podTemplates.golang from k8s-agent-config.yaml
+    name: golang        # the kind: PodTemplate named golang, resolved by the controller
   steps:
     - name: build
       run: go build ./...
@@ -472,8 +457,8 @@ volume](#named-volumes) (expensive to move). A job that mounts a volume cannot a
 
 All containers in the Pod mount the same path (`mountPath`), so files are shared between containers.
 
-The `emptyDir` is unlimited unless the agent's `workspaceSizeLimit` (or the template's
-`podTemplates.<name>.workspaceSizeLimit`) is set, in which case it gets a `sizeLimit` and the `job`
+The `emptyDir` is unlimited unless the agent's `workspaceSizeLimit` (or the PodTemplate's
+`spec.workspaceSizeLimit`) is set, in which case it gets a `sizeLimit` and the `job`
 container an `ephemeral-storage` request; see [Disk limits and headroom](#disk-limits-and-headroom).
 
 The workspace is **always ephemeral** unless a named volume replaces it, on this agent and on the
@@ -706,19 +691,26 @@ run that writes without bound fills the node and the kubelet starts evicting unr
 ```yaml
 # k8s-agent-config.yaml
 workspaceSizeLimit: 20Gi          # global default; omit to leave the workspace uncapped (the default)
+```
 
-podTemplates:
-  unity:
-    workspaceSizeLimit: 80Gi      # overrides the global value for this template
-    spec:
-      containers:
-        - name: job
-          image: my-unity-builder:latest
+```yaml
+# a PodTemplate applied to the controller
+apiVersion: unified-cd/v1
+kind: PodTemplate
+metadata:
+  name: unity
+spec:
+  workspaceSizeLimit: 80Gi        # overrides the global value for this template
+  template:
+    containers:
+      - name: job
+        image: my-unity-builder:latest
 ```
 
 (or `UNIFIED_K8S_WORKSPACE_SIZE_LIMIT` for the global value; the per-template key is
-`podTemplates.<name>.workspaceSizeLimit`. The config loader ignores unknown keys, so check the
-spelling: a misspelled key leaves the workspace uncapped without any error.)
+`spec.workspaceSizeLimit` of the PodTemplate. The agent config loader ignores unknown keys, so
+check the spelling: a misspelled key leaves the workspace uncapped without any error. A template
+that sets `workspaceSizeLimit` runs only on Kubernetes agents.)
 
 When it applies, the agent sets `sizeLimit` on the `workspace` `emptyDir` **and** an
 `ephemeral-storage` **request** of the same size on the `job` container. The request makes the
@@ -743,7 +735,7 @@ When a run's pod is evicted, the run fails with the kubelet's own message first,
 
 ```
 k8s: pod <pod name> was evicted: Usage of EmptyDir volume "workspace" exceeds the limit "20Gi".
-The workspace emptyDir is limited to 20Gi by the agent workspaceSizeLimit; use a larger podTemplate (podTemplates.<name>.workspaceSizeLimit), or keep large data in a named volume (spec.volumes).
+The workspace emptyDir is limited to 20Gi by the agent workspaceSizeLimit; use a larger PodTemplate (spec.workspaceSizeLimit on kind: PodTemplate), or keep large data in a named volume (spec.volumes).
 (exec error: ...)
 ```
 
@@ -972,14 +964,14 @@ agent config (`jobPodPolicy`, below).
 |---|---|
 | `podTemplate.spec` (inline), including containers and volumes merged in from `uses:` templates | Yes, the whole decoded PodSpec |
 | `podTemplate.override.containers` / `.volumes` | Yes, each patch container and volume |
-| An override container's `volumeMounts` / `volumeDevices` that mount an **agent template** volume | Yes: the template volume is checked as if the job had declared it, so a job cannot add a container that mounts the operator's `hostPath` or `secret` volume |
-| Agent templates (`podTemplates:` in this config) | **No.** They are operator-written and trusted |
+| An override container's `volumeMounts` / `volumeDevices` that mount a volume of the **named PodTemplate** | Yes: the template volume is checked as if the job had declared it, so a job cannot add a container that mounts the operator's `hostPath` or `secret` volume |
+| Controller-declared PodTemplates (`kind: PodTemplate`) | **Not by `jobPodPolicy`.** They are checked by [`podTemplatePolicy`](#pod-template-policy) instead, before the job's own content |
 | `podTemplate.name` alone, `reuse`, `cleanWorkspace`, `spec.volumes` (named volumes), `runsIn.image` | No: none of them lets a job write a Pod field |
 | `podTemplate.workspace.mountPath` set by the **job**, and an absolute `mountPath` of a `spec.volumes` entry | Yes, by [the mount path rule](#job-chosen-mount-paths): these paths are mounted into every container, the artifact sidecar included |
 
 The check runs once, right after the claim, before the pool, any volume lock and `BuildPod`. A
 refused run therefore creates no Pod, takes no lock and cannot be served from an idle pooled Pod.
-Moving the content into an agent template is always an alternative to opting in.
+Moving the content into a PodTemplate is an alternative to opting in, but it is then checked by `podTemplatePolicy`, which you configure separately.
 
 **What is denied by default.** Everything not listed as allowed is denied, and a PodSpec field or
 volume type added by a later Kubernetes library bump is denied until the agent classifies it.
@@ -1028,10 +1020,10 @@ namespace if you want those refused. The agent does not inject a default contain
 `securityContext` (`allowPrivilegeEscalation: false`, `seccompProfile: RuntimeDefault`) either:
 `baseline` permits both settings as they are, and forcing `allowPrivilegeEscalation: false` would
 break jobs whose images use `sudo` or setuid binaries. Jobs that want the hardening can set it in
-their own `podTemplate` containers, and operators can put it in agent templates.
+their own `podTemplate` containers, and operators can put it in PodTemplates.
 
 **The effective ServiceAccount.** For an inline spec it is `serviceAccountName`, else
-`serviceAccount`, else `default`. For an override it is the **agent template's** account, because a
+`serviceAccount`, else `default`. For an override it is the **named PodTemplate's** account, because a
 patch carries only containers and volumes. `allowServiceAccounts: [deployer]` therefore lets a job
 project a token only into a Pod that really runs as `deployer`.
 
@@ -1094,7 +1086,7 @@ log (the "System" entry), the run finishes `Failed`, and nothing was executed. E
 listed in one message, in a fixed order, each with the setting that would allow it:
 
 ```
-k8s: job pod policy: the job's podTemplate sets 4 field(s) this agent does not allow: podTemplate.spec.serviceAccountName: selects ServiceAccount "deployer" (allow with jobPodPolicy.allowServiceAccounts: ["deployer"] in the k8s-agent config); podTemplate.spec.containers[1].securityContext.privileged (container "docker"): privileged: true (allow with jobPodPolicy.allowPrivileged: true in the k8s-agent config); podTemplate.spec.containers[2].env[0].valueFrom.secretKeyRef (container "db"): reads Secret "db-password" (allow with jobPodPolicy.allowSecrets: ["db-password"] in the k8s-agent config); podTemplate.spec.volumes[0].hostPath (volume "root"): a hostPath volume ("/" on the node) (allow with jobPodPolicy.allowHostAccess: true in the k8s-agent config). Agent-side podTemplates (podTemplates: in the k8s-agent config) are not subject to this policy; see "Job Pod field policy" in docs/operator-manual/kubernetes-integration.md
+k8s: job pod policy: the job's podTemplate sets 4 field(s) this agent does not allow: podTemplate.spec.serviceAccountName: selects ServiceAccount "deployer" (allow with jobPodPolicy.allowServiceAccounts: ["deployer"] in the k8s-agent config); podTemplate.spec.containers[1].securityContext.privileged (container "docker"): privileged: true (allow with jobPodPolicy.allowPrivileged: true in the k8s-agent config); podTemplate.spec.containers[2].env[0].valueFrom.secretKeyRef (container "db"): reads Secret "db-password" (allow with jobPodPolicy.allowSecrets: ["db-password"] in the k8s-agent config); podTemplate.spec.volumes[0].hostPath (volume "root"): a hostPath volume ("/" on the node) (allow with jobPodPolicy.allowHostAccess: true in the k8s-agent config). Controller-declared PodTemplates are checked by podTemplatePolicy; see "Job Pod field policy" in docs/operator-manual/kubernetes-integration.md
 ```
 
 A violation that nothing can allow ends with `(no k8s-agent setting allows this)` instead. The
@@ -1113,7 +1105,7 @@ policy: ..."](../troubleshooting/steps-and-execution.md#run-fails-immediately-on
 **`hostAliases`, `dnsPolicy` and `dnsConfig` are opt-in.** Name resolution is a Pod-wide setting,
 so it applies to the artifact sidecar as well as to the job containers. A job that could set it
 would decide where the sidecar's connections to the controller and to the object store go. Allow them only for jobs you trust, with `allowPodSpecFields: [hostAliases]`
-(and so on), or put them in an agent template, which is not filtered.
+(and so on), or put them in a PodTemplate and allow them with `podTemplatePolicy.allowPodSpecFields`.
 
 **What the opt-in does not do.** Keeping these three fields out of a job's `podTemplate` stops a job
 from using the PodSpec fields; it does not isolate the sidecar's network path from a job container.
@@ -1129,8 +1121,8 @@ The mitigations that work are:
   the redirect or sniff yields nothing usable.
 - **Run job containers as non-root with a read-only root filesystem** (`securityContext:
   runAsNonRoot: true`, `readOnlyRootFilesystem: true`, and `capabilities: {drop: [NET_RAW]}`) in
-  your agent templates, so a job cannot rewrite `/etc/hosts` or sniff. This is operator policy in
-  a template; the job Pod field policy does not impose it.
+  your PodTemplates, so a job cannot rewrite `/etc/hosts` or sniff. This is operator policy in
+  a template; neither pod policy imposes it.
 
 Treat both as recommendations to apply, not as something the policy already guarantees.
 
@@ -1146,8 +1138,8 @@ runs on the path the agent will actually mount: a backslash is turned into `/` a
 cleaned and, if relative, joined under the workspace before it is compared (`\usr\local\bin` is
 `/usr/local/bin`), through the same helper the mount code uses. `apply` also rejects any backslash
 in a `spec.volumes` or `workspace` `mountPath` (`mountPath must be a POSIX path`). A
-`workspace.mountPath` in an agent template is not checked, and `apply` rejects a bad
-`workspace.mountPath` up front. The agent also starts and execs the sidecar as
+`workspace.mountPath` in a PodTemplate is validated when the template is applied, with the same
+rules. The agent also starts and execs the sidecar as
 `/usr/local/bin/unified-sidecar`, by absolute path, so a mount cannot redirect a `PATH` lookup.
 
 **The sidecar only reads and writes inside the workspace.**{ #sidecar-filesystem-confinement } A job controls symlinks in the
@@ -1194,14 +1186,14 @@ cannot choose a ServiceAccount, so that token gives them nothing they are entitl
 an API credential inside job code. The agent therefore sets `automountServiceAccountToken: false`
 on every Pod it builds that names no ServiceAccount (neither `serviceAccountName` nor
 `serviceAccount`) and does not set the field: job Pods and the scope Pods created for `runsIn.image`.
-A Pod that names a ServiceAccount (an operator-written agent template, or an inline spec allowed by
+A Pod that names a ServiceAccount (a PodTemplate allowed by `podTemplatePolicy`, or an inline spec allowed by
 `allowServiceAccounts`) keeps Kubernetes' default, and an explicit value is always kept. A job's own
 `automountServiceAccountToken: true` is still refused by the policy. Idle pooled Pods built before
 the upgrade keep the token until they are removed. The artifact sidecar is
 unaffected: its store-credential token is an explicit projected volume mounted only into the
 sidecar. A job that calls the Kubernetes API with the `default` account's token no longer works;
-give it credentials another way (an allowed Secret, or `allowServiceAccounts` plus an agent
-template that sets the field).
+give it credentials another way (an allowed Secret, or `allowServiceAccounts` plus a PodTemplate
+that sets the field).
 
 **Recommended: also switch off the `default` ServiceAccount's token.** As defence in depth for
 Pods the agent does not build, opt the account out in the job namespace:
@@ -1222,6 +1214,78 @@ their use with an admission policy (Kyverno, Gatekeeper, or a `ValidatingAdmissi
 
 **Existing deployments.** The policy and the namespace labels are breaking changes. See the
 [migration note](migrations/2026-10-26-k8s-job-pod-field-policy.md).
+
+### Pod template policy
+
+A named template is a controller resource, [`kind: PodTemplate`](../user-guide/resources/pod-template.md),
+and the controller can be written to by more people than the agent's operator: anyone with
+`podtemplate.write`, and anyone who can push to a path an [AppSource](../user-guide/resources/app-source.md)
+syncs. So the k8s-agent does not trust a template. It checks the **whole** template, the snapshot
+the controller sends with the run, against its `podTemplatePolicy` before it builds the Pod. A
+controller that is compromised, or that holds a template its operator should not have written,
+cannot reach the cluster beyond what you allowed here.
+
+`podTemplatePolicy` has exactly the keys of [`jobPodPolicy`](#job-pod-field-policy), with the same
+meaning, and the same most restrictive zero value: an absent block allows none of the gated
+categories. The two blocks are independent. `podTemplatePolicy` applies to the template's own
+content (containers, volumes and pod fields, `serviceAccountName` included). `jobPodPolicy` still
+applies to what the job adds itself, an inline `spec` or an `override`, with the template as its
+base. A job that names a template and adds nothing is checked by `podTemplatePolicy` alone.
+
+```yaml
+# k8s-agent-config.yaml
+podTemplatePolicy:
+  allowServiceAccounts: [ci-deployer]   # the service accounts a PodTemplate may set
+  allowSecrets: []
+  allowImagePullSecrets: []
+  allowPersistentVolumeClaims: []
+  allowHostAccess: false
+  allowPrivileged: false
+  allowUnconfinedProfiles: false
+  allowNodeName: false
+  allowPodSpecFields: []
+  allowVolumeTypes: []
+```
+
+At startup the agent logs one line, `k8s: pod template policy`, with the effective opt-ins
+(`allowed=none` when there are none), next to the `k8s: job pod policy` line. The block is decoded
+strictly and validated like `jobPodPolicy` (an unknown key is a startup error, reported as
+`load config: ...: podTemplatePolicy: ... field <key> not found`; a bad entry as `invalid config:
+podTemplatePolicy: ...`). It is file-only: there are no environment variables for it.
+
+**The run error.** A template that the policy refuses fails the run immediately, with the error as
+the first thing in the run's own log (the "System" entry). No Pod was created. Every violation is
+listed, each with the setting that would allow it:
+
+```
+k8s: pod template policy: PodTemplate "deploy" sets 1 field(s) this agent does not allow: PodTemplate "deploy".spec.template.serviceAccountName: selects ServiceAccount "ci-deployer" (allow with podTemplatePolicy.allowServiceAccounts: ["ci-deployer"] in the k8s-agent config); see "Pod template policy" in docs/operator-manual/kubernetes-integration.md
+```
+
+The grep-able prefix is `k8s: pod template policy:`. A violation that nothing can allow (for
+example a mount of the artifact sidecar's token volume) ends with `(no k8s-agent setting allows
+this)`. Fix a refusal by editing the template, or by allowing the field here and restarting the
+agent. For the troubleshooting entry, see [Run fails immediately on Kubernetes: "k8s: pod template
+policy: ..."](../troubleshooting/steps-and-execution.md#run-fails-immediately-on-kubernetes-k8s-pod-template-policy).
+
+**Service accounts and the Helm chart.** List a service account once, in
+`agent.config.podTemplatePolicy.allowServiceAccounts`. The chart feeds that list to the agent's
+check and also adds it to the controller's object-store credential policy, which is what lets a
+Pod running as that account ask for artifact and cache access. The same holds for
+`agent.config.jobPodPolicy.allowServiceAccounts`. The chart does not need any RBAC for it: the agent's
+Role already creates Pods, and Kubernetes does not require RBAC on a ServiceAccount for a Pod to run
+as it. If you supply `kubernetesStoreCredentialPolicies` yourself, add the service account there as well.
+
+**A template that cannot run on a host agent runs only here.** `serviceAccountName`, the volumes
+and fields the policy governs are Kubernetes-only, so a template that sets them is routed to a
+Kubernetes agent only (see [Which agent runs a job that names a
+template](../user-guide/resources/pod-template.md#which-agent-runs-a-job-that-names-a-template)).
+The namespace's Pod Security level still applies on top of `podTemplatePolicy`; see the note on
+`baseline` above.
+
+**A controller older than the agent.** A new agent advertises the `podtemplate` capability, which an
+older controller does not know, so the older controller refuses its registration with `unknown
+capability: podtemplate`. Upgrade the controller first; see the [migration
+guide](migrations/2026-12-09-controller-declared-pod-templates.md#upgrade-order).
 
 ---
 
@@ -1312,7 +1376,7 @@ The sidecar holds **no object-store credentials** and needs no Secret. There is 
 
 **Binding.** The controller serves a Pod only for a run it is bound to. A run is bound to its claim Pod and to every isolated scope Pod (an image scope) the agent creates for it, because each scope Pod runs its own sidecar with its own token; the agent reports the scope Pod as an extra binding when it creates it and withdraws it when the Pod is deleted, and the controller accepts a request whose Pod is any of the run's bound Pods. A Pod bound to one run still cannot ask for another run's objects. The controller records a Pod binding only from the agent that has claimed the run and only while the run is not finished, so one agent cannot bind its Pod to another agent's run. All bindings of a run are deleted when the agent finishes the run, and a late heartbeat does not bring them back. A run that ends any other way (cancelled, reaped as stuck, or failed by the scheduler) keeps its bindings until the claiming agent reports the run finished, which also deletes them for a run that was already terminal. So the controller also refuses a sidecar request for a run that has finished, by any means, with `409 run-finished`; the sidecar treats that answer as final and does not retry. One exception: a **cancelled** run's cleanup (hook drains, `finally:` steps) still transfers objects through the sidecar, so a bound Pod keeps access to a cancelled run until the agent finishes it or one hour (`cancelledRunObjectGrace`) has passed since the cancel, whichever comes first. If the agent's `finallyTimeout` is long enough for cleanup to outlast that hour, the late transfers fail with `409 run-finished`. Either way a pooled Pod's sidecar can no longer ask for objects of a run it has finished. URLs already issued stay valid until they expire (at most 15 minutes). The agent reports each Pod's name and UID in its heartbeat (the `podBindingSets` field; older agents send one Pod in `podBindings`, which the controller still reads) as soon as the Pod is created, and sends that heartbeat immediately instead of waiting for the next 15-second tick (a heartbeat already in progress, such as a volume apply, can delay it by up to 30 seconds). A sidecar request that arrives before the controller has recorded the binding is answered `409 binding-pending` and retried for up to 30 seconds, so a pooled Pod's first step does not fail while the binding is in flight. If the controller never learns the binding (for example the agent cannot reach it), the transfer fails with an error naming `binding-pending`.
 
-**`kubernetesStoreCredentialPolicies` keeps its name.** The setting authorizes which job Pods (cluster, namespace, ServiceAccount) may ask the controller for object access. It predates presigned URLs, when the same list authorized fetching store credentials, and it keeps the name so existing configuration is unchanged. The Helm chart renders it whenever the controller is installed, with the job namespace and the ServiceAccounts the rendered agent config can run job Pods under: `default`, every `agent.config.podTemplates.<name>.spec.serviceAccountName`, and every `agent.config.jobPodPolicy.allowServiceAccounts` entry, sorted. A job Pod under any other ServiceAccount (an operator template in a different agent, or a second job namespace) needs your own list. A `controller.config.agentAuth.kubernetesStoreCredentialPolicies` list **replaces** the computed one entirely, so include `default` and every other ServiceAccount and namespace you need; write them as one entry per namespace with all its ServiceAccounts, though several entries for one cluster also work, because a Pod is allowed when any entry of its cluster lists its namespace and ServiceAccount. The related rate limit (`UNIFIED_STORE_CREDENTIAL_RATE_*`) now bounds presign requests.
+**`kubernetesStoreCredentialPolicies` keeps its name.** The setting authorizes which job Pods (cluster, namespace, ServiceAccount) may ask the controller for object access. It predates presigned URLs, when the same list authorized fetching store credentials, and it keeps the name so existing configuration is unchanged. The Helm chart renders it whenever the controller is installed, with the job namespace and the ServiceAccounts the rendered agent config can run job Pods under: `default`, every `agent.config.podTemplatePolicy.allowServiceAccounts` entry, and every `agent.config.jobPodPolicy.allowServiceAccounts` entry, sorted. A job Pod under any other ServiceAccount (a PodTemplate served by a different agent, or a second job namespace) needs your own list. A `controller.config.agentAuth.kubernetesStoreCredentialPolicies` list **replaces** the computed one entirely, so include `default` and every other ServiceAccount and namespace you need; write them as one entry per namespace with all its ServiceAccounts, though several entries for one cluster also work, because a Pod is allowed when any entry of its cluster lists its namespace and ServiceAccount. The related rate limit (`UNIFIED_STORE_CREDENTIAL_RATE_*`) now bounds presign requests.
 
 **The controller needs `pods get` in every job namespace.** To check a job Pod's token the controller reads the Pod (`get` on `pods`) in the Pod's own namespace, not only in the release namespace. The Helm chart and the release bundles grant it: a Role and RoleBinding named `unified-cd-controller-job-pods` for the controller's ServiceAccount in the namespace of each `kubernetesStoreCredentialPolicies` entry for the controller's own cluster, the `kubernetesClusters` entry without a `kubeconfig` (`in-cluster` by default; the job namespace by default). If you add a namespace through `controller.config`, create it before installing. For a policy on a cluster with a `kubeconfig`, or if you install the controller without the chart, grant the controller's identity `get` on `pods` in each job namespace yourself. Without it, presign requests from job Pods fail with `503 kubernetes identity unavailable` (see [Troubleshooting](../troubleshooting/artifacts-and-storage.md)).
 

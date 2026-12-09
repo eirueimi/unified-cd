@@ -618,6 +618,16 @@ func (s *Server) routes() {
 		r.With(s.authorize).Delete("/{name}", s.handleDeleteAgentVolume)
 	})
 
+	// PodTemplate management (auth required)
+	s.r.Route("/api/v1/pod-templates", func(r chi.Router) {
+		r.Use(ServerAuth(s.store, s))
+		r.Use(auditLogMiddleware(s.store))
+		r.With(s.authorize).Post("/", s.handleApplyPodTemplate)
+		r.With(s.authorize).Get("/", s.handleListPodTemplates)
+		r.With(s.authorize).Get("/{name}", s.handleGetPodTemplate)
+		r.With(s.authorize).Delete("/{name}", s.handleDeletePodTemplate)
+	})
+
 	// Schedule management (auth required)
 	s.r.Route("/api/v1/schedules", func(r chi.Router) {
 		r.Use(ServerAuth(s.store, s))

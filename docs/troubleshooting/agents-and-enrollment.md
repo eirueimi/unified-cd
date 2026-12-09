@@ -295,12 +295,83 @@ volumes on Kubernetes](../operator-manual/kubernetes-integration.md#named-volume
 /etc/unified-cd/k8s-agent.yaml: podTemplates["golang"].workspace.pvc: workspace.pvc was removed: the workspace is now ephemeral on every agent, and persistence comes from a named volume (declare it on the controller with kind: AgentVolume and mount it with spec.volumes); see docs/operator-manual/migrations/2026-10-20-named-volumes.md
 ```
 
-**Cause:** an entry under `podTemplates` in the agent config still carries `workspace.pvc`. The
-field is gone; this check exists because that file's loader ignores unknown keys, and silently
-dropping it would turn a persistent workspace into an ephemeral one.
+**Cause:** a template still carries `workspace.pvc`. The field is gone; this check exists because
+the loader would otherwise silently drop it, turning a persistent workspace into an ephemeral one.
+(A Kubernetes agent whose config still has a `podTemplates:` key now stops earlier, with the error
+in the next entry.)
 
 **Fix:** remove the block and move the persistence to a named volume, following the [migration
 guide](../operator-manual/migrations/2026-10-20-named-volumes.md#workspacepvc-is-removed).
+
+### A Kubernetes agent fails at startup with `"podTemplates" is no longer supported`
+
+**Symptom:** the Kubernetes agent exits at startup, and its log shows (with `load config` as the
+message):
+
+```
+k8s agent config: "podTemplates" is no longer supported; declare pod templates on the controller with kind: PodTemplate (see docs/operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md)
+```
+
+**Cause:** the agent config file still has a top-level `podTemplates:` key, with entries, as an
+empty map or as a bare key. Named pod templates are now `kind: PodTemplate` resources on the
+controller. The agent refuses the key instead of ignoring it, because its loader ignores unknown
+keys and the templates would otherwise vanish, leaving every job that names one to fail at run time.
+
+**Fix:** follow the [migration guide](../operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md):
+apply a `PodTemplate` for each entry, move the service accounts into `podTemplatePolicy.allowServiceAccounts`,
+remove `podTemplates:` from the file and restart the agent. With the Helm chart, a values file that
+still sets `agent.config.podTemplates` fails `helm template` / `helm install` with
+`agent.config.podTemplates is no longer supported; declare pod templates with kind: PodTemplate and list their service accounts in agent.config.podTemplatePolicy.allowServiceAccounts (see docs/operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md)`.
+
+### An agent exits after an upgrade with `status=400` and `unknown capability: podtemplate`
+
+**Symptom:** a new host agent or Kubernetes agent exits shortly after start and claims no jobs. A host
+agent's log ends with `permanent error, giving up retry`, `status=400` and
+`error=unknown capability: podtemplate` (the controller's response body). A Kubernetes agent has no retry
+wrapper: it reports the registration error itself and exits, with the same
+`unknown capability: podtemplate` text.
+
+**Cause:** the controller is older than the agent. The new agent advertises the `podtemplate`
+capability, and a controller that predates the PodTemplate resource rejects the registration. A 4xx
+is permanent, so the agent gives up instead of retrying. This is deliberate: an older controller
+cannot send the agent the template content, so the agent must not run.
+
+**Fix:** upgrade the controller first, apply your `PodTemplate` resources, then restart the agents.
+See the [migration guide](../operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md#upgrade-order).
+
+### A run fails with `controller did not resolve podTemplate <name>; upgrade the controller`
+
+**Symptom:** a run that names a template fails at once on a new agent, and the first line of its
+log (the "System" entry) is:
+
+```
+controller did not resolve podTemplate golang; upgrade the controller
+```
+
+**Cause:** the agent received a claim that names a template but carries no snapshot of it. A
+controller that predates the PodTemplate resource sends only the name. A new agent never builds a pod
+from a name alone, so it fails the run. This can also happen to a run that was created before the
+controller was upgraded and is claimed afterwards: its stored spec has no snapshot.
+
+**Fix:** upgrade the controller (a controller that old also rejects the agent's registration, so
+the agent normally never gets this far; see the previous entry). For a run created before the
+upgrade, trigger a new run: it resolves the template at creation.
+
+### A host agent run fails with `host agent cannot run this pod`
+
+**Symptom:** a run fails on a host agent before any step starts, with a message like:
+
+```
+host agent cannot run this pod: podTemplate "deploy" sets serviceAccountName; the controller routes such runs to Kubernetes agents (is the controller older than this agent?)
+```
+
+**Cause:** the claim carries a pod that needs a Kubernetes agent (the reason names the first field),
+and the host agent refuses to run it with that field silently ignored. The controller normally
+routes such a run only to a Kubernetes agent, so this means the controller and agent disagree about
+what a host agent honours, most often because the controller is older than the agent.
+
+**Fix:** upgrade the controller. See [PodTemplate: which agent runs a
+job](../user-guide/resources/pod-template.md#which-agent-runs-a-job-that-names-a-template).
 
 ## A host agent run fails with `claim pod image pull failed`
 

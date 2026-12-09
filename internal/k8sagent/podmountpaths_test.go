@@ -17,8 +17,8 @@ import (
 	"github.com/eirueimi/unified-cd/internal/dsl"
 )
 
-func wsTmpl(mp string) *dsl.PodTemplate {
-	return &dsl.PodTemplate{Workspace: &dsl.WorkspaceConfig{MountPath: mp}}
+func wsTmpl(mp string) *dsl.JobPodTemplate {
+	return &dsl.JobPodTemplate{Workspace: &dsl.WorkspaceConfig{MountPath: mp}}
 }
 
 func TestCheckJobMountPaths_WorkspaceProtectedDirs(t *testing.T) {
@@ -50,7 +50,7 @@ func TestCheckJobMountPaths_NormalPathsAllowed(t *testing.T) {
 		require.NoError(t, CheckJobMountPaths(wsTmpl(mp), mp, nil), mp)
 	}
 	require.NoError(t, CheckJobMountPaths(nil, "/workspace", nil))
-	require.NoError(t, CheckJobMountPaths(&dsl.PodTemplate{}, "/workspace", nil))
+	require.NoError(t, CheckJobMountPaths(&dsl.JobPodTemplate{}, "/workspace", nil))
 	vols := []dsl.VolumeMount{
 		{Name: dsl.StringOrSlice{"a"}, MountPath: "cache"},
 		{Name: dsl.StringOrSlice{"b"}, MountPath: "."},
@@ -59,10 +59,28 @@ func TestCheckJobMountPaths_NormalPathsAllowed(t *testing.T) {
 	require.NoError(t, CheckJobMountPaths(nil, "/workspace", vols))
 }
 
-// An agent template's workspace is trusted; only a job-supplied one is checked.
-func TestCheckJobMountPaths_AgentTemplateWorkspaceNotChecked(t *testing.T) {
-	// The job names a template and supplies no workspace of its own.
-	require.NoError(t, CheckJobMountPaths(&dsl.PodTemplate{Name: "t"}, "/usr/local/bin", nil))
+// The workspace mountPath of the controller's snapshot is checked like a
+// job-supplied one, and a refusal names the template, not the job's own
+// podTemplate.
+func TestCheckClaimMountPaths_SnapshotWorkspaceIsChecked(t *testing.T) {
+	snap := func(mp string) *dsl.JobPodTemplate {
+		return &dsl.JobPodTemplate{Name: "t", Resolved: &dsl.ResolvedPodTemplate{
+			Workspace: &dsl.WorkspaceConfig{MountPath: mp}}}
+	}
+	err := CheckClaimMountPaths(snap("/usr/local/bin"), "/usr/local/bin", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `PodTemplate "t"`)
+	assert.Contains(t, err.Error(), "spec.workspace.mountPath")
+	assert.NotContains(t, err.Error(), "the job's podTemplate")
+
+	require.NoError(t, CheckClaimMountPaths(snap("/workspace"), "/workspace", nil))
+	// A job's own workspace wins over the snapshot's, and is checked as the job's.
+	own := snap("/workspace")
+	own.Workspace = &dsl.WorkspaceConfig{MountPath: "/usr/local/bin"}
+	err = CheckClaimMountPaths(own, "/usr/local/bin", nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "the job's podTemplate")
+	assert.Contains(t, err.Error(), "podTemplate.workspace.mountPath")
 }
 
 func TestCheckJobMountPaths_VolumeMountPaths(t *testing.T) {

@@ -150,7 +150,7 @@ func TestExecuteRun_PooledWaitFailureDeletesPodNotReleased(t *testing.T) {
 	}
 	c := api.ClaimResponse{
 		RunID: "r1",
-		PodTemplate: &dsl.PodTemplate{
+		PodTemplate: &dsl.JobPodTemplate{
 			Reuse: true,
 			Spec: map[string]any{
 				"containers": []any{map[string]any{"name": "job", "image": "img"}},

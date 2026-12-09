@@ -107,7 +107,9 @@ capability [pod]. Runs will stay Queued until a matching agent registers.
 
 This is a stronger, more specific version of the generic ["Run stays Queued
 forever"](#run-stays-queued-forever) symptom above. Every job now has an
-inferred capability requirement — `native`, `container`, or `pod` — derived
+inferred capability requirement — `native`, `container`, or `pod`, plus
+`securitycontext` when the pod sets a security context, and `podtemplate` when the job names a
+PodTemplate or its pod declares `volumes` or container `volumeMounts` — derived
 from its spec (see [Capabilities and
 routing](../operator-manual/agents.md#capabilities-and-routing)), on top of any hand-written
 `agentSelector`. The banner means the controller checked the **current
@@ -129,6 +131,15 @@ The `Reason` field (and banner text) tells you which half failed:
   way until it is restarted. The same happens silently to a single host when
   other agents still provide `container`, so that host's isolated jobs go to
   the others or wait.
+- `requires a Kubernetes agent: ...` — the pod the job builds uses a field only a Kubernetes agent
+  honours, and none is registered. See [Run stays Queued: `requires a Kubernetes
+  agent`](#run-stays-queued-requires-a-kubernetes-agent).
+- `no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a
+  podTemplate or declare pod volumes` — the job names a PodTemplate or its pod declares `volumes` or
+  `volumeMounts`, and every agent that could otherwise run it predates the resource. This is also the
+  reason when the only Kubernetes agent registered is too old. See the same entry.
+- `PodTemplate "<name>" is not declared` — the job names a PodTemplate that does not exist. See
+  [Run creation fails: PodTemplate is not declared](#run-creation-fails-podtemplate-is-not-declared).
 - `no registered agent matches labels [...]` — at least one agent has the
   right capability, but none also carries every label in `agentSelector`.
 - `no agent declares volume "..."`, `no agent declares any of the volumes [...]`,
@@ -166,6 +177,85 @@ parameterized.
 - Once a satisfying agent registers, the banner disappears on the job page's
   next load and the run is claimed on the matching agent's next poll — no
   need to re-trigger it.
+
+## Run stays Queued: `requires a Kubernetes agent`
+
+**Symptom**
+
+A job that uses a pod template (inline, or a named [PodTemplate](../user-guide/resources/pod-template.md))
+stays `Queued`. `GET /api/v1/jobs/{name}/schedulability` returns `"satisfiable": false`, and the
+job page shows the banner, with a reason such as:
+
+```
+requires a Kubernetes agent: podTemplate "deploy" sets serviceAccountName
+```
+
+```
+requires a Kubernetes agent: podTemplate.spec sets nodeSelector
+```
+
+A job that names a PodTemplate, or whose pod declares `volumes` or container `volumeMounts`, when
+every agent that could take it is older than the PodTemplate resource, shows:
+
+```
+no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate or declare pod volumes
+```
+
+**Cause**
+
+The controller classifies the pod a run will build (the named template's snapshot, the job's
+`override` and any `uses:` contribution, merged). A host agent honours only a fixed set of fields.
+If the pod sets anything else, such as `serviceAccountName`, `nodeSelector`, `initContainers`, a
+volume that is not a plain `emptyDir` or `resources.requests`, the run needs a Kubernetes agent, and the
+reason names the first such field (`podTemplate "<name>"` for the template, `podTemplate.override`
+for the job's override, `podTemplate.spec` for an inline spec). No Kubernetes agent is registered,
+or none of those that are registered advertises `podtemplate`. See [PodTemplate: which agent runs a
+job](../user-guide/resources/pod-template.md#which-agent-runs-a-job-that-names-a-template).
+
+The `podtemplate` reason appears while agents are being upgraded: a run that names a template, or
+whose pod declares `volumes` or `volumeMounts`, needs an agent that advertises `podtemplate` (see
+[Capabilities and routing](../operator-manual/agents.md#capabilities-and-routing)), so old agents
+never claim it (they would drop those fields) and the run waits in the queue. It is reported before
+`requires a Kubernetes agent` whenever a Kubernetes agent is registered but too old.
+
+**Fix**
+
+- Register a Kubernetes agent, and upgrade it to a version that supports PodTemplate if it is
+  already running (while the only Kubernetes agent is too old, the reason is the `podtemplate`
+  one above).
+- Or remove the field from the template or the job, so the pod is portable and a host agent can
+  run it.
+- Upgrade the agents to a version with `podtemplate` support. Upgrade the controller first, then the
+  agents; see the [migration guide](../operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md#upgrade-order).
+
+## Run creation fails: PodTemplate is not declared
+
+**Symptom**
+
+Triggering a job (`unified-cli run trigger`, the API, a webhook delivery or a `call:` step) is
+refused with HTTP `400` and:
+
+```
+PodTemplate "golang" is not declared
+```
+
+A [Schedule](../user-guide/resources/schedule.md) for such a job does not fire, and the controller
+logs `checkAndFireSchedules: podTemplate resolution failed, skipping fire` with the same error.
+`GET /api/v1/jobs/{name}/schedulability` returns the message as the reason.
+
+**Cause**
+
+The job's `podTemplate.name` refers to a PodTemplate that does not exist on the controller. The
+controller looks the name up each time it creates a run. Typical causes: the template was never
+applied, was deleted or renamed, or a job moved from the Kubernetes agent's old `podTemplates:`
+config (see the [migration guide](../operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md)).
+Deleting a PodTemplate does not check which jobs use it.
+
+**Fix**
+
+Apply the template (`unified-cli apply -f podtemplate.yaml`; `unified-cli podtemplate list` shows
+what exists) or fix the name in the job. A schedule resumes firing once the template exists.
+A run that was already created keeps its snapshot and is not affected.
 
 ## Job stays Queued: no agent declares volume
 

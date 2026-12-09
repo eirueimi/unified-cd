@@ -18,23 +18,47 @@ func TestStorePolicyDefaultServiceAccounts(t *testing.T) {
 }
 
 // The default store policy follows the ServiceAccounts the rendered agent
-// config can run job Pods under.
-func TestStorePolicyDerivesServiceAccountsFromAgentConfig(t *testing.T) {
+// config's podTemplatePolicy and jobPodPolicy allow.
+func TestStoreServiceAccounts_PodTemplatePolicy(t *testing.T) {
 	got := storePolicySAs(t,
-		"agent.config.podTemplates.zeta.spec.serviceAccountName=zeta",
-		"agent.config.podTemplates.alpha.spec.serviceAccountName=alpha",
-		"agent.config.podTemplates.dup.spec.serviceAccountName=alpha",
-		"agent.config.podTemplates.legacy.spec.serviceAccount=legacy",
-		"agent.config.podTemplates.none.spec.containers[0].name=x",
+		"agent.config.podTemplatePolicy.allowServiceAccounts={ci-deployer}",
+		"agent.config.jobPodPolicy.allowServiceAccounts={builder}",
+	)
+	assert.Equal(t, []any{"builder", "ci-deployer", "default"}, got)
+
+	// Duplicates across both policies collapse.
+	got = storePolicySAs(t,
+		"agent.config.podTemplatePolicy.allowServiceAccounts={zeta,builder}",
 		"agent.config.jobPodPolicy.allowServiceAccounts={builder,default}",
 	)
-	assert.Equal(t, []any{"alpha", "builder", "default", "legacy", "zeta"}, got)
+	assert.Equal(t, []any{"builder", "default", "zeta"}, got)
+}
+
+// agent.config.podTemplates moved to the PodTemplate resource; the chart must
+// refuse it instead of rendering a key the agent rejects at startup.
+func TestRender_PodTemplatesKeyFails(t *testing.T) {
+	_, stderr, err := RenderErr("unified-cd", "agent.config.podTemplates.t.spec.serviceAccountName=builder")
+	require.Error(t, err)
+	assert.Contains(t, stderr, "agent.config.podTemplates is no longer supported")
+	assert.Contains(t, stderr, "2026-12-09-controller-declared-pod-templates.md")
+
+	// An empty map is still the key, which the agent also rejects.
+	_, stderr, err = RenderErr("unified-cd", "agent.config.podTemplates={}")
+	require.Error(t, err)
+	assert.Contains(t, stderr, "agent.config.podTemplates is no longer supported")
+}
+
+// podTemplatePolicy is passed through into the agent ConfigMap like jobPodPolicy.
+func TestRender_PodTemplatePolicyPassedToAgentConfig(t *testing.T) {
+	cfg := agentConfig(t, Render(t, "unified-cd", "agent.config.podTemplatePolicy.allowServiceAccounts={ci-deployer}"))
+	assert.Equal(t, []any{"ci-deployer"}, dig(t, cfg, "podTemplatePolicy", "allowServiceAccounts"))
+	assert.NotContains(t, cfg, "podTemplates")
 }
 
 // A supplied list replaces the computed one entirely (nothing is derived).
 func TestStorePolicySuppliedListReplacesDerived(t *testing.T) {
 	cfg := controllerConfig(t, Render(t, "unified-cd",
-		"agent.config.podTemplates.t.spec.serviceAccountName=builder",
+		"agent.config.podTemplatePolicy.allowServiceAccounts={builder}",
 		"controller.config.agentAuth.kubernetesStoreCredentialPolicies[0].cluster=in-cluster",
 		"controller.config.agentAuth.kubernetesStoreCredentialPolicies[0].namespaces={ci}",
 		"controller.config.agentAuth.kubernetesStoreCredentialPolicies[0].serviceAccounts={only}",

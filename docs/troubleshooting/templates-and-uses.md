@@ -84,15 +84,15 @@ A step's `container:` field (or a `uses:`-inlined step's inherited
 actually declared in `spec.podTemplate.spec.containers`. The other
 reserved names (`unified-artifact`, `ucd-shim`) are never valid targets; see
 [Step fails: container "unified-artifact" is reserved](steps-and-execution.md#step-fails-container-unified-artifact-is-reserved-for-the-agents-artifact-sidecar). For a **plain job** — no `uses:` step in
-`steps:` or `finally:`, and no named agent-side `podTemplate.name` (whose
-containers live in agent config and aren't visible here) — this is now
+`steps:` or `finally:`, and no named `podTemplate.name` (whose containers
+live in a PodTemplate resource that `apply` does not look up) — this is now
 checked at **apply time** via `internal/dsl.Job.Validate` /
 `ValidateContainerReferences` (`internal/dsl/container.go`), instead of only
 at run creation or step-exec time. A job that carries any `uses:` step still
 defers this check to the controller's post-resolution sweeper, because the
 template's pod-shape merge may supply the missing container at resolution
-time; a named agent-side `podTemplate.name` defers to pod build on the
-agent.
+time; a named `podTemplate.name` defers to run creation, when the controller
+looks up the PodTemplate and checks the reference against its containers.
 
 **Fix**
 

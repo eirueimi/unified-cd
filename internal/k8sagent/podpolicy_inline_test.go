@@ -162,7 +162,7 @@ var inlinePolicyCases = []policyCase{
 func TestJobPodPolicy_InlineDeniedByDefault(t *testing.T) {
 	for _, tc := range inlinePolicyCases {
 		t.Run(tc.name, func(t *testing.T) {
-			pe := policyErr(t, JobPodPolicy{}, nil, inlineJob(tc.container, tc.pod))
+			pe := policyErr(t, JobPodPolicy{}, inlineJob(tc.container, tc.pod))
 			require.NotNil(t, pe, "expected a violation")
 			require.Len(t, pe.Violations, 1, "%v", pe.Violations)
 			assert.Equal(t, tc.path, pe.Violations[0].Path)
@@ -178,7 +178,7 @@ func TestJobPodPolicy_InlineOptInRestores(t *testing.T) {
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			fix := tc.fix
-			assert.NoError(t, fix.CheckJobPodTemplate(nil, inlineJob(tc.container, tc.pod)))
+			assert.NoError(t, fix.CheckJobPodTemplate(inlineJob(tc.container, tc.pod)))
 		})
 	}
 }
@@ -191,7 +191,7 @@ func TestJobPodPolicy_R7NothingAllows(t *testing.T) {
 	for _, name := range []string{sidecarTokenVolumeName} {
 		for _, field := range []string{"volumeMounts", "volumeDevices"} {
 			tmpl := inlineJob(map[string]any{field: []any{map[string]any{"name": name, "mountPath": "/x", "devicePath": "/dev/x"}}}, nil)
-			pe := policyErr(t, all, nil, tmpl)
+			pe := policyErr(t, all, tmpl)
 			require.NotNil(t, pe, "%s %s", field, name)
 			assert.Equal(t, "", pe.Violations[0].Allow)
 		}
@@ -201,45 +201,45 @@ func TestJobPodPolicy_R7NothingAllows(t *testing.T) {
 // TestJobPodPolicy_NameListsAreExact: allowing one name does not allow another.
 func TestJobPodPolicy_NameListsAreExact(t *testing.T) {
 	p := JobPodPolicy{AllowSecrets: []string{"db"}, AllowServiceAccounts: []string{"builder"}}
-	assert.NotNil(t, policyErr(t, p, nil, inlineJob(map[string]any{"envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "other"}}}}, nil)))
-	assert.NotNil(t, policyErr(t, p, nil, inlineJob(nil, map[string]any{"serviceAccountName": "deployer"})))
+	assert.NotNil(t, policyErr(t, p, inlineJob(map[string]any{"envFrom": []any{map[string]any{"secretRef": map[string]any{"name": "other"}}}}, nil)))
+	assert.NotNil(t, policyErr(t, p, inlineJob(nil, map[string]any{"serviceAccountName": "deployer"})))
 	// A projected token is checked against the Pod's effective account, not "default".
 	tok := map[string]any{"volumes": []any{map[string]any{"name": "t", "projected": map[string]any{"sources": []any{map[string]any{"serviceAccountToken": map[string]any{"path": "t"}}}}}},
 		"serviceAccountName": "builder"}
-	assert.NoError(t, p.CheckJobPodTemplate(nil, inlineJob(nil, tok)))
+	assert.NoError(t, p.CheckJobPodTemplate(inlineJob(nil, tok)))
 }
 
 // TestJobPodPolicy_OtherNamesStillFail: an opt-in for one object or type does
 // not allow a different one.
 func TestJobPodPolicy_OtherNamesStillFail(t *testing.T) {
-	pvc := func(claim string) *dsl.PodTemplate {
+	pvc := func(claim string) *dsl.JobPodTemplate {
 		return inlineJob(nil, map[string]any{"volumes": []any{map[string]any{"name": "p", "persistentVolumeClaim": map[string]any{"claimName": claim}}}})
 	}
 	pvcPolicy := JobPodPolicy{AllowPersistentVolumeClaims: []string{"ci-main-go-cache"}}
-	assert.NoError(t, pvcPolicy.CheckJobPodTemplate(nil, pvc("ci-main-go-cache")))
-	pe := policyErr(t, pvcPolicy, nil, pvc("other-claim"))
+	assert.NoError(t, pvcPolicy.CheckJobPodTemplate(pvc("ci-main-go-cache")))
+	pe := policyErr(t, pvcPolicy, pvc("other-claim"))
 	require.NotNil(t, pe)
 	require.Len(t, pe.Violations, 1)
 	assert.Equal(t, "podTemplate.spec.volumes[0].persistentVolumeClaim", pe.Violations[0].Path)
 	assert.Equal(t, `allowPersistentVolumeClaims: ["other-claim"]`, pe.Violations[0].Allow)
 
-	pull := func(name string) *dsl.PodTemplate {
+	pull := func(name string) *dsl.JobPodTemplate {
 		return inlineJob(nil, map[string]any{"imagePullSecrets": []any{map[string]any{"name": name}}})
 	}
 	pullPolicy := JobPodPolicy{AllowImagePullSecrets: []string{"regcred"}}
-	assert.NoError(t, pullPolicy.CheckJobPodTemplate(nil, pull("regcred")))
-	pe = policyErr(t, pullPolicy, nil, pull("other-cred"))
+	assert.NoError(t, pullPolicy.CheckJobPodTemplate(pull("regcred")))
+	pe = policyErr(t, pullPolicy, pull("other-cred"))
 	require.NotNil(t, pe)
 	require.Len(t, pe.Violations, 1)
 	assert.Equal(t, "podTemplate.spec.imagePullSecrets[0]", pe.Violations[0].Path)
 	assert.Equal(t, `allowImagePullSecrets: ["other-cred"]`, pe.Violations[0].Allow)
 
-	vol := func(typ string, body map[string]any) *dsl.PodTemplate {
+	vol := func(typ string, body map[string]any) *dsl.JobPodTemplate {
 		return inlineJob(nil, map[string]any{"volumes": []any{map[string]any{"name": "v", typ: body}}})
 	}
 	typePolicy := JobPodPolicy{AllowVolumeTypes: []string{"csi"}}
-	assert.NoError(t, typePolicy.CheckJobPodTemplate(nil, vol("csi", map[string]any{"driver": "d"})))
-	pe = policyErr(t, typePolicy, nil, vol("nfs", map[string]any{"server": "nfs", "path": "/"}))
+	assert.NoError(t, typePolicy.CheckJobPodTemplate(vol("csi", map[string]any{"driver": "d"})))
+	pe = policyErr(t, typePolicy, vol("nfs", map[string]any{"server": "nfs", "path": "/"}))
 	require.NotNil(t, pe)
 	require.Len(t, pe.Violations, 1)
 	assert.Equal(t, "podTemplate.spec.volumes[0].nfs", pe.Violations[0].Path)
@@ -250,9 +250,9 @@ func TestJobPodPolicy_OtherNamesStillFail(t *testing.T) {
 // token, so only true is refused.
 func TestJobPodPolicy_AutomountServiceAccountToken(t *testing.T) {
 	p := &JobPodPolicy{}
-	assert.NoError(t, p.CheckJobPodTemplate(nil, inlineJob(nil, map[string]any{"automountServiceAccountToken": false})))
-	assert.NoError(t, p.CheckJobPodTemplate(nil, inlineJob(nil, nil)))
-	pe := policyErr(t, JobPodPolicy{}, nil, inlineJob(nil, map[string]any{"automountServiceAccountToken": true}))
+	assert.NoError(t, p.CheckJobPodTemplate(inlineJob(nil, map[string]any{"automountServiceAccountToken": false})))
+	assert.NoError(t, p.CheckJobPodTemplate(inlineJob(nil, nil)))
+	pe := policyErr(t, JobPodPolicy{}, inlineJob(nil, map[string]any{"automountServiceAccountToken": true}))
 	require.NotNil(t, pe)
 	assert.Equal(t, "podTemplate.spec.automountServiceAccountToken", pe.Violations[0].Path)
 }
@@ -268,9 +268,9 @@ func TestJobPodPolicy_BaselineBoundaries(t *testing.T) {
 		{"securityContext": map[string]any{"seLinuxOptions": map[string]any{"type": "container_t"}}},
 	}
 	for _, c := range ok {
-		assert.NoError(t, (&JobPodPolicy{}).CheckJobPodTemplate(nil, inlineJob(c, nil)), "%v", c)
+		assert.NoError(t, (&JobPodPolicy{}).CheckJobPodTemplate(inlineJob(c, nil)), "%v", c)
 	}
-	assert.NoError(t, (&JobPodPolicy{}).CheckJobPodTemplate(nil, inlineJob(nil, map[string]any{
+	assert.NoError(t, (&JobPodPolicy{}).CheckJobPodTemplate(inlineJob(nil, map[string]any{
 		"automountServiceAccountToken": false, "hostNetwork": false,
 		"securityContext": map[string]any{"sysctls": []any{map[string]any{"name": "net.ipv4.tcp_syncookies", "value": "1"}}},
 	})))

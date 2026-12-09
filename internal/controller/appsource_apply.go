@@ -162,6 +162,19 @@ func applyResource(ctx context.Context, st store.Store, kind, dir string, doc []
 			return "", fmt.Errorf("%w: %v", errStoreWrite, err)
 		}
 		return av.Metadata.Name, nil
+	case "PodTemplate":
+		pt, err := dsl.ParsePodTemplate(strings.NewReader(string(doc)))
+		if err != nil {
+			return "", err
+		}
+		specJSON, err := json.Marshal(pt.Spec)
+		if err != nil {
+			return "", err
+		}
+		if err := st.UpsertPodTemplate(ctx, pt.Metadata.Name, specJSON); err != nil {
+			return "", fmt.Errorf("%w: %v", errStoreWrite, err)
+		}
+		return pt.Metadata.Name, nil
 	default:
 		return "", fmt.Errorf("unsupported kind %q", kind)
 	}
@@ -185,6 +198,8 @@ func deleteResource(ctx context.Context, st store.Store, kind, name string) erro
 		return st.DeleteVars(ctx, name)
 	case "AgentVolume":
 		return st.DeleteAgentVolume(ctx, name)
+	case "PodTemplate":
+		return st.DeletePodTemplate(ctx, name)
 	default:
 		return fmt.Errorf("unsupported kind %q", kind)
 	}

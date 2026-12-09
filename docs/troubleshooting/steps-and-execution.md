@@ -114,7 +114,7 @@ A run on a Kubernetes agent fails at once, before any step runs, and the first l
 "System" entry) starts with `k8s: job pod policy:`. No Pod was created. Example (one line in the log):
 
 ```
-k8s: job pod policy: the job's podTemplate sets 2 field(s) this agent does not allow: podTemplate.spec.containers[1].securityContext.privileged (container "docker"): privileged: true (allow with jobPodPolicy.allowPrivileged: true in the k8s-agent config); podTemplate.spec.volumes[0].hostPath (volume "root"): a hostPath volume ("/" on the node) (allow with jobPodPolicy.allowHostAccess: true in the k8s-agent config). Agent-side podTemplates (podTemplates: in the k8s-agent config) are not subject to this policy; see "Job Pod field policy" in docs/operator-manual/kubernetes-integration.md
+k8s: job pod policy: the job's podTemplate sets 2 field(s) this agent does not allow: podTemplate.spec.containers[1].securityContext.privileged (container "docker"): privileged: true (allow with jobPodPolicy.allowPrivileged: true in the k8s-agent config); podTemplate.spec.volumes[0].hostPath (volume "root"): a hostPath volume ("/" on the node) (allow with jobPodPolicy.allowHostAccess: true in the k8s-agent config). Controller-declared PodTemplates are checked by podTemplatePolicy; see "Job Pod field policy" in docs/operator-manual/kubernetes-integration.md
 ```
 
 **Cause**
@@ -138,13 +138,49 @@ opt-in through `allowPodSpecFields`.
 - **Job author:** remove the field from the job. You cannot allow it from the job.
 - **Operator:** either add the named setting to the `jobPodPolicy:` block of the k8s-agent config
   and restart the agent (for example `allowPrivileged: true`, or `allowSecrets: ["db-password"]`),
-  or move the content into an agent template (`podTemplates:` in the config) and have the job
-  reference it with `podTemplate.name`. Agent templates are not filtered. Allowing a field widens
-  what every `developer` can do on that agent, so prefer a template or a separate, dedicated
-  agent for privileged work.
+  or move the content into a [PodTemplate](../user-guide/resources/pod-template.md) and have the
+  job reference it with `podTemplate.name`. A PodTemplate is not checked by `jobPodPolicy`, but by
+  the agent's `podTemplatePolicy`, which you configure separately (see the next entry). Allowing a
+  field widens what every `developer` can do on that agent, so prefer a template or a separate,
+  dedicated agent for privileged work.
 
 If a name you listed is rejected when the agent starts, see [Startup
 validation](../operator-manual/kubernetes-integration.md#job-pod-field-policy).
+
+### Run fails immediately on Kubernetes: "k8s: pod template policy: ..."
+
+**Symptom**
+
+A run that names a [PodTemplate](../user-guide/resources/pod-template.md) fails at once on a
+Kubernetes agent, before any step runs, and the first line of its log (the "System" entry) starts
+with `k8s: pod template policy:`. No Pod was created. Example (one line in the log):
+
+```
+k8s: pod template policy: PodTemplate "deploy" sets 1 field(s) this agent does not allow: PodTemplate "deploy".spec.template.serviceAccountName: selects ServiceAccount "ci-deployer" (allow with podTemplatePolicy.allowServiceAccounts: ["ci-deployer"] in the k8s-agent config); see "Pod template policy" in docs/operator-manual/kubernetes-integration.md
+```
+
+**Cause**
+
+The template sets Pod fields that this agent's `podTemplatePolicy` does not allow. A
+Kubernetes agent checks the whole template, not only what a job adds, and the default is the most
+restrictive policy: no ServiceAccount, host access, `privileged`, Secrets, PersistentVolumeClaims
+and so on. A missing `podTemplatePolicy:` block in the agent config therefore refuses every
+template that sets a `serviceAccountName`. See [Pod template
+policy](../operator-manual/kubernetes-integration.md#pod-template-policy).
+
+**Fix**
+
+Each violation gives the field path and an `allow with` hint. The text `(no k8s-agent setting
+allows this)` means no setting allows it and the field must be removed from the template.
+
+- **Operator:** add the named setting to the `podTemplatePolicy:` block of the k8s-agent config
+  and restart the agent (with the Helm chart, `agent.config.podTemplatePolicy`), or edit the
+  template and re-apply it. New runs use the new template; a run that already exists keeps the
+  definition it was created with, so trigger a new run (a replay would reuse the old definition).
+- **Job author:** you cannot allow it from the job; ask the operator.
+
+The same fields in a job's own `podTemplate` are checked by `jobPodPolicy` instead; see the
+previous entry.
 
 ### Run fails: "k8s: failed to create Pod: ... violates PodSecurity "baseline:latest""
 
@@ -156,16 +192,16 @@ A run on a Kubernetes agent fails when its Pod is created, with an error like:
 k8s: failed to create Pod: pods "ucd-run-..." is forbidden: violates PodSecurity "baseline:latest": privileged (container "docker" must not set securityContext.privileged=true)
 ```
 
-This is not the `k8s: job pod policy:` error: the agent policy allowed the Pod (or the Pod comes
-from an operator template, which the policy never checks) and the API server refused it.
+This is not the `k8s: job pod policy:` or `k8s: pod template policy:` error: the agent policies
+allowed the Pod and the API server refused it.
 
 **Cause**
 
 The shipped `ci` namespace (`jobNamespace.podSecurity` in the Helm chart, rendered from [`job-namespace.yaml`](https://github.com/eirueimi/unified-cd/blob/main/charts/unified-cd/templates/job-namespace.yaml)) enforces Pod Security
 `baseline` (`pod-security.kubernetes.io/enforce: baseline`). It refuses privileged containers,
 `hostPath`, host namespaces, `Unconfined` seccomp/AppArmor profiles and similar, **whatever the
-agent config says**, and it applies to operator templates too. The `golang` template in
-`examples/config/k8s-agent.yaml` (Docker-in-Docker, `privileged: true`) and
+agent config says**, and it applies to PodTemplates too. A PodTemplate with a
+Docker-in-Docker container (`privileged: true`) and
 `templates/buildkit-rootless-build-push.yaml` (`Unconfined`) are examples.
 
 **Fix**
@@ -669,6 +705,10 @@ permanent, so the agent gives up and exits instead of retrying.
 
 Upgrade the controller first, then restart the agent (or let your service manager's restart
 loop do it).
+
+The same happens with `400 unknown capability: podtemplate` when the controller predates the
+PodTemplate resource; see [An agent exits after an upgrade with `unknown capability:
+podtemplate`](agents-and-enrollment.md#an-agent-exits-after-an-upgrade-with-status400-and-unknown-capability-podtemplate).
 
 ## Step failed because its `if:` could not be evaluated
 

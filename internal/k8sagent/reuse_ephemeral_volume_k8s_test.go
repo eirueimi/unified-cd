@@ -86,7 +86,7 @@ func TestK8sAgent_PooledReuse_KeepsGenericEphemeralVolume(t *testing.T) {
 	}
 	a := NewK8sAgent(cfg, agentClient, pm, exec, pool)
 
-	tpl := &dsl.PodTemplate{
+	tpl := &dsl.JobPodTemplate{
 		Reuse: true,
 		Spec: map[string]any{
 			"containers": []any{map[string]any{

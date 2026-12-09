@@ -279,9 +279,12 @@ type ClaimResponse struct {
 	JobOutputs    []string          `json:"jobOutputs"`
 	SecretsNeeded []string          `json:"secretsNeeded"`
 	// FailFast removed
-	TimeoutMinutes float64          `json:"timeoutMinutes,omitempty"`
-	PodTemplate    *dsl.PodTemplate `json:"podTemplate,omitempty"`
-	Native         bool             `json:"native,omitempty"`
+	TimeoutMinutes float64 `json:"timeoutMinutes,omitempty"`
+	// PodTemplate.Resolved (JSON "resolved") is operator content: the snapshot of
+	// the named PodTemplate taken when the run was created. Every other field of
+	// it (Name, Override, Workspace, ...) is job content.
+	PodTemplate *dsl.JobPodTemplate `json:"podTemplate,omitempty"`
+	Native      bool                `json:"native,omitempty"`
 	// CleanWorkspace is the job's spec.cleanWorkspace. The agent ORs it with
 	// PodTemplate.CleanWorkspace to decide whether to wipe a volume used as
 	// the workspace.
@@ -575,6 +578,25 @@ type AgentVolumeMeta struct {
 	Name      string              `json:"name"`
 	Spec      dsl.AgentVolumeSpec `json:"spec"`
 	UpdatedAt time.Time           `json:"updatedAt"`
+}
+
+// ---- pod templates ----
+
+// ApplyPodTemplateRequest is the request for registering or updating a PodTemplate manifest YAML.
+type ApplyPodTemplateRequest struct {
+	YAML string `json:"yaml"`
+}
+
+// PodTemplateMeta is the metadata for a PodTemplate manifest (for API
+// responses). Class and Reason are recomputed on every read; UsedByJobs is set
+// only when a single template is fetched by name.
+type PodTemplateMeta struct {
+	Name       string              `json:"name"`
+	Spec       dsl.PodTemplateSpec `json:"spec"`
+	Class      string              `json:"class"` // "portable" or "kubernetes-only"
+	Reason     string              `json:"reason,omitempty"`
+	UsedByJobs *int                `json:"usedByJobs,omitempty"`
+	UpdatedAt  time.Time           `json:"updatedAt"`
 }
 
 // ---- schedules ----

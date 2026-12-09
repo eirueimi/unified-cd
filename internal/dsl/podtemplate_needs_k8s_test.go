@@ -17,17 +17,17 @@ import (
 // kubernetes.
 func TestPodTemplateNeedsKubernetes(t *testing.T) {
 	container := func(fields map[string]any) map[string]any { return fields }
-	tmpl := func(pt PodTemplate) *PodTemplate { return &pt }
+	tmpl := func(pt JobPodTemplate) *JobPodTemplate { return &pt }
 
 	cases := []struct {
 		name string
-		pt   *PodTemplate
+		pt   *JobPodTemplate
 		want bool
 	}{
 		{"nil", nil, false},
 		{
 			"plain name+image containers",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "python:3.12-slim"}),
 				container(map[string]any{"name": "ruff", "image": "python:3.12-slim"}),
 			}}}),
@@ -35,7 +35,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"workspace.mountPath is host-OK",
-			tmpl(PodTemplate{
+			tmpl(JobPodTemplate{
 				Workspace: &WorkspaceConfig{
 					MountPath: "/workspace",
 				},
@@ -47,49 +47,63 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"container env + resources are host-OK",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "x", "env": []any{}, "resources": map[string]any{}}),
 			}}}),
 			false,
 		},
 		{
 			"reuse is a perf hint, host-OK",
-			tmpl(PodTemplate{Reuse: true, Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Reuse: true, Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "x"}),
 			}}}),
 			false,
 		},
 		{
 			"container command is host-OK",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "x", "command": []any{"sleep", "1"}}),
 			}}}),
 			false,
 		},
 		{
 			"container args is host-OK",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "x", "args": []any{"--foo"}}),
 			}}}),
 			false,
 		},
 		{
-			"container volumeMounts is host-unsupported",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
-				container(map[string]any{"name": "job", "image": "x", "volumeMounts": []any{}}),
+			"container mount of a volume the pod does not declare is host-unsupported",
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
+				container(map[string]any{"name": "job", "image": "x", "volumeMounts": []any{
+					map[string]any{"name": "cache", "mountPath": "/cache"},
+				}}),
 			}}}),
 			true,
 		},
 		{
-			"named agent-side template requires k8s",
-			tmpl(PodTemplate{Name: "golang", Spec: map[string]any{"containers": []any{
+			"a name alone does not require k8s: the snapshot decides",
+			tmpl(JobPodTemplate{Name: "golang"}),
+			false,
+		},
+		{
+			"named template whose snapshot is host-portable does not require k8s",
+			tmpl(JobPodTemplate{Name: "golang", Resolved: &ResolvedPodTemplate{Template: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "x"}),
+			}}}}),
+			false,
+		},
+		{
+			"named template whose snapshot sets serviceAccountName requires k8s",
+			tmpl(JobPodTemplate{Name: "golang", Resolved: &ResolvedPodTemplate{Template: map[string]any{
+				"serviceAccountName": "ci",
 			}}}),
 			true,
 		},
 		{
 			"override requires k8s (host reads only spec.containers)",
-			tmpl(PodTemplate{
+			tmpl(JobPodTemplate{
 				Override: &PodSpecPatch{Containers: []map[string]any{{"name": "trivy", "image": "aquasec/trivy"}}},
 				Spec:     map[string]any{"containers": []any{container(map[string]any{"name": "job", "image": "x"})}},
 			}),
@@ -97,7 +111,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"pod-level spec key beyond containers requires k8s",
-			tmpl(PodTemplate{Spec: map[string]any{
+			tmpl(JobPodTemplate{Spec: map[string]any{
 				"containers":   []any{container(map[string]any{"name": "job", "image": "x"})},
 				"nodeSelector": map[string]any{"disktype": "ssd"},
 			}}),
@@ -105,7 +119,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"resources.requests forces kubernetes (host drops it)",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "python:3.12-slim",
 					"resources": map[string]any{
 						"requests": map[string]any{"cpu": "500m", "memory": "1Gi"},
@@ -115,7 +129,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"resources.limits only is host-OK",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "python:3.12-slim",
 					"resources": map[string]any{
 						"limits": map[string]any{"cpu": "1", "memory": "2Gi"},
@@ -125,7 +139,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"resources with both requests and limits forces kubernetes",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "python:3.12-slim",
 					"resources": map[string]any{
 						"limits":   map[string]any{"cpu": "1"},
@@ -136,7 +150,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"empty requests map requests nothing and is host-OK",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "python:3.12-slim",
 					"resources": map[string]any{"requests": map[string]any{}}}),
 			}}}),
@@ -144,7 +158,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"env without a value key forces kubernetes (host cannot resolve valueFrom)",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "python:3.12-slim",
 					"env": []any{map[string]any{
 						"name": "TOKEN",
@@ -157,7 +171,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"literal env value is host-OK",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "python:3.12-slim",
 					"env": []any{map[string]any{"name": "MODE", "value": "fast"}}}),
 			}}}),
@@ -165,7 +179,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"empty-string env value is a literal the host honors",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "python:3.12-slim",
 					"env": []any{map[string]any{"name": "MODE", "value": ""}}}),
 			}}}),
@@ -173,7 +187,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"one valueFrom among literals still forces kubernetes",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "python:3.12-slim",
 					"env": []any{
 						map[string]any{"name": "MODE", "value": "fast"},
@@ -186,7 +200,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"nameless env entry is skipped, matching the host builder",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "python:3.12-slim",
 					"env": []any{map[string]any{"valueFrom": map[string]any{
 						"fieldRef": map[string]any{"fieldPath": "metadata.name"},
@@ -196,7 +210,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"resources.limits with an extended resource key forces kubernetes",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "python:3.12-slim",
 					"resources": map[string]any{
 						"limits": map[string]any{"cpu": "1", "memory": "2Gi", "nvidia.com/gpu": "1"},
@@ -206,7 +220,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"resources.claims forces kubernetes",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "python:3.12-slim",
 					"resources": map[string]any{
 						"limits": map[string]any{"cpu": "1", "memory": "2Gi"},
@@ -217,7 +231,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"a non-string cpu limit forces kubernetes (host's string assertion silently drops it)",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "python:3.12-slim",
 					"resources": map[string]any{
 						"limits": map[string]any{"cpu": 1, "memory": "2Gi"},
@@ -227,7 +241,7 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 		},
 		{
 			"a second container's requests forces kubernetes",
-			tmpl(PodTemplate{Spec: map[string]any{"containers": []any{
+			tmpl(JobPodTemplate{Spec: map[string]any{"containers": []any{
 				container(map[string]any{"name": "job", "image": "python:3.12-slim"}),
 				container(map[string]any{"name": "cache", "image": "redis:7",
 					"resources": map[string]any{
@@ -249,21 +263,21 @@ func TestPodTemplateNeedsKubernetes(t *testing.T) {
 // securityContext no longer pins a job on its own. Only a field or value the
 // host does not honour does, and a mixture pins.
 func TestPodTemplateNeedsKubernetes_SecurityContext(t *testing.T) {
-	withPod := func(sc any) *PodTemplate {
-		return &PodTemplate{Spec: map[string]any{
+	withPod := func(sc any) *JobPodTemplate {
+		return &JobPodTemplate{Spec: map[string]any{
 			"securityContext": sc,
 			"containers":      []any{map[string]any{"name": "job", "image": "x"}},
 		}}
 	}
-	withCtr := func(sc any) *PodTemplate {
-		return &PodTemplate{Spec: map[string]any{"containers": []any{
+	withCtr := func(sc any) *JobPodTemplate {
+		return &JobPodTemplate{Spec: map[string]any{"containers": []any{
 			map[string]any{"name": "job", "image": "x", "securityContext": sc},
 		}}}
 	}
 
 	cases := []struct {
 		name string
-		pt   *PodTemplate
+		pt   *JobPodTemplate
 		want bool
 	}{
 		{"pod identity and fsGroup are honoured", withPod(map[string]any{
@@ -289,14 +303,14 @@ func TestPodTemplateNeedsKubernetes_SecurityContext(t *testing.T) {
 		{"container unknown key pins", withCtr(map[string]any{"fooBar": 1}), true},
 		{"container securityContext that is not a map pins", withCtr([]any{}), true},
 		{"container seLinuxOptions pins", withCtr(map[string]any{"seLinuxOptions": map[string]any{}}), true},
-		{"container identity but pod pinned value pins", &PodTemplate{Spec: map[string]any{
+		{"container identity but pod pinned value pins", &JobPodTemplate{Spec: map[string]any{
 			"securityContext": map[string]any{"sysctls": []any{}},
 			"containers": []any{map[string]any{"name": "job", "image": "x",
 				"securityContext": map[string]any{"runAsUser": 1000}}},
 		}}, true},
-		{"honoured securityContext but another pinned container field pins", &PodTemplate{Spec: map[string]any{
+		{"honoured securityContext but another pinned container field pins", &JobPodTemplate{Spec: map[string]any{
 			"securityContext": map[string]any{"fsGroup": 1000},
-			"containers":      []any{map[string]any{"name": "job", "image": "x", "volumeMounts": []any{}}},
+			"containers":      []any{map[string]any{"name": "job", "image": "x", "ports": []any{}}},
 		}}, true},
 	}
 	for _, tc := range cases {

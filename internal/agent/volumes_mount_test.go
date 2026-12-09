@@ -1155,10 +1155,10 @@ func TestRunLoop_NativeSpecCleanWorkspaceWipesAVolumeWorkspace(t *testing.T) {
 // podTemplate.cleanWorkspace (an isolated job). Nothing else does.
 func TestClaimWantsClean(t *testing.T) {
 	require.False(t, ClaimWantsClean(api.ClaimResponse{}))
-	require.False(t, ClaimWantsClean(api.ClaimResponse{PodTemplate: &dsl.PodTemplate{}}))
+	require.False(t, ClaimWantsClean(api.ClaimResponse{PodTemplate: &dsl.JobPodTemplate{}}))
 	require.True(t, ClaimWantsClean(api.ClaimResponse{CleanWorkspace: true}))
-	require.True(t, ClaimWantsClean(api.ClaimResponse{PodTemplate: &dsl.PodTemplate{CleanWorkspace: true}}))
-	require.True(t, ClaimWantsClean(api.ClaimResponse{CleanWorkspace: true, PodTemplate: &dsl.PodTemplate{CleanWorkspace: true}}))
+	require.True(t, ClaimWantsClean(api.ClaimResponse{PodTemplate: &dsl.JobPodTemplate{CleanWorkspace: true}}))
+	require.True(t, ClaimWantsClean(api.ClaimResponse{CleanWorkspace: true, PodTemplate: &dsl.JobPodTemplate{CleanWorkspace: true}}))
 }
 
 // The agent-wide --clean-workspace flag is an operator hygiene default; it must

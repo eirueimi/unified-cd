@@ -35,9 +35,9 @@ type Spec struct {
 	// cancellation. Same structure as Steps. A finally step's `if:` defaults to
 	// always-run; use if: failure()/success() to filter. A finally step that
 	// fails marks the run Failed (after all finally steps run).
-	Finally        []StepEntry  `yaml:"finally,omitempty"`
-	TimeoutMinutes float64      `yaml:"timeoutMinutes,omitempty"`
-	PodTemplate    *PodTemplate `yaml:"podTemplate,omitempty"`
+	Finally        []StepEntry     `yaml:"finally,omitempty"`
+	TimeoutMinutes float64         `yaml:"timeoutMinutes,omitempty"`
+	PodTemplate    *JobPodTemplate `yaml:"podTemplate,omitempty"`
 	// Native opts the whole job into host-process execution (no claim pod,
 	// no podTemplate, no container: steps). Host agents only; the default
 	// (false) is the isolated pod model on both backends.
@@ -554,7 +554,7 @@ type CacheStep struct {
 	TTLDays     int      `yaml:"ttlDays,omitempty"`     // default 30, max 365
 }
 
-type PodTemplate struct {
+type JobPodTemplate struct {
 	Name  string `yaml:"name,omitempty" json:"name,omitempty"`
 	Reuse bool   `yaml:"reuse,omitempty" json:"reuse,omitempty"`
 	// CleanWorkspace is the same as spec.cleanWorkspace: it wipes a volume that
@@ -564,6 +564,9 @@ type PodTemplate struct {
 	Workspace      *WorkspaceConfig `yaml:"workspace,omitempty" json:"workspace,omitempty"`
 	Override       *PodSpecPatch    `yaml:"override,omitempty" json:"override,omitempty"`
 	Spec           map[string]any   `yaml:"spec,omitempty" json:"spec,omitempty"`
+	// Resolved is the controller's snapshot of the named PodTemplate, set at
+	// run creation. It is not a job field: YAML cannot set it.
+	Resolved *ResolvedPodTemplate `yaml:"-" json:"resolved,omitempty"`
 }
 
 type WorkspaceConfig struct {

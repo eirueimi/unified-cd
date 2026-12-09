@@ -157,6 +157,14 @@ type AgentVolumeRecord struct {
 	UpdatedAt time.Time
 }
 
+// PodTemplateRecord is one stored PodTemplate manifest. Spec is the raw JSON of
+// the PodTemplate spec.
+type PodTemplateRecord struct {
+	Name      string
+	Spec      []byte
+	UpdatedAt time.Time
+}
+
 // VarsRecord is one stored Vars manifest. Spec is the raw JSON of dsl.VarsSpec.
 type VarsRecord struct {
 	Name string
@@ -597,6 +605,18 @@ type Store interface {
 	GetAgentVolume(ctx context.Context, name string) (*AgentVolumeRecord, error)
 	// DeleteAgentVolume removes an AgentVolume. Deleting an absent one is not an error.
 	DeleteAgentVolume(ctx context.Context, name string) error
+
+	// PodTemplate definitions
+	// UpsertPodTemplate stores a PodTemplate spec by name, replacing any previous one.
+	UpsertPodTemplate(ctx context.Context, name string, specJSON []byte) error
+	// ListPodTemplates returns every PodTemplate, sorted by name.
+	ListPodTemplates(ctx context.Context) ([]PodTemplateRecord, error)
+	// GetPodTemplate returns one PodTemplate, or (nil, nil) when absent.
+	GetPodTemplate(ctx context.Context, name string) (*PodTemplateRecord, error)
+	// DeletePodTemplate removes a PodTemplate. Deleting an absent one is not an error.
+	DeletePodTemplate(ctx context.Context, name string) error
+	// CountJobsUsingPodTemplate returns how many stored jobs reference the named PodTemplate.
+	CountJobsUsingPodTemplate(ctx context.Context, name string) (int, error)
 
 	// Secrets
 	UpsertSecret(ctx context.Context, name string, encryptedDEK, ciphertext []byte) (*StoredSecret, error)

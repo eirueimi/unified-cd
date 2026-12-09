@@ -62,7 +62,7 @@ func TestCapabilities_NoNativeShellWithRuntime(t *testing.T) {
 	a := &Agent{PauseImage: "p", NoNativeShell: true}
 	a.resolvedRuntime = &probeFakeRT{}
 	a.runtimeOnce.Do(func() {})
-	assert.Equal(t, []string{"container"}, a.capabilities())
+	assert.Equal(t, []string{"container", "podtemplate"}, a.capabilities())
 }
 
 func TestRun_NoNativeShellAndNoRuntimeRefusesToStart(t *testing.T) {

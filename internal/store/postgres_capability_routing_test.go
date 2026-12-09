@@ -164,7 +164,7 @@ func TestUpdateRunSpec_RecomputesRequiredCaps(t *testing.T) {
 	ctx := context.Background()
 
 	const plain = `{"steps":[{"name":"s","run":"true"}]}`
-	const withPodVolumes = `{"podTemplate":{"spec":{"containers":[{"name":"c","image":"alpine"}],"volumes":[{"name":"v","emptyDir":{}}]}}}`
+	const withPodVolumes = `{"podTemplate":{"spec":{"containers":[{"name":"c","image":"alpine"}],"serviceAccountName":"ci"}}}`
 	const hostRunnable = `{"podTemplate":{"spec":{"containers":[{"name":"c","image":"alpine"}]}}}`
 
 	t.Run("a resolved spec that gains a pod-level key moves the run to pod", func(t *testing.T) {
