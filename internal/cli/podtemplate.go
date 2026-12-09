@@ -128,6 +128,10 @@ unless --yes is given, because the next run of each such job fails.`,
 				b, _ := io.ReadAll(resp.Body)
 				return fmt.Errorf("server: %s", string(b))
 			}
+			if meta.UsedByJobs != nil {
+				fmt.Fprintf(cmd.OutOrStdout(), "pod template deleted: %s (it was named by %d applied job(s))\n", name, *meta.UsedByJobs)
+				return nil
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "pod template deleted: %s\n", name)
 			return nil
 		},

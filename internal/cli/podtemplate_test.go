@@ -65,8 +65,12 @@ func TestPodTemplateDelete_RequiresYesWhenUsed(t *testing.T) {
 		}
 	}
 
-	if _, err := runPodTemplateCmd(srv.URL, "delete", "gpu", "--yes"); err != nil {
+	out, err := runPodTemplateCmd(srv.URL, "delete", "gpu", "--yes")
+	if err != nil {
 		t.Fatalf("delete --yes: %v", err)
+	}
+	if !strings.Contains(out, "named by 2 applied job(s)") {
+		t.Errorf("delete --yes must print the number of jobs naming the template, got %q", out)
 	}
 	last := (*reqs)[len(*reqs)-1]
 	if last.method != http.MethodDelete || last.path != "/api/v1/pod-templates/gpu" {
@@ -81,7 +85,7 @@ func TestPodTemplateDelete_UnusedDeletes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if !strings.Contains(out, "gpu") {
+	if !strings.Contains(out, "gpu") || !strings.Contains(out, "named by 0 applied job(s)") {
 		t.Errorf("unexpected output: %q", out)
 	}
 	last := (*reqs)[len(*reqs)-1]
