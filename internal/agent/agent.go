@@ -1181,6 +1181,9 @@ func (a *Agent) executeRunWith(ctx context.Context, c api.ClaimResponse, workDir
 		}
 		pod = newClaimPodManager(rt, workDir, hostNamedMountPath(c.PodTemplate), a.PauseImage, a.RunnerImage, a.ToolsDir)
 		pod.agentID = a.ID
+		if wsBase, wsErr := ResolveWorkspaceDir(a.WorkspaceDir); wsErr == nil {
+			pod.emptyDirBase = wsBase
+		}
 		if len(c.Volumes) > 0 {
 			// workDir is already the root volume's directory if there is one,
 			// so only the other volumes are added as mounts.

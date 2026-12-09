@@ -737,3 +737,26 @@ func TestEvictionInterval(t *testing.T) {
 	assert.Equal(t, 45*time.Second, evictionInterval(3*time.Minute), "a quarter of the timeout")
 	assert.Equal(t, time.Minute, evictionInterval(30*time.Minute), "ceiling")
 }
+
+func TestHostPodFingerprint_EmptyDirNoHostPath(t *testing.T) {
+	pt := emptyDirTemplate(false)
+	fingerprint := func() string {
+		f := &podFakeRT{}
+		m := emptyDirManager(t, f) // a different emptyDirRoot every time
+		require.NoError(t, m.Start(context.Background(), pt))
+		defs, err := claimContainerDefs(pt, "runner")
+		require.NoError(t, err)
+		fp, err := hostPodFingerprint(hostPodFingerprintInput{JobName: "j", WorkDir: "/w", MountPath: "/workspace", Defs: defs})
+		require.NoError(t, err)
+		return fp
+	}
+	assert.Equal(t, fingerprint(), fingerprint())
+
+	other := emptyDirTemplate(false)
+	other.Spec["containers"].([]any)[0].(map[string]any)["volumeMounts"].([]any)[0].(map[string]any)["mountPath"] = "/elsewhere"
+	d1, _ := claimContainerDefs(pt, "runner")
+	d2, _ := claimContainerDefs(other, "runner")
+	fp1, _ := hostPodFingerprint(hostPodFingerprintInput{Defs: d1})
+	fp2, _ := hostPodFingerprint(hostPodFingerprintInput{Defs: d2})
+	assert.NotEqual(t, fp1, fp2, "a different mount layout is a different pod")
+}

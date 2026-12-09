@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -36,7 +38,26 @@ type containerDef struct {
 	// Security is the container's effective identity after pod/container
 	// precedence (dsl.ResolveSecurity). Zero when no securityContext is set.
 	Security dsl.EffectiveSecurity
+	// EmptyDirMounts are the container's mounts of the pod's emptyDir volumes.
+	// They carry no host path (that is per run), so the pool fingerprint, which
+	// encodes this struct, depends only on the mount layout.
+	EmptyDirMounts []emptyDirMount
 }
+
+// emptyDirMount is one container volumeMount of an emptyDir volume.
+type emptyDirMount struct {
+	Volume, MountPath string
+	ReadOnly          bool
+}
+
+// emptyDirPrefix names the per-claim directory holding a pod's emptyDir
+// volumes, created under the workspace base. The startup scratch reaper removes
+// stale ones (reapStagingDirs).
+const emptyDirPrefix = ".ucd-emptydir-"
+
+// emptyDirPauseRoot is where the pause container mounts every emptyDir (as
+// <emptyDirPauseRoot>/<name>), so the fsGroup helper can chown them.
+const emptyDirPauseRoot = "/.ucd-emptydir"
 
 // parseContainerDef extracts a containerDef from a raw podTemplate container
 // map, keeping only host-supported fields. command/args are parsed into
@@ -44,10 +65,10 @@ type containerDef struct {
 // comment); they are listed in dsl.HostSupportedContainerFields, so a
 // podTemplate that sets them is host-supported and is no longer forced onto
 // a Kubernetes agent by PodTemplateNeedsKubernetes. volumeMounts is listed
-// there too, because the classifier treats a mount of an emptyDir volume as
-// host-portable; the host claim pod does not build those mounts yet (planned
-// for Task 14 of the PodTemplate resource work), so until then the field is
-// still logged and dropped here. Other host-unsupported fields (ports,
+// there too: claimContainerDefs turns the mounts of the pod's emptyDir volumes
+// into containerDef.EmptyDirMounts, and a mount whose name is not a declared
+// volume refers to one of the job's named volumes (spec.volumes), which the
+// claim pod mounts separately. Other host-unsupported fields (ports,
 // envFrom, ...) are logged once per container and dropped.
 func parseContainerDef(name string, c map[string]any) (containerDef, error) {
 	def := containerDef{Name: name}
@@ -187,6 +208,78 @@ func limitStrings(cpu, mem string) (cpuCores, memBytes string) {
 
 const primaryContainerName = "job"
 
+// podVolumes returns the pod's declared volumes by name: true for an emptyDir,
+// false for any other type.
+func podVolumes(pt *dsl.JobPodTemplate) map[string]bool {
+	out := map[string]bool{}
+	if pt == nil {
+		return out
+	}
+	vols, _ := pt.Spec["volumes"].([]any)
+	for _, raw := range vols {
+		v, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := v["name"].(string)
+		if name == "" {
+			continue
+		}
+		_, isEmptyDir := v["emptyDir"]
+		out[name] = isEmptyDir
+	}
+	return out
+}
+
+// podEmptyDirNames returns the pod's emptyDir volume names in declaration order.
+func podEmptyDirNames(pt *dsl.JobPodTemplate) []string {
+	if pt == nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	vols, _ := pt.Spec["volumes"].([]any)
+	for _, raw := range vols {
+		v, _ := raw.(map[string]any)
+		name, _ := v["name"].(string)
+		if _, ok := v["emptyDir"]; ok && name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// emptyDirMountsOf extracts the container's mounts of emptyDir volumes. A mount
+// of a declared non-emptyDir volume is an error (the controller routes such jobs
+// to Kubernetes agents); a mount of an undeclared name refers to a job named
+// volume and is skipped here.
+func emptyDirMountsOf(name string, c map[string]any, vols map[string]bool) ([]emptyDirMount, error) {
+	var out []emptyDirMount
+	mounts, _ := c["volumeMounts"].([]any)
+	for _, raw := range mounts {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		vol, _ := m["name"].(string)
+		isEmptyDir, declared := vols[vol]
+		if !declared {
+			continue
+		}
+		if !isEmptyDir {
+			return nil, fmt.Errorf("container %q: volumeMount %q is not an emptyDir volume; the controller routes such jobs to Kubernetes agents", name, vol)
+		}
+		path, _ := m["mountPath"].(string)
+		if path == "" {
+			return nil, fmt.Errorf("container %q: volumeMount %q has no mountPath", name, vol)
+		}
+		ro, _ := m["readOnly"].(bool)
+		out = append(out, emptyDirMount{Volume: vol, MountPath: path, ReadOnly: ro})
+	}
+	return out, nil
+}
+
 // claimContainerDefs returns every container the claim pod must run, in
 // podTemplate order, injecting the default runner as the "job" (primary)
 // container when the template does not define one. A nil podTemplate yields
@@ -203,6 +296,7 @@ func claimContainerDefs(pt *dsl.JobPodTemplate, runnerImage string) ([]container
 	var defs []containerDef
 	seen := map[string]bool{}
 	podSC := podSecurityContext(pt)
+	vols := podVolumes(pt)
 	if pt != nil {
 		containers, _ := pt.Spec["containers"].([]any)
 		for idx, raw := range containers {
@@ -221,6 +315,9 @@ func claimContainerDefs(pt *dsl.JobPodTemplate, runnerImage string) ([]container
 			seen[name] = true
 			def, err := parseContainerDef(name, c)
 			if err != nil {
+				return nil, err
+			}
+			if def.EmptyDirMounts, err = emptyDirMountsOf(name, c, vols); err != nil {
 				return nil, err
 			}
 			ctrSC, _ := c["securityContext"].(map[string]any)
@@ -285,6 +382,15 @@ type claimPodManager struct {
 	// mount" — used by tests that never exec anything shim-dependent; a
 	// real agent (via cmd/unified-cd-agent's InstallShim wiring) always sets it.
 	toolsDir string
+
+	// emptyDirBase is the directory Start creates emptyDirRoot in (the agent's
+	// workspace base); empty means the parent of workDir. emptyDirRoot holds one
+	// 0777 subdirectory per emptyDir volume of the podTemplate, bind-mounted into
+	// the containers that mount it. Start creates it (only when the pod declares
+	// an emptyDir) and closeAllLocked removes it, so a pooled pod keeps it, as an
+	// emptyDir lives as long as its pod.
+	emptyDirBase string
+	emptyDirRoot string
 
 	// volumeMounts are the named volumes bind-mounted into every container
 	// beside the workspace (isolatedVolumeMounts). A volume at the workspace
@@ -366,6 +472,56 @@ func (m *claimPodManager) containerMounts() []crt.Mount {
 	return append(mounts, ucdToolsMount(m.toolsDir)...)
 }
 
+// emptyDirMountsFor returns the binds of the emptyDir volumes def mounts.
+func (m *claimPodManager) emptyDirMountsFor(def containerDef) []crt.Mount {
+	var out []crt.Mount
+	for _, em := range def.EmptyDirMounts {
+		out = append(out, crt.Mount{HostPath: filepath.Join(m.emptyDirRoot, em.Volume), ContainerPath: em.MountPath, ReadOnly: em.ReadOnly})
+	}
+	return out
+}
+
+// pauseEmptyDirMounts returns the pause container's mounts of every emptyDir,
+// at emptyDirPauseRoot/<name>.
+func (m *claimPodManager) pauseEmptyDirMounts(names []string) []crt.Mount {
+	var out []crt.Mount
+	for _, n := range names {
+		out = append(out, crt.Mount{HostPath: filepath.Join(m.emptyDirRoot, n), ContainerPath: emptyDirPauseRoot + "/" + n})
+	}
+	return out
+}
+
+// createEmptyDirs creates emptyDirRoot with one world-writable subdirectory per
+// name (Kubernetes emptyDir is 0777 too; fsGroup narrows ownership later).
+func (m *claimPodManager) createEmptyDirs(names []string) error {
+	base := m.emptyDirBase
+	if base == "" {
+		base = filepath.Dir(m.workDir)
+	}
+	root, err := os.MkdirTemp(base, emptyDirPrefix)
+	if err != nil {
+		return fmt.Errorf("create emptyDir root: %w", err)
+	}
+	m.emptyDirRoot = root
+	// MkdirTemp makes it 0700; containers running as other users must traverse it.
+	if err := os.Chmod(root, 0o755); err != nil {
+		return fmt.Errorf("create emptyDir root: %w", err)
+	}
+	for _, n := range names {
+		if n != filepath.Base(n) || n == "." || n == ".." {
+			return fmt.Errorf("emptyDir volume name %q is not a valid directory name", n)
+		}
+		d := filepath.Join(root, n)
+		if err := os.Mkdir(d, 0o777); err != nil {
+			return fmt.Errorf("create emptyDir %q: %w", n, err)
+		}
+		if err := os.Chmod(d, 0o777); err != nil { // Mkdir applies the umask
+			return fmt.Errorf("create emptyDir %q: %w", n, err)
+		}
+	}
+	return nil
+}
+
 // Start builds the claim pod eagerly: pause first (netns owner), then every
 // container def. Sidecars must be listening before any step runs, which is
 // why this is claim-start eager, not step-time lazy.
@@ -376,7 +532,9 @@ func (m *claimPodManager) containerMounts() []crt.Mount {
 // the podTemplate's images with the run's params and vars, so the fingerprint
 // holds the expanded reference and its image ID), Env (the podTemplate's
 // literal values), CPU/memory limits, WorkDir (the mountPath) and Mounts
-// (workDir, toolsDir; volumeMounts are empty for a poolable claim), User (image
+// (workDir, toolsDir; volumeMounts are empty for a poolable claim; the emptyDir
+// binds are fingerprinted as containerDef.EmptyDirMounts, without the per-run
+// host directory), User (image
 // user plus security context), GroupAdd, Cap*, NoNewPrivileges, ReadOnlyRootfs,
 // Entrypoint/Args, and the pause image.
 // Run-specific values never reach Create: step env, secrets and credentials
@@ -405,6 +563,13 @@ func (m *claimPodManager) Start(ctx context.Context, pt *dsl.JobPodTemplate) err
 			return fmt.Errorf("claim pod: container %q: %w", def.Name, err)
 		}
 	}
+	emptyDirs := podEmptyDirNames(pt)
+	if len(emptyDirs) > 0 {
+		if err := m.createEmptyDirs(emptyDirs); err != nil {
+			m.removeEmptyDirRoot(ctx)
+			return fmt.Errorf("claim pod: %w", err)
+		}
+	}
 	// The pause container owns the netns and is the agent's root helper
 	// (design 6.2): --user 0:0 whatever the pause image's USER, with the same
 	// workspace, volume and /.ucd mounts as the job containers so one path
@@ -417,10 +582,11 @@ func (m *claimPodManager) Start(ctx context.Context, pt *dsl.JobPodTemplate) err
 		Image:      m.pauseImage,
 		Entrypoint: ucdShPause,
 		User:       "0:0",
-		Mounts:     m.containerMounts(),
+		Mounts:     append(m.containerMounts(), m.pauseEmptyDirMounts(emptyDirs)...),
 		Labels:     claimPodLabels(m.agentID),
 	})
 	if err != nil {
+		m.removeEmptyDirRoot(ctx)
 		return fmt.Errorf("claim pod: start pause container (image %q): %w", m.pauseImage, err)
 	}
 	m.pause = pause
@@ -458,7 +624,7 @@ func (m *claimPodManager) Start(ctx context.Context, pt *dsl.JobPodTemplate) err
 			CPULimit:         def.CPULimit,
 			MemLimit:         def.MemLimit,
 			WorkDir:          m.mountPath,
-			Mounts:           m.containerMounts(),
+			Mounts:           append(m.containerMounts(), m.emptyDirMountsFor(def)...),
 			User:             users[i],
 			GroupAdd:         groupAdd(def.Security),
 			CapDrop:          def.Security.CapDrop,
@@ -542,4 +708,20 @@ func (m *claimPodManager) closeAllLocked(ctx context.Context) {
 		}
 		m.pause = crt.ContainerHandle{}
 	}
+	m.removeEmptyDirRoot(ctx)
+}
+
+// removeEmptyDirRoot removes the pod's emptyDir directories. It runs after the
+// containers are gone; files a container running as another user left behind
+// are removed through the cleanup container (wipeDir).
+func (m *claimPodManager) removeEmptyDirRoot(ctx context.Context) {
+	if m.emptyDirRoot == "" {
+		return
+	}
+	rtFn := func() (crt.ContainerRuntime, error) { return m.rt, nil }
+	if err := wipeDir(ctx, m.emptyDirRoot, false, rtFn, m.toolsDir); err != nil {
+		slog.Warn("claim pod teardown: emptyDir remove failed", "dir", m.emptyDirRoot, "error", err)
+		return
+	}
+	m.emptyDirRoot = ""
 }

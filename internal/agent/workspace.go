@@ -315,13 +315,16 @@ const (
 	stagingMinAge  = time.Hour         // younger ones may belong to a live agent sharing wsBase
 )
 
+// emptyDirPrefix (claim_pod.go) directories are reaped too: the pool starts empty,
+// so one this old belongs to no live pod.
+//
 // reapStagingDirs removes scratch directories an agent crash left under wsBase
 // that are older than stagingMinAge, through wipeDir (so files another UID
 // owns go through the cleanup container). It returns what it removed; failures
 // are logged and retried at the next start.
 func reapStagingDirs(ctx context.Context, wsBase string, now time.Time, rtFn func() (crt.ContainerRuntime, error), toolsDir string) []string {
 	var removed []string
-	for _, prefix := range []string{probeDirPrefix, rootCopyPrefix} {
+	for _, prefix := range []string{probeDirPrefix, rootCopyPrefix, emptyDirPrefix} {
 		dirs, err := filepath.Glob(filepath.Join(wsBase, prefix+"*"))
 		if err != nil {
 			continue

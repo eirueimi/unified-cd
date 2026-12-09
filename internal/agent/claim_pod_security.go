@@ -207,6 +207,11 @@ func (m *claimPodManager) applyFSGroup(ctx context.Context, fsGroup int64, polic
 	for _, v := range m.volumeMounts {
 		roots = append(roots, v.ContainerPath)
 	}
+	// The emptyDirs, as the pause container sees them (Kubernetes applies
+	// fsGroup to emptyDir volumes too).
+	for _, n := range podEmptyDirNames(m.podTemplate) {
+		roots = append(roots, emptyDirPauseRoot+"/"+n)
+	}
 	argv := []string{"/.ucd/ucd-sh", "fsgroup", "--policy=" + policy}
 	for _, r := range roots {
 		argv = append(argv, "--exclude="+r)
