@@ -807,6 +807,52 @@
       },
       "type": "object"
     },
+    "PodTemplate": {
+      "additionalProperties": false,
+      "description": "PodTemplate declares a named pod template that jobs select with\npodTemplate.name. The template name is metadata.name.\n\nspec.template is a Kubernetes PodSpec subset (containers, volumes,\nserviceAccountName, ...). The controller resolves the name when a run is\ncreated and sends the content to the agent in the claim, so a template\nbehaves the same whichever agent runs the job. A template without a\ncontainer named \"job\" uses the agent's default image for it.",
+      "properties": {
+        "apiVersion": {
+          "const": "unified-cd/v1",
+          "type": "string"
+        },
+        "kind": {
+          "const": "PodTemplate",
+          "type": "string"
+        },
+        "metadata": {
+          "$ref": "#/definitions/Metadata"
+        },
+        "spec": {
+          "$ref": "#/definitions/PodTemplateSpec"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "metadata",
+        "spec"
+      ],
+      "type": "object"
+    },
+    "PodTemplateSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "template": {
+          "additionalProperties": {},
+          "description": "Template is the Kubernetes PodSpec subset: containers, volumes,\nserviceAccountName, nodeSelector, and so on.",
+          "type": "object"
+        },
+        "workspace": {
+          "$ref": "#/definitions/WorkspaceConfig",
+          "description": "Workspace configures the workspace mount, like a job's\npodTemplate.workspace."
+        },
+        "workspaceSizeLimit": {
+          "description": "WorkspaceSizeLimit caps the workspace emptyDir (a Kubernetes quantity\nsuch as 40Gi). It applies to Kubernetes agents only.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "PostStep": {
       "additionalProperties": false,
       "description": "PostStep defines cleanup/post-processing to run after a step completes.\nExecuted in LIFO order after RunDAG completes.",
@@ -1486,6 +1532,9 @@
     },
     {
       "$ref": "#/definitions/AgentVolume"
+    },
+    {
+      "$ref": "#/definitions/PodTemplate"
     },
     {
       "$ref": "#/definitions/Vars"

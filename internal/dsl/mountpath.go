@@ -62,12 +62,25 @@ func CheckContainerMountPath(p string, extraProtected ...string) error {
 // validateWorkspaceMountPath is the apply-time check of
 // podTemplate.workspace.mountPath (see ProtectedMountDirs for why).
 func validateWorkspaceMountPath(spec Spec) error {
-	pt := spec.PodTemplate
-	if pt == nil || pt.Workspace == nil || pt.Workspace.MountPath == "" {
+	return validateWorkspaceConfig(specWorkspace(spec), "spec.podTemplate.workspace")
+}
+
+func specWorkspace(spec Spec) *WorkspaceConfig {
+	if spec.PodTemplate == nil {
 		return nil
 	}
-	if err := CheckContainerMountPath(pt.Workspace.MountPath); err != nil {
-		return fmt.Errorf("spec.podTemplate.workspace: %w", err)
+	return spec.PodTemplate.Workspace
+}
+
+// validateWorkspaceConfig checks ws.MountPath (when set) with
+// CheckContainerMountPath; path prefixes the error. It is shared by a job's
+// podTemplate.workspace and a PodTemplate resource's spec.workspace.
+func validateWorkspaceConfig(ws *WorkspaceConfig, path string) error {
+	if ws == nil || ws.MountPath == "" {
+		return nil
+	}
+	if err := CheckContainerMountPath(ws.MountPath); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
 	return nil
 }

@@ -33,6 +33,7 @@ var exportKindDir = map[string]string{
 	"AppSource":       "appsources",
 	"Vars":            "vars",
 	"AgentVolume":     "agent-volumes",
+	"PodTemplate":     "pod-templates",
 }
 
 // isReservedExportDir reports whether seg is one of the top-level directories

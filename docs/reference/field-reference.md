@@ -14,6 +14,7 @@
 - [AppSource](#appsource)
 - [GitCredential](#gitcredential)
 - [AgentVolume](#agentvolume)
+- [PodTemplate](#podtemplate)
 - [Vars](#vars)
 
 ---
@@ -937,6 +938,46 @@ the volume; an empty selector means every agent.
 | `reclaimPolicy` | string | no | ReclaimPolicy is "Retain" (the default) or "Delete". With Delete the agent removes the volume's data once the volume has been absent from its desired set for 10 minutes without interruption and no run holds it. |
 | `size` | string | yes | Size is a Kubernetes quantity such as 200Gi. It must be positive. It sets the PVC request on Kubernetes agents and has no effect on host agents. |
 | `storageClassName` | string | no | StorageClassName is the storage class for Kubernetes agents' PVCs. |
+
+## PodTemplate
+
+PodTemplate declares a named pod template that jobs select with
+podTemplate.name. The template name is metadata.name.
+
+spec.template is a Kubernetes PodSpec subset (containers, volumes,
+serviceAccountName, ...). The controller resolves the name when a run is
+created and sends the content to the agent in the claim, so a template
+behaves the same whichever agent runs the job. A template without a
+container named "job" uses the agent's default image for it.
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `apiVersion` | string | yes |  |
+| `kind` | string | yes |  |
+| `metadata` | Metadata | yes |  |
+| `spec` | PodTemplateSpec | yes |  |
+
+### Metadata
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `annotations` | map[string]string | no |  |
+| `labels` | map[string]string | no |  |
+| `name` | string | yes |  |
+
+### PodTemplateSpec
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `template` | map[string]any | no | Template is the Kubernetes PodSpec subset: containers, volumes, serviceAccountName, nodeSelector, and so on. |
+| `workspace` | WorkspaceConfig | no | Workspace configures the workspace mount, like a job's podTemplate.workspace. |
+| `workspaceSizeLimit` | string | no | WorkspaceSizeLimit caps the workspace emptyDir (a Kubernetes quantity such as 40Gi). It applies to Kubernetes agents only. |
+
+### WorkspaceConfig
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `mountPath` | string | no |  |
 
 ## Vars
 
