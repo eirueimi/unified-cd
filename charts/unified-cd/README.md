@@ -277,7 +277,9 @@ the agent reaches its own cluster with its ServiceAccount.
   entry and every `agent.config.jobPodPolicy.allowServiceAccounts` entry
   (sorted, de-duplicated). Named pod templates are `kind: PodTemplate`
   resources declared on the controller, so a ServiceAccount a template uses
-  must be listed in `podTemplatePolicy.allowServiceAccounts`. Setting
+  must be listed in `podTemplatePolicy.allowServiceAccounts`. A ServiceAccount
+  listed there can be used by every job author (any job may name any
+  PodTemplate), so list only ServiceAccounts every job author may use. Setting
   `agent.config.podTemplates` fails the render; see
   `docs/operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md`. A
   `kubernetesStoreCredentialPolicies` list you set in
