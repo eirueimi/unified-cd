@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Also started by hand, and by the govulncheck workflow on the Go bump branch
+  # (pull requests created with GITHUB_TOKEN do not start pull_request runs).
+  workflow_dispatch:
 
 jobs:
   unit:
