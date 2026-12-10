@@ -2,8 +2,10 @@ package cli
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -157,5 +159,33 @@ func TestLogin_HeaderScopedToLoginServer(t *testing.T) {
 	}
 	for _, v := range otherSeen {
 		assert.Empty(t, v, "config-file server must not receive the header")
+	}
+}
+
+func TestSameHost_PortAware(t *testing.T) {
+	cases := []struct {
+		server, req string
+		want        bool
+	}{
+		{"https://cd.example", "https://cd.example/api", true},
+		{"https://cd.example", "https://cd.example:443/api", true},
+		{"https://cd.example", "https://cd.example:8443/api", false},
+		{"http://cd.example", "http://cd.example:9000/api", false},
+		{"https://cd.example:8443", "https://cd.example:8443/api", true},
+		{"https://cd.example:8443", "https://cd.example/api", false},
+		{"https://[::1]", "https://[::1]/api", true},
+		{"https://[::1]", "https://[::1]:8443/api", false},
+		{"https://cd.example", "https://idp.example/token", false},
+	}
+	for _, tc := range cases {
+		su, _ := url.Parse(tc.server)
+		host := net.JoinHostPort(su.Hostname(), su.Port())
+		if su.Port() == "" {
+			host = net.JoinHostPort(su.Hostname(), defaultPort(su.Scheme))
+		}
+		ru, _ := url.Parse(tc.req)
+		if got := sameHost(ru, host); got != tc.want {
+			t.Errorf("server %s, request %s: sameHost = %v, want %v", tc.server, tc.req, got, tc.want)
+		}
 	}
 }

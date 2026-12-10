@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -60,36 +61,34 @@ func (h *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	return base.RoundTrip(req)
 }
 
-// sameHost reports whether u targets the given "host" (host or host:port). When
-// host carries a port it must match u's port (the scheme default when u has
-// none), so another service on the same machine (e.g. an IdP on a different
-// port) never receives the headers. A bare host matches on hostname alone.
+// sameHost reports whether u targets the given "host" (host:port, or a bare
+// host). The port must match, with a URL that has none using its scheme's
+// default, so another service on the same machine (e.g. an IdP on a different
+// port) never receives the headers. A bare host (no port could be derived)
+// matches on hostname alone.
 func sameHost(u *url.URL, host string) bool {
 	if u.Host == host {
 		return true
 	}
-	if u.Hostname() != hostOnly(host) {
+	h, want, err := net.SplitHostPort(host)
+	if err != nil {
+		return u.Hostname() == strings.Trim(host, "[]")
+	}
+	if u.Hostname() != h {
 		return false
 	}
-	if hostOnly(host) == host {
-		return true // bare host: any port
-	}
-	want := host[strings.LastIndexByte(host, ':')+1:]
 	got := u.Port()
 	if got == "" {
-		got = "80"
-		if u.Scheme == "https" {
-			got = "443"
-		}
+		got = defaultPort(u.Scheme)
 	}
 	return got == want
 }
 
-func hostOnly(host string) string {
-	if i := strings.LastIndexByte(host, ':'); i >= 0 && !strings.Contains(host, "]") {
-		return host[:i]
+func defaultPort(scheme string) string {
+	if strings.EqualFold(scheme, "https") {
+		return "443"
 	}
-	return host
+	return "80"
 }
 
 // installHeaderTransport wraps http.DefaultClient's transport so every request
@@ -108,6 +107,11 @@ func installHeaderTransport(cfg Config) error {
 	if cfg.Server != "" {
 		if u, err := url.Parse(cfg.Server); err == nil {
 			host = u.Host
+			// Pin the scheme's default port so a server URL without one does not
+			// match other ports on the same machine.
+			if u.Port() == "" && u.Hostname() != "" {
+				host = net.JoinHostPort(u.Hostname(), defaultPort(u.Scheme))
+			}
 		}
 	}
 	base := http.DefaultClient.Transport

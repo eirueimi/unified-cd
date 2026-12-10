@@ -1142,6 +1142,9 @@ flow; `--browser` uses the controller's browser SSO instead.
 Extra headers (`-H` / `--header`, `$UNIFIED_HEADER`, `headers` in the config file) are sent to the
 `--server` given to `login` (not to the server named in the config file) and never to the identity
 provider.
+For every command, extra headers go only to the server's host and port; a server URL
+without a port means the scheme's default port (443 for `https`, 80 for `http`), so
+another service on the same host and a different port never receives them.
 
 ```
 unified-cli login --server <url> [--browser]
