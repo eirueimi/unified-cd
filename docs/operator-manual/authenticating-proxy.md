@@ -102,8 +102,11 @@ or agent clients, which have no browser session to present. unified-cd has its o
   443). They are never sent to the identity provider's login endpoints on another host, to presigned
   object-store URLs, or to cloud metadata servers. An identity provider or relay that shares the
   controller's host and port receives them too: host and port is the scope.
-- Values never appear in logs or error messages. Agent job steps never see the values or the
-  `headerCommands` config.
+- Values never appear in logs or error messages. They are not passed to job steps. That is not a
+  sandbox, though: native (host-process) jobs run as the agent's OS user, so a job can read the agent
+  config file (including static secrets such as `CF-Access-Client-Secret`) and can run the same
+  command with the agent's credentials. Where that matters, run those jobs as isolated or container
+  jobs, or restrict the config file's permissions so only the agent's account can read it.
 - Reserved names: `Authorization`, `Host`, `Content-Length`, `Transfer-Encoding` and `Connection`
   are rejected, so a configured header cannot replace the unified-cd token.
 - After a 401 the command is run again, and the request replayed once, only if the cached value is

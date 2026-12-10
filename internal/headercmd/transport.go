@@ -47,6 +47,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return t.base.RoundTrip(req)
 	}
 	if t.host == "" && len(t.sources) > 0 {
+		closeBody(req)
 		return nil, fmt.Errorf("header %s: no server URL configured, refusing to send command-produced headers", t.sources[0].Header())
 	}
 	out := req.Clone(req.Context())
@@ -56,6 +57,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	for _, s := range t.sources {
 		v, err := s.Value(req.Context())
 		if err != nil {
+			closeBody(req)
 			return nil, err
 		}
 		out.Header.Set(s.Header(), v)
@@ -87,6 +89,14 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		retry.Body = body
 	}
 	return t.RoundTrip(retry)
+}
+
+// closeBody closes the request body on an error path taken before the base
+// transport sees the request, as the RoundTripper contract requires.
+func closeBody(req *http.Request) {
+	if req.Body != nil {
+		req.Body.Close()
+	}
 }
 
 func replayable(req *http.Request) bool {

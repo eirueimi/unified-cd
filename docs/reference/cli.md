@@ -1452,8 +1452,8 @@ headerCommands:
 | Field | Required | Meaning |
 |---|---|---|
 | `header` | yes | The header to set. Must be a valid header name, must not repeat in another entry, and must not be `Authorization`, `Host`, `Content-Length`, `Transfer-Encoding` or `Connection`. If a static `headers` entry has the same name, the command wins. |
-| `command` | yes | The program and its arguments, run directly with no shell. For a shell, write `["sh", "-c", "..."]` yourself. |
-| `prefix` | no | Prepended to the trimmed output, for example `"Bearer "`. |
+| `command` | yes | The program and its arguments, run directly with no shell. For a shell, write `["sh", "-c", "..."]` yourself, or on Windows `["powershell", "-NoProfile", "-Command", "..."]` or `["cmd", "/c", "..."]`. On Windows `gcloud` resolves to `gcloud.cmd` through PATHEXT, so `["gcloud", ...]` works directly. |
+| `prefix` | no | Prepended to the trimmed output, for example `"Bearer "`. Must not contain CR, LF or NUL. |
 | `ttl` | no | How long a non-JWT output is cached. Default `5m`; must not be negative, and 0 or unset uses the default. |
 | `timeout` | no | Maximum run time of the command. Default `30s`; must not be negative, and 0 or unset uses the default. |
 
@@ -1461,8 +1461,10 @@ Rules:
 
 - The command runs lazily, on the first request to the server that needs the value, never at
   startup. `--help`, `version` and other offline commands do not run it.
-- stdout is trimmed. It must be non-empty and contain no CR, LF or NUL. stdin is inherited, so a
-  command such as `gcloud` can prompt on a terminal, and stderr is passed through to your terminal.
+- stdout is trimmed. It must be non-empty and contain no CR, LF or NUL. stdin is inherited: the CLI
+  passes its own stdin to the command, so a command that reads stdin can consume piped input (for
+  example `echo $PAT | unified-cli login`, or the git credential helper). Prefer commands that do not
+  read stdin; `gcloud` does not. A command such as `gcloud` can still prompt on a terminal, and stderr is passed through to your terminal.
   stdout is never logged. A failure (non-zero exit, timeout, bad output) fails the request with an
   error that names the header and the command's first word only, never its output.
 - If the output is a JWT, it is cached until 5 minutes before its `exp` (10 seconds before, if that is

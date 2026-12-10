@@ -563,7 +563,10 @@ sidecar do not support them.
   `headers` and `headerCommands` takes the command's value.
 - Values go only to the controller's host and port: never to presigned object-store URLs, cloud
   metadata servers or any other host. An identity provider on the controller's host and port would
-  receive them too. They are never exposed to job steps.
+  receive them too. They are not passed to job steps, but native (host-process) jobs run as the
+  agent's OS user: such a job can read this config file, including static secrets such as
+  `CF-Access-Client-Secret`, and can run the same command with the agent's credentials. Where that
+  matters, use isolated or container jobs, or restrict the file's permissions.
 - At startup the agent checks that each command's executable exists. If it does not, the agent
   refuses to start with `headerCommands[N] (Header): command "x" not found`.
 - Identity resolution at startup has a 30 second budget. The first header command run counts against

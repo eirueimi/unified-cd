@@ -118,8 +118,8 @@ Validation happens at load time. Any failure is a startup or config error.
   - Required and non-empty.
   - Executed directly with its arguments. There is no shell; an operator who
     wants a shell writes `["sh", "-c", "..."]` themselves.
-- `ttl`: default 5m. Must be positive.
-- `timeout`: default 30s. Must be positive.
+- `ttl`: default 5m. must not be negative; 0 or unset uses the default.
+- `timeout`: default 30s. must not be negative; 0 or unset uses the default.
 
 ## Behaviour
 

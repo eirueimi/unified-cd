@@ -232,3 +232,41 @@ func TestScopeHost(t *testing.T) {
 		t.Error("SameHost default port")
 	}
 }
+
+type closeSpy struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (c *closeSpy) Close() error { c.closed.Store(true); return nil }
+
+func TestTransport_ErrorPathsCloseBody(t *testing.T) {
+	failing := NewSource(Command{Header: "X-Jwt", Command: []string{"get-token"}}, Options{
+		Run: func(ctx context.Context, argv []string) ([]byte, error) { return nil, io.ErrUnexpectedEOF },
+	})
+	okSrc, _ := tokenSource(t, newClock(), "X-Jwt")
+	tests := []struct {
+		name      string
+		serverURL string
+		src       *Source
+	}{
+		{"no server URL", "", okSrc},
+		{"source error", "http://example.test", failing},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			body := &closeSpy{Reader: strings.NewReader("payload")}
+			req, err := http.NewRequest(http.MethodPost, "http://example.test/x", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tr := NewTransport(http.DefaultTransport, tc.serverURL, nil, []*Source{tc.src})
+			if _, err := tr.RoundTrip(req); err == nil {
+				t.Fatal("want error")
+			}
+			if !body.closed.Load() {
+				t.Error("request body was not closed")
+			}
+		})
+	}
+}

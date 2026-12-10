@@ -91,6 +91,9 @@ func Validate(cmds []Command) error {
 		if len(c.Command) == 0 || c.Command[0] == "" {
 			return fmt.Errorf("headerCommands[%d] (%s): command is required", i, c.Header)
 		}
+		if strings.ContainsAny(c.Prefix, "\r\n\x00") {
+			return fmt.Errorf("headerCommands[%d] (%s): prefix must not contain a line break or NUL byte", i, c.Header)
+		}
 		if c.TTL < 0 {
 			return fmt.Errorf("headerCommands[%d] (%s): ttl must not be negative", i, c.Header)
 		}

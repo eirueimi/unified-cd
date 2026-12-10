@@ -24,6 +24,10 @@ func TestValidate(t *testing.T) {
 		{"empty header", []Command{{Command: ok}}, true},
 		{"duplicate", []Command{{Header: "X-A", Command: ok}, {Header: "x-a", Command: ok}}, true},
 		{"invalid name", []Command{{Header: "Bad Header", Command: ok}}, true},
+		{"prefix with CR", []Command{{Header: "X-A", Command: ok, Prefix: "Bearer\r\nX-Evil: 1 "}}, true},
+		{"prefix with LF", []Command{{Header: "X-A", Command: ok, Prefix: "a\nb"}}, true},
+		{"prefix with NUL", []Command{{Header: "X-A", Command: ok, Prefix: "a\x00b"}}, true},
+		{"prefix bearer ok", []Command{{Header: "X-A", Command: ok, Prefix: "Bearer "}}, false},
 		{"negative ttl", []Command{{Header: "X-A", Command: ok, TTL: -time.Second}}, true},
 		{"negative timeout", []Command{{Header: "X-A", Command: ok, Timeout: -time.Second}}, true},
 	}
