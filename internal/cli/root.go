@@ -94,6 +94,12 @@ func NewRoot() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		// `login` declares its own --server flag, which shadows the root one, so
+		// resolveWith never sees it. Honour a command-local --server here so the
+		// headers are scoped to the host the command actually talks to.
+		if f := cmd.Flags().Lookup("server"); f != nil && f.Changed && f.Value.String() != "" {
+			c.Server = f.Value.String()
+		}
 		return installHeaderTransport(c)
 	}
 
