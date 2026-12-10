@@ -405,6 +405,17 @@ exposeEnv:
   - PATH
   - GOPATH
 
+# Controller behind an authenticating proxy (config file only; see "Agent headers and headerCommands" below):
+# headers:
+#   - "CF-Access-Client-Id: <id>.access"
+#   - "CF-Access-Client-Secret: <secret>"
+# headerCommands:
+#   - header: Proxy-Authorization
+#     command: ["gcloud", "auth", "print-identity-token", "--audiences=<IAP OAuth client ID>"]
+#     prefix: "Bearer "
+#     ttl: 10m
+#     timeout: 10s
+
 # objectTransfer: direct      # direct (default) or controller; see the agents guide
 # cacheEndpoint/cacheKey/cacheSecret/cacheBucket were removed: setting any of them
 # makes the agent refuse to start (see the migration guide).
@@ -534,6 +545,36 @@ agent setting — flag > config file > environment variable — since the
 resolved config-file/env value is used as the flag's own default (see
 `internal/config/agent.go`'s `AgentEffective`); an explicit `--min-free-disk`
 or `--workspace-retention-days` flag always wins.
+
+### Agent headers and headerCommands
+
+A controller behind an authenticating proxy (Google IAP, Cloudflare Access) needs a credential of
+its own on every request. The host agent (`unified-cd-agent`) can add it with two settings that exist
+**only in the config file** (no flag, no environment variable). The Kubernetes agent and the job-Pod
+sidecar do not support them.
+
+| Setting | Meaning |
+|---|---|
+| `headers` | List of `"Name: value"` strings sent on every request to the controller. Use it for static service tokens. |
+| `headerCommands` | List of commands whose output becomes a header value, cached and re-run when it is about to expire. Same shape and rules as the [CLI's `headerCommands`](cli.md#header-commands): `header`, `command`, `prefix`, `ttl` (default `5m`), `timeout` (default `30s`). |
+
+- Neither setting may use the names `Authorization`, `Host`, `Content-Length`, `Transfer-Encoding` or
+  `Connection` (a static `Authorization` would replace the agent's own token). A name used in both
+  `headers` and `headerCommands` takes the command's value.
+- Values go only to the controller's host and port: never to presigned object-store URLs, cloud
+  metadata servers or any other host. An identity provider on the controller's host and port would
+  receive them too. They are never exposed to job steps.
+- At startup the agent checks that each command's executable exists. If it does not, the agent
+  refuses to start with `headerCommands[N] (Header): command "x" not found`.
+- Identity resolution at startup has a 30 second budget that includes the first header command run.
+  Keep the command fast and set `timeout` well below 30s (for example `10s`). If the command is
+  too slow the agent exits, so run it under a supervisor (systemd, a service manager) that restarts it.
+- Later, when a command fails, the agent treats it like an unreachable controller: normal
+  retry and backoff, and the command runs again on the next attempt. After a 401 the command is
+  re-run only if its value is older than 60 seconds, and the request is replayed once.
+- stderr of a failing command is logged at WARN (about 2 KiB); stdout is never logged.
+
+See [Controller behind an authenticating proxy](../operator-manual/authenticating-proxy.md).
 
 ### Agent volumes
 

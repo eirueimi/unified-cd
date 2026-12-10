@@ -20,6 +20,19 @@ enrollmentTokenFile: /var/lib/unified-cd-agent/enrollment.token
 # enrollmentProvider: gcp          # aws, gcp or azure
 # enrollmentPolicy: gcp-ci         # controller enrollment policy name
 # enrollmentAudience: unified-cd   # must match the policy's audience
+
+# Controller behind an authenticating proxy (Google IAP, Cloudflare Access). Config file only.
+# See docs/operator-manual/authenticating-proxy.md. Names Authorization, Host, Content-Length,
+# Transfer-Encoding and Connection are not allowed. Values go only to the controller's host:port.
+# headers:                         # static values, e.g. a Cloudflare Access service token
+#   - "CF-Access-Client-Id: <id>.access"
+#   - "CF-Access-Client-Secret: <secret>"
+# headerCommands:                  # the command's output is the header value, cached until
+#   - header: Proxy-Authorization  # shortly before the JWT exp, or for ttl
+#     command: ["gcloud", "auth", "print-identity-token", "--audiences=<IAP OAuth client ID>"]
+#     prefix: "Bearer "
+#     ttl: 10m
+#     timeout: 10s                 # keep well under 30s: startup identity resolution has a 30s budget
 labels:
   - kind:linux
   - env:prod
