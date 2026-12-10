@@ -2,12 +2,14 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"time"
 
+	"github.com/eirueimi/unified-cd/internal/headercmd"
 	"gopkg.in/yaml.v3"
 )
 
@@ -21,6 +23,10 @@ type Config struct {
 	// whose host matches Server, so they never leak to the OIDC issuer during
 	// `login`. `--header`/`-H` and $UNIFIED_HEADER add to this list.
 	Headers []string `yaml:"headers,omitempty"`
+	// HeaderCommands run a command per process and send its output as a header
+	// to Server only (e.g. a Google IAP ID token). Validated when the file is
+	// loaded.
+	HeaderCommands []headercmd.Command `yaml:"headerCommands,omitempty"`
 	// RefreshToken, TokenExpiry, LoginClient and LoginRelay are written by SSO
 	// login so the CLI can refresh Token before it expires. TokenExpiry is the
 	// id_token exp. LoginClient is "device" or "browser"; LoginRelay is true
@@ -44,6 +50,9 @@ func LoadConfig(path string) (Config, error) {
 	var c Config
 	if err := yaml.Unmarshal(b, &c); err != nil {
 		return Config{}, err
+	}
+	if err := headercmd.Validate(c.HeaderCommands); err != nil {
+		return Config{}, fmt.Errorf("config %s: %w", path, err)
 	}
 	return c, nil
 }
