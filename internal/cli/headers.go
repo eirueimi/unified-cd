@@ -60,13 +60,29 @@ func (h *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	return base.RoundTrip(req)
 }
 
-// sameHost reports whether u targets the given "host" (host or host:port). A
-// bare host in either side matches regardless of the scheme's default port.
+// sameHost reports whether u targets the given "host" (host or host:port). When
+// host carries a port it must match u's port (the scheme default when u has
+// none), so another service on the same machine (e.g. an IdP on a different
+// port) never receives the headers. A bare host matches on hostname alone.
 func sameHost(u *url.URL, host string) bool {
 	if u.Host == host {
 		return true
 	}
-	return u.Hostname() == hostOnly(host)
+	if u.Hostname() != hostOnly(host) {
+		return false
+	}
+	if hostOnly(host) == host {
+		return true // bare host: any port
+	}
+	want := host[strings.LastIndexByte(host, ':')+1:]
+	got := u.Port()
+	if got == "" {
+		got = "80"
+		if u.Scheme == "https" {
+			got = "443"
+		}
+	}
+	return got == want
 }
 
 func hostOnly(host string) string {

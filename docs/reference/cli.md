@@ -1139,6 +1139,9 @@ Authenticate using OIDC (SSO) and save the token to the config file (the `--conf
 path when given; existing `headers` in the file are kept). The default is the device
 flow; `--browser` uses the controller's browser SSO instead.
 `--server` is required (or set `UNIFIED_SERVER`).
+Extra headers (`-H` / `--header`, `$UNIFIED_HEADER`, `headers` in the config file) are sent to the
+`--server` given to `login` (not to the server named in the config file) and never to the identity
+provider.
 
 ```
 unified-cli login --server <url> [--browser]
