@@ -243,3 +243,20 @@ func TestJWTExpiry(t *testing.T) {
 		}
 	}
 }
+
+func TestSource_TTLFloor(t *testing.T) {
+	clk := newClock()
+	run, n := counting(func() string { return "opaque-token" })
+	s := NewSource(Command{Header: "X-T", Command: []string{"c"}, TTL: time.Second}, Options{Run: run, Now: clk.Now})
+	mustValue(t, s)
+	clk.Add(29 * time.Second)
+	mustValue(t, s)
+	if n.Load() != 1 {
+		t.Fatalf("re-ran before the 30s floor: %d", n.Load())
+	}
+	clk.Add(2 * time.Second)
+	mustValue(t, s)
+	if n.Load() != 2 {
+		t.Fatalf("did not re-run after the floor: %d", n.Load())
+	}
+}

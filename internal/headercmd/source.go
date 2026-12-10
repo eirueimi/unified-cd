@@ -164,9 +164,9 @@ func (s *Source) fetch(ctx context.Context) (string, error) {
 		if !exp.After(now) {
 			exp = jexp.Add(-jwtShortSkew)
 		}
-		if floor := now.Add(minKeep); exp.Before(floor) {
-			exp = floor
-		}
+	}
+	if floor := now.Add(minKeep); exp.Before(floor) {
+		exp = floor
 	}
 	v := s.cmd.Prefix + tok
 	s.mu.Lock()
