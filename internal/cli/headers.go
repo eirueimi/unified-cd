@@ -2,10 +2,10 @@ package cli
 
 import (
 	"fmt"
-	"net"
 	"net/http"
-	"net/url"
 	"strings"
+
+	"github.com/eirueimi/unified-cd/internal/headercmd"
 )
 
 // headerKV is one parsed "Key: Value" extra header.
@@ -51,7 +51,7 @@ func (h *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	if len(h.headers) > 0 && (h.host == "" || sameHost(req.URL, h.host)) {
+	if len(h.headers) > 0 && (h.host == "" || headercmd.SameHost(req.URL, h.host)) {
 		// Clone so we never mutate the caller's request (net/http contract).
 		req = req.Clone(req.Context())
 		for _, kv := range h.headers {
@@ -59,36 +59,6 @@ func (h *headerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error
 		}
 	}
 	return base.RoundTrip(req)
-}
-
-// sameHost reports whether u targets the given "host" (host:port, or a bare
-// host). The port must match, with a URL that has none using its scheme's
-// default, so another service on the same machine (e.g. an IdP on a different
-// port) never receives the headers. A bare host (no port could be derived)
-// matches on hostname alone.
-func sameHost(u *url.URL, host string) bool {
-	if u.Host == host {
-		return true
-	}
-	h, want, err := net.SplitHostPort(host)
-	if err != nil {
-		return u.Hostname() == strings.Trim(host, "[]")
-	}
-	if u.Hostname() != h {
-		return false
-	}
-	got := u.Port()
-	if got == "" {
-		got = defaultPort(u.Scheme)
-	}
-	return got == want
-}
-
-func defaultPort(scheme string) string {
-	if strings.EqualFold(scheme, "https") {
-		return "443"
-	}
-	return "80"
 }
 
 // installHeaderTransport wraps http.DefaultClient's transport so every request
@@ -103,17 +73,7 @@ func installHeaderTransport(cfg Config) error {
 	if len(kvs) == 0 {
 		return nil
 	}
-	host := ""
-	if cfg.Server != "" {
-		if u, err := url.Parse(cfg.Server); err == nil {
-			host = u.Host
-			// Pin the scheme's default port so a server URL without one does not
-			// match other ports on the same machine.
-			if u.Port() == "" && u.Hostname() != "" {
-				host = net.JoinHostPort(u.Hostname(), defaultPort(u.Scheme))
-			}
-		}
-	}
+	host := headercmd.ScopeHost(cfg.Server)
 	base := http.DefaultClient.Transport
 	if base == nil {
 		base = http.DefaultTransport

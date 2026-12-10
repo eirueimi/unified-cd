@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/eirueimi/unified-cd/internal/headercmd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -181,10 +182,10 @@ func TestSameHost_PortAware(t *testing.T) {
 		su, _ := url.Parse(tc.server)
 		host := net.JoinHostPort(su.Hostname(), su.Port())
 		if su.Port() == "" {
-			host = net.JoinHostPort(su.Hostname(), defaultPort(su.Scheme))
+			host = headercmd.ScopeHost(tc.server)
 		}
 		ru, _ := url.Parse(tc.req)
-		if got := sameHost(ru, host); got != tc.want {
+		if got := headercmd.SameHost(ru, host); got != tc.want {
 			t.Errorf("server %s, request %s: sameHost = %v, want %v", tc.server, tc.req, got, tc.want)
 		}
 	}
