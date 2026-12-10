@@ -37,6 +37,12 @@ type Client struct {
 	// forceController is the agent's "objectTransfer: controller" setting:
 	// artifacts use the controller's streaming routes and never a presigned URL.
 	forceController bool
+	// ObjectsHTTP, when non-nil, is the HTTP client ObjectsFor gives to its
+	// objtransfer.Client. The host agent sets it so artifact and cache calls to
+	// the controller carry the configured headers while presigned object-store
+	// URLs, being another host, do not. It must not impose an overall timeout:
+	// an archive transfer can legitimately last long.
+	ObjectsHTTP *http.Client
 }
 
 // SetObjectTransferController makes every artifact and cache transfer made
@@ -59,6 +65,7 @@ func (c *Client) invalidateToken() {
 // archive must not be bound by this Client's 60s request timeout.
 func (c *Client) ObjectsFor(runID string) *objtransfer.Client {
 	return &objtransfer.Client{
+		HTTP:            c.ObjectsHTTP,
 		BaseURL:         c.base,
 		RunID:           runID,
 		Auth:            c.authorize,

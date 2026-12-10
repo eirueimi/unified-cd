@@ -751,3 +751,54 @@ Inside one job, the same rules fail with `spec.metrics...: metric "<name>" is de
 - `db`: the controller could not read or write gauge rows; check the controller log for `metrics: list custom gauges`, `metrics: list custom realtime gauges` and `metrics: apply custom gauge` warnings, and database health.
 
 Steps that were interrupted do not emit step-level metrics; that is not an error.
+
+## CLI header command errors
+
+**Symptom**
+
+`unified-cli` fails before or instead of reaching the controller when `headerCommands` is set in the CLI config file, with one of these (`X` is the header, `y` the command's first word):
+
+- `header X: command "y" failed: exit status N`
+- `header X: command "y" timed out after 30s`
+- `header X: command "y" produced empty output`
+- `header X: command "y" output contains a line break or NUL byte`
+- `header X: no server URL configured, refusing to send command-produced headers`
+- `headerCommands[N] (Header): prefix must not contain a line break or NUL byte` (config validation)
+
+**Cause**
+
+The command ran lazily on the first request that needed the value and failed. It exits non-zero (for example `gcloud` is not logged in), takes longer than `timeout` (default 30s), prints nothing, or prints more than one line (a progress message on stdout, a trailing line break inside the value). Arguments and output are never part of the error. The last message means no `server` is known (no `--server`, `UNIFIED_SERVER` or config `server`), so the CLI refuses to send a credential to a host it cannot identify; static `headers` still work.
+
+The CLI passes its own stdin to the command. A command that reads stdin (for example `echo $PAT | unified-cli login`, or the git credential helper) can consume the piped input and then fail or return nothing; prefer commands that do not read stdin (`gcloud` does not).
+
+**Fix**
+
+Run the command from the config file by hand and fix its output: stdout must be one non-empty line, with diagnostics on stderr (shown on your terminal). Raise `timeout` if the command is legitimately slow. Set `server`. On Windows write `["powershell", "-NoProfile", "-Command", "..."]` or `["cmd", "/c", "..."]` for a shell command; `["gcloud", ...]` works directly. See [CLI: Header commands](../reference/cli.md#header-commands).
+
+## A 401 from an authenticating proxy looks like a revoked unified-cd token
+
+**Symptom**
+
+A CLI command fails with `server: unauthorized` (or `401`) and you cannot tell whether the proxy in front of the controller (Google IAP, Cloudflare Access) or unified-cd rejected it.
+
+**Cause**
+
+Both answer 401. After a 401 the CLI re-runs the header commands and replays the request once, but only if the cached command value is older than 60 seconds; a fresher value is assumed good and the 401 is returned as it is. So a revoked unified-cd token costs at most one command run per minute, and a freshly minted but wrong proxy credential keeps failing without re-running the command.
+
+**Fix**
+
+Run the `headerCommands` command by hand and check the proxy accepts its output (for example `curl -H "Header: value" <server>/healthz`), and check the proxy's own logs for the rejected credential. If the proxy lets it through, the unified-cd token is the problem: run `unified-cli login` again.
+
+## `unified-cli login --browser` says `this server does not support browser login for the CLI` behind a proxy
+
+**Symptom**
+
+`unified-cli login --browser` fails with `this server does not support browser login for the CLI; upgrade the controller or use the device flow`, although the controller is current.
+
+**Cause**
+
+The CLI first asks the controller's browser-login start endpoint once, and treats a 401 or 404 as an old controller. When the controller sits behind IAP or another authenticating proxy and the proxy rejects the CLI's credential, the proxy's 401 is read the same way, so the message is misleading.
+
+**Fix**
+
+Check the `headerCommands` credential first (run the command by hand; look in the proxy logs). Once the proxy accepts the request, the same command works. See [Controller behind an authenticating proxy](../operator-manual/authenticating-proxy.md).

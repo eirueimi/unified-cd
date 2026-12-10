@@ -87,6 +87,10 @@ covers it.
 - [A host agent run fails with `host agent cannot run this pod`](agents-and-enrollment.md#a-host-agent-run-fails-with-host-agent-cannot-run-this-pod)
 - [A host agent is not claiming: `free disk space below minimum, skipping claim`](agents-and-enrollment.md#a-host-agent-is-not-claiming-free-disk-space-below-minimum-skipping-claim)
 
+- [A host agent refuses to start: `headerCommands[N] (Header): command "x" not found`](agents-and-enrollment.md#a-host-agent-refuses-to-start-headercommandsn-header-command-x-not-found)
+- [A host agent cannot reach the controller: `header X: command "y" failed`](agents-and-enrollment.md#a-host-agent-cannot-reach-the-controller-header-x-command-y-failed)
+- [A host agent gets 401 from the proxy and the log says nothing about the unified-cd token](agents-and-enrollment.md#a-host-agent-gets-401-from-the-proxy-and-the-log-says-nothing-about-the-unified-cd-token)
+
 **Controller and Database**
 
 - [`token name "env:..." is reserved`](controller-and-database.md#token-name-env-is-reserved)
@@ -109,3 +113,6 @@ covers it.
 - [Dev stack: controller container unhealthy, `vendor/modules.txt` errors](controller-and-database.md#dev-stack-controller-container-unhealthy-vendormodulestxt-errors)
 - [Local Kubernetes won't start (`kubelet is not healthy`)](controller-and-database.md#local-kubernetes-wont-start-kubelet-is-not-healthy)
 - [Schema drift (migration renumbering)](controller-and-database.md#schema-drift-migration-renumbering)
+- [CLI header command errors](controller-and-database.md#cli-header-command-errors)
+- [A 401 from an authenticating proxy looks like a revoked unified-cd token](controller-and-database.md#a-401-from-an-authenticating-proxy-looks-like-a-revoked-unified-cd-token)
+- [`unified-cli login --browser` says `this server does not support browser login for the CLI` behind a proxy](controller-and-database.md#unified-cli-login-browser-says-this-server-does-not-support-browser-login-for-the-cli-behind-a-proxy)

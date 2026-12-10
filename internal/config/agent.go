@@ -8,12 +8,14 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/eirueimi/unified-cd/internal/agentid"
+	"github.com/eirueimi/unified-cd/internal/headercmd"
 	"gopkg.in/yaml.v3"
 )
 
@@ -180,6 +182,15 @@ type AgentConfig struct {
 	// the GC only reclaims what an agent crash left behind; it is an explicit
 	// opt-in. Host-only.
 	WorkspaceRetentionDays int `yaml:"workspaceRetentionDays"`
+
+	// Headers are extra "Name: value" headers sent on every request to the
+	// controller (never to other hosts such as cloud metadata servers or
+	// presigned object-store URLs), for a controller behind an authenticating
+	// proxy. HeaderCommands run a command whose output becomes a header value
+	// (for example a Google IAP ID token). Host-only and file-only: no flag or
+	// env var, so a credential never lands in a process listing.
+	Headers        []string            `yaml:"headers"`
+	HeaderCommands []headercmd.Command `yaml:"headerCommands"`
 }
 
 // errVolumesKeyRemoved is returned for a host agent config file that still has
@@ -241,7 +252,35 @@ func LoadAgent(path string) (*AgentConfig, error) {
 	if err := dec.Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("parse agent config %s: %w", path, err)
 	}
+	if err := validateAgentHeaders(&cfg); err != nil {
+		return nil, fmt.Errorf("agent config %s: %w", path, err)
+	}
 	return &cfg, nil
+}
+
+// validateAgentHeaders checks the headers and headerCommands settings: static
+// headers parse and avoid reserved names, the command list is valid, and every
+// command's executable is on PATH, so a typo fails at startup instead of on the
+// first request.
+func validateAgentHeaders(cfg *AgentConfig) error {
+	static, err := headercmd.ParseStatic(cfg.Headers)
+	if err != nil {
+		return fmt.Errorf("headers: %w", err)
+	}
+	for _, h := range static {
+		if err := headercmd.ValidateStaticName(h.Name); err != nil {
+			return fmt.Errorf("headers: %w", err)
+		}
+	}
+	if err := headercmd.Validate(cfg.HeaderCommands); err != nil {
+		return err
+	}
+	for i, c := range cfg.HeaderCommands {
+		if _, err := exec.LookPath(c.Command[0]); err != nil {
+			return fmt.Errorf("headerCommands[%d] (%s): command %q not found", i, c.Header, c.Command[0])
+		}
+	}
+	return nil
 }
 
 // AgentEffective resolves the effective configuration from env vars and an
@@ -449,6 +488,8 @@ func AgentEffective(filePath string) (*AgentConfig, error) {
 	if file.WorkspaceRetentionDays != 0 {
 		eff.WorkspaceRetentionDays = file.WorkspaceRetentionDays
 	}
+	eff.Headers = file.Headers
+	eff.HeaderCommands = file.HeaderCommands
 	return eff, nil
 }
 

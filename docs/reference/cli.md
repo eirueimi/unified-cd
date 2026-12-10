@@ -1136,12 +1136,16 @@ Allowed calls are not written to the audit log; denied calls are.
 ## login
 
 Authenticate using OIDC (SSO) and save the token to the config file (the `--config`
-path when given; existing `headers` in the file are kept). The default is the device
+path when given; existing `headers` and `headerCommands` in the file are kept). The default is the device
 flow; `--browser` uses the controller's browser SSO instead.
 `--server` is required (or set `UNIFIED_SERVER`).
 Extra headers (`-H` / `--header`, `$UNIFIED_HEADER`, `headers` in the config file) are sent to the
 `--server` given to `login` (not to the server named in the config file) and never to the identity
 provider.
+`headerCommands` from the config file apply to `login` as well (see [Header commands](#header-commands)):
+the first request to the `--server` host and port runs the command, so a login through an
+authenticating proxy works. The command's output goes only to that host and port; an identity provider on
+a different host or port never receives it.
 For every command, extra headers go only to the server's host and port; a server URL
 without a port means the scheme's default port (443 for `https`, 80 for `http`), so
 another service on the same host and a different port never receives them.
@@ -1227,7 +1231,7 @@ unified-cli logout
 When a refresh token is stored and the server advertises a `revocation_endpoint`, the
 CLI asks the IdP to revoke it (directly, or through the controller for relayed and
 browser logins). It then clears `token`, `refreshToken`, `tokenExpiry`, `loginClient`
-and `loginRelay` from the config file and keeps `server` and `headers`. If the
+and `loginRelay` from the config file and keeps `server`, `headers` and `headerCommands`. If the
 revocation fails, it prints `warning: could not revoke the refresh token: <reason>` and
 still clears the local tokens. When a refresh token was stored but the server advertises
 no `revocation_endpoint`, it prints `warning: the identity provider has no revocation endpoint; the refresh token stays valid until it expires`.
@@ -1423,6 +1427,57 @@ They are written with mode `0600` and cleared by `logout`. The CLI takes a lock 
 this file.
 
 Override the path with `--config /path/to/config.yaml`.
+
+### Extra headers and header commands
+
+A controller behind an authenticating proxy (Google IAP, Cloudflare Access) needs a credential of
+its own on every request. Extra headers are set with `headers` in the config file, `-H` /
+`--header` and `$UNIFIED_HEADER` (fixed values), and with `headerCommands` (values produced by a
+command, config file only):
+
+```yaml
+server: https://unified-cd.example.com
+headers:
+  - "CF-Access-Client-Id: <id>.access"
+headerCommands:
+  - header: Proxy-Authorization
+    command: ["gcloud", "auth", "print-identity-token", "--audiences=<IAP OAuth client ID>"]
+    prefix: "Bearer "     # optional, prepended to the output
+    ttl: 10m              # optional, default 5m; used when the output is not a JWT
+    timeout: 30s          # optional, default 30s
+```
+
+#### Header commands
+
+| Field | Required | Meaning |
+|---|---|---|
+| `header` | yes | The header to set. Must be a valid header name, must not repeat in another entry, and must not be `Authorization`, `Host`, `Content-Length`, `Transfer-Encoding` or `Connection`. If a static `headers` entry has the same name, the command wins. |
+| `command` | yes | The program and its arguments, run directly with no shell. For a shell, write `["sh", "-c", "..."]` yourself, or on Windows `["powershell", "-NoProfile", "-Command", "..."]` or `["cmd", "/c", "..."]`. On Windows `gcloud` resolves to `gcloud.cmd` through PATHEXT, so `["gcloud", ...]` works directly. |
+| `prefix` | no | Prepended to the trimmed output, for example `"Bearer "`. Must not contain CR, LF or NUL. |
+| `ttl` | no | How long a non-JWT output is cached. Default `5m`; must not be negative, and 0 or unset uses the default. |
+| `timeout` | no | Maximum run time of the command. Default `30s`; must not be negative, and 0 or unset uses the default. |
+
+Rules:
+
+- The command runs lazily, on the first request to the server that needs the value, never at
+  startup. `--help`, `version` and other offline commands do not run it.
+- stdout is trimmed. It must be non-empty and contain no CR, LF or NUL. stdin is inherited: the CLI
+  passes its own stdin to the command, so a command that reads stdin can consume piped input (for
+  example `echo $PAT | unified-cli login`, or the git credential helper). Prefer commands that do not
+  read stdin; `gcloud` does not. A command such as `gcloud` can still prompt on a terminal, and stderr is passed through to your terminal.
+  stdout is never logged. A failure (non-zero exit, timeout, bad output) fails the request with an
+  error that names the header and the command's first word only, never its output.
+- If the output is a JWT, it is cached until 5 minutes before its `exp` (10 seconds before, if that is
+  already past), and at least 30 seconds. The JWT is decoded, not verified. Otherwise it is cached
+  for `ttl`. The cache is in memory for one process; nothing is written to disk.
+- Header values (static and command) go only to the server's host and port.
+- After a 401 the command is run again and the request is replayed once, but only if the cached
+  value is older than 60 seconds. A fresher value is assumed good and the 401 is returned as is.
+- `headerCommands` is config-file only; there is no flag or environment variable. The file holds
+  commands that mint credentials, so keep it private (`login` writes it with mode `0600`).
+
+See [Controller behind an authenticating proxy](../operator-manual/authenticating-proxy.md) for
+worked examples.
 
 **Agent runtime config** — an optional YAML file (e.g. `unified-agent.yaml`)
 passed to the `unified-cd-agent` binary with `-f`, hand-written by whoever

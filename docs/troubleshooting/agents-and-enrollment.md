@@ -541,3 +541,52 @@ If the agent fails at startup with `UNIFIED_AGENT_MIN_FREE_DISK: invalid minFree
 `--min-free-disk: ...`, or a `minFreeDisk` error from the config file), the value is malformed:
 use a percentage (`1%`), a size (`10GiB`), a byte count or `off`. See the [migration
 note](../operator-manual/migrations/2026-10-23-disk-gating-defaults.md).
+
+## A host agent refuses to start: `headerCommands[N] (Header): command "x" not found`
+
+**Symptom**
+
+The host agent exits at startup with `agent config <path>: headerCommands[N] (Header): command "x" not found` (for example `headerCommands[0] (X-Goog-Iap-Jwt-Assertion): command "gcloud" not found`). Other config errors from this feature read `headerCommands[N]: ...` (for example `duplicate header`, `... is reserved and cannot be configured`) or `headerCommands[N] (Header): prefix must not contain a line break or NUL byte`.
+
+**Cause**
+
+At startup the agent checks that the first word of every `headerCommands[].command` resolves to an executable on the agent's `PATH`. The agent's `PATH` is the one of its service (systemd unit, Windows service), which is often shorter than your login shell's. It does not start a half-working agent that could never reach the controller.
+
+**Fix**
+
+Install the tool for the account that runs the agent, give the command an absolute path (`["/usr/local/bin/gcloud", ...]`), or set `PATH` in the service environment. Restart the agent. See [Configuration: host agent](../reference/configuration.md) and [Controller behind an authenticating proxy](../operator-manual/authenticating-proxy.md).
+
+## A host agent cannot reach the controller: `header X: command "y" failed`
+
+**Symptom**
+
+The agent log shows one of these when it contacts the controller (it then retries with the normal backoff, and the command runs again on the next attempt), or the agent exits at startup on a first or cloud enrollment:
+
+- `header X: command "y" failed: exit status N`
+- `header X: command "y" timed out after 30s`
+- `header X: command "y" produced empty output`
+- `header X: command "y" output contains a line break or NUL byte`
+
+**Cause**
+
+The `headerCommands` command ran and failed. `X` is the header and `y` the command's first word only: arguments and output are never logged. Typical causes are an expired or missing credential for the account that runs the agent (for example `gcloud` not logged in), a command slower than its `timeout` (default 30s), a command that prints nothing, or one that prints more than one line (for example a progress message on stdout).
+
+**Fix**
+
+Run the same command by hand as the agent's OS user and fix what it prints: stdout must be exactly one line holding the credential, and diagnostics must go to stderr (the agent passes the command's stderr through to its own). Raise `timeout` if the command is legitimately slow, but keep it well below the 30 second identity-resolution budget on a first enrollment. A persistent failure on a first enrollment makes the agent exit, so run it under a supervisor.
+
+The same failure on the CLI is described in [CLI header command errors](controller-and-database.md#cli-header-command-errors).
+
+## A host agent gets 401 from the proxy and the log says nothing about the unified-cd token
+
+**Symptom**
+
+Agent requests fail with `401` although the agent's credential was not revoked, for example after the proxy's credential changed.
+
+**Cause**
+
+A `401` from an authenticating proxy looks the same as a `401` from the controller for a revoked unified-cd token. After a 401 the agent re-runs its header commands, and replays the request once, only if the cached command value is older than 60 seconds; a fresher value is assumed good, so a wrong credential is not re-minted more than once a minute.
+
+**Fix**
+
+Tell the two apart: run the `headerCommands` command by hand as the agent's user and check that the proxy accepts its output (for example with `curl -H "Header: value" <controller URL>/healthz`), and look in the proxy's own logs (for IAP, the request log shows the rejected credential). If the proxy lets the request through and the controller still answers 401, the unified-cd credential is the problem; see [Agent request returns `agent identity mismatch`](#agent-request-returns-agent-identity-mismatch) and re-enroll the agent.

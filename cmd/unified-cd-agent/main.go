@@ -177,6 +177,14 @@ func main() {
 		slog.Error("invalid --server", "error", err)
 		os.Exit(1)
 	}
+	// Headers and header commands are file-only settings (no flag or env var).
+	// The clients are built after the logger is installed so command failures
+	// are logged through it.
+	controllerHTTP, err := newControllerClients(*server, eff.Headers, eff.HeaderCommands, slog.Default())
+	if err != nil {
+		slog.Error("invalid headers / headerCommands", "error", err)
+		os.Exit(1)
+	}
 	resolvedWorkspaceDir, err := agent.ResolveWorkspaceDir(*workspaceDir)
 	if err != nil {
 		slog.Error("resolve workspace directory", "error", err)
@@ -257,7 +265,7 @@ func main() {
 		// agent ID and authorizes the labels, so both come from the source.
 		cloudSource, err := agent.NewCloudCredentialSource(agent.CloudCredentialSourceConfig{
 			Server: *server, Provider: *enrollmentProvider, Policy: *enrollmentPolicy, Audience: *enrollmentAudience,
-			Labels: labels, Capabilities: caps,
+			Labels: labels, Capabilities: caps, HTTPClient: controllerHTTP.API,
 		})
 		if err != nil {
 			resolveCancel()
@@ -271,12 +279,13 @@ func main() {
 		}
 		agentID = cloudSource.AgentID()
 		labels = cloudSource.Labels()
-		cli = agent.NewClientWithTokenSource(*server, cloudSource, nil)
+		cli = agent.NewClientWithTokenSource(*server, cloudSource, controllerHTTP.API)
 	} else {
 		source := agent.NewCredentialManager(agent.CredentialManagerConfig{
 			Server: *server, AgentID: *id, CredentialFile: *credentialFile, EnrollmentTokenFile: *enrollmentTokenFile, EnrollmentToken: tokenValue,
+			HTTPClient: controllerHTTP.API,
 		})
-		cli = agent.NewClientWithTokenSource(*server, source, nil)
+		cli = agent.NewClientWithTokenSource(*server, source, controllerHTTP.API)
 
 		// Resolve the effective agent ID before building the run loop. With --id
 		// set this is a no-op assertion; with --id omitted it is adopted from the
@@ -290,6 +299,7 @@ func main() {
 		}
 	}
 	resolveCancel()
+	cli.ObjectsHTTP = controllerHTTP.Objects
 	slog.Info("agent identity resolved", "agentId", agentID)
 
 	// First SIGINT/SIGTERM begins a graceful shutdown (drain in-flight runs up to

@@ -2,7 +2,9 @@
 
 This page covers what the controller does when it sits behind an Ingress, a load balancer or any
 other reverse proxy: where it takes the client address from, which limits it applies per client,
-and which headers and body sizes the proxy has to pass through.
+and which headers and body sizes the proxy has to pass through. If the proxy authenticates every
+request itself (Google IAP, Cloudflare Access, an ALB), see
+[Controller behind an authenticating proxy](authenticating-proxy.md).
 
 ## Client address and trusted proxies
 

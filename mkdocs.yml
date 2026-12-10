@@ -128,6 +128,7 @@ nav:
       - High Availability: operator-manual/high-availability.md
       - Operations and Backup: operator-manual/operations.md
       - Reverse Proxy and Request Limits: operator-manual/reverse-proxy.md
+      - Controller Behind an Authenticating Proxy: operator-manual/authenticating-proxy.md
       - Audit Log: operator-manual/audit.md
       - Migrations:
           - ID-Scoped Agent Credentials: operator-manual/migrations/agent-id-scoped-credentials.md
