@@ -21,8 +21,7 @@ and do not support these settings.
 Per Google's [programmatic authentication guide](https://docs.cloud.google.com/iap/docs/authentication-howto),
 the OpenID Connect (ID) token goes in the `Authorization` or the `Proxy-Authorization` header as a
 Bearer token. unified-cd uses `Authorization` for its own token, so use `Proxy-Authorization`.
-The token's audience is the OAuth client ID of the IAP-protected resource (the client ID shown on
-the Google Cloud console credentials page).
+The token's audience is the OAuth client ID of the IAP-protected resource.
 
 ```yaml
 # CLI config file (~/.config/unified-cd/config.yaml) or agent config file
@@ -36,8 +35,7 @@ headerCommands:
 ```
 
 - The caller (the person or the agent's identity) needs permission to impersonate that service
-  account, and the service account needs access to the IAP-secured resource. On a Google Cloud VM
-  you can instead run the command as the VM's own service account with no impersonation.
+  account, and the service account needs access to the IAP-secured resource.
 - The `gcloud auth print-identity-token` reference documents `--audiences` ("Intended recipient of
   the token", one value only) and `--impersonate-service-account`
   ([reference](https://docs.cloud.google.com/sdk/gcloud/reference/auth/print-identity-token)).
@@ -75,20 +73,17 @@ headerCommands:
     ttl: 30m
 ```
 
-Note that cloudflared exits non-zero if there is no login for the application; run
-`cloudflared access login` first. The `ttl` applies only if the output is not a JWT that carries
-`exp`; Access application tokens are JWTs, so their `exp` is used when present.
+Run `cloudflared access login <url>` first. If the output is a JWT with an `exp` claim, that expiry
+is used; otherwise the value is cached for `ttl`.
 
 ## AWS Application Load Balancer
 
-The ALB `authenticate-oidc` action cannot serve CLI or agent clients. It is a browser flow that
-redirects to the identity provider and keeps a session cookie, and a client has no bearer token it
-can present to it. unified-cd has its own authentication, so the usual choices are:
+The ALB `authenticate-oidc` action is an interactive browser sign-in, so it is not suitable for CLI
+or agent clients, which have no browser session to present. unified-cd has its own authentication, so the usual choices are:
 
 - Exclude the API from the ALB authentication rule: add a higher-priority listener rule for
   `/api/*` (and `/webhook/*` if you use webhooks) that forwards without `authenticate-oidc`, and keep
-  the rule on the Web UI paths if you want it there. Without this, the CLI and agents receive a
-  redirect instead of the API.
+  the rule on the Web UI paths if you want it there.
 - Or use the ALB's own JWT verification. AWS documents a `jwt-validation` listener action that
   verifies a token supplied by the client (issuer and `exp` required, RS256 only, a JWKS endpoint
   you configure); see
@@ -115,7 +110,10 @@ can present to it. unified-cd has its own authentication, so the usual choices a
   older than 60 seconds. A 401 from the proxy cannot be told apart from a revoked unified-cd token, so
   this bounds the cost: a revoked token costs at most one command run per minute, not one per
   request.
-- The command must be quick. In the agent, identity resolution at startup has a 30 second budget
-  that includes the first run, so set `timeout` well below it (for example `10s`). A command that
-  is too slow makes the agent exit; run the agent under a supervisor that restarts it. A missing
+- The command must be quick. In the agent, identity resolution at startup has a 30 second budget.
+  The first command run counts against it only on a first enrollment (enrollment token) or cloud
+  enrollment; with a persisted credential, startup makes no network call. A command that is too
+  slow in those cases makes the agent exit; a slow command later goes through the normal retry.
+  Keep the command fast, set `timeout` well below 30s (for example `10s`), and run the agent under a
+  supervisor that restarts it. A missing
   executable fails startup with `headerCommands[N] (Header): command "x" not found`.

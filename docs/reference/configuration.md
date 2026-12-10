@@ -566,9 +566,11 @@ sidecar do not support them.
   receive them too. They are never exposed to job steps.
 - At startup the agent checks that each command's executable exists. If it does not, the agent
   refuses to start with `headerCommands[N] (Header): command "x" not found`.
-- Identity resolution at startup has a 30 second budget that includes the first header command run.
-  Keep the command fast and set `timeout` well below 30s (for example `10s`). If the command is
-  too slow the agent exits, so run it under a supervisor (systemd, a service manager) that restarts it.
+- Identity resolution at startup has a 30 second budget. The first header command run counts against
+  it only on a first enrollment (enrollment token) or cloud enrollment; with a persisted credential,
+  startup makes no network call. Keep the command fast and set `timeout` well below 30s (for example
+  `10s`). If it is too slow in those cases the agent exits, so run it under a supervisor (systemd, a
+  service manager) that restarts it. A slow command later goes through the normal retry.
 - Later, when a command fails, the agent treats it like an unreachable controller: normal
   retry and backoff, and the command runs again on the next attempt. After a 401 the command is
   re-run only if its value is older than 60 seconds, and the request is replayed once.

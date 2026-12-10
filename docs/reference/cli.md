@@ -1454,8 +1454,8 @@ headerCommands:
 | `header` | yes | The header to set. Must be a valid header name, must not repeat in another entry, and must not be `Authorization`, `Host`, `Content-Length`, `Transfer-Encoding` or `Connection`. If a static `headers` entry has the same name, the command wins. |
 | `command` | yes | The program and its arguments, run directly with no shell. For a shell, write `["sh", "-c", "..."]` yourself. |
 | `prefix` | no | Prepended to the trimmed output, for example `"Bearer "`. |
-| `ttl` | no | How long a non-JWT output is cached. Default `5m`, must be positive. |
-| `timeout` | no | Maximum run time of the command. Default `30s`, must be positive. |
+| `ttl` | no | How long a non-JWT output is cached. Default `5m`; must not be negative, and 0 or unset uses the default. |
+| `timeout` | no | Maximum run time of the command. Default `30s`; must not be negative, and 0 or unset uses the default. |
 
 Rules:
 

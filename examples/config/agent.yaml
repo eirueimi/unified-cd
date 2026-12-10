@@ -32,7 +32,7 @@ enrollmentTokenFile: /var/lib/unified-cd-agent/enrollment.token
 #     command: ["gcloud", "auth", "print-identity-token", "--audiences=<IAP OAuth client ID>"]
 #     prefix: "Bearer "
 #     ttl: 10m
-#     timeout: 10s                 # keep well under 30s: startup identity resolution has a 30s budget
+#     timeout: 10s                 # keep well under 30s (startup enrollment has a 30s budget)
 labels:
   - kind:linux
   - env:prod
