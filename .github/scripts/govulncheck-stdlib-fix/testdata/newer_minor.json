@@ -1,0 +1,2 @@
+{"finding":{"osv":"GO-2026-0006","fixed_version":"v1.27.1","trace":[{"module":"stdlib","version":"v1.26.11","package":"net","function":"Dial"}]}}
+{"finding":{"osv":"GO-2026-0007","trace":[{"module":"toolchain","version":"v1.26.11","package":"net","function":"Dial"}]}}

@@ -1,0 +1,9 @@
+{"config":{"protocol_version":"v1.0.0","scanner_name":"govulncheck","scanner_version":"v1.1.4","go_version":"go1.26.11","scan_level":"symbol"}}
+{"progress":{"message":"Scanning your code..."}}
+{"osv":{"id":"GO-2026-0001","summary":"stdlib one"}}
+{"osv":{"id":"GO-2026-0002","summary":"stdlib two"}}
+{"finding":{"osv":"GO-2026-0001","fixed_version":"v1.26.12","trace":[{"module":"stdlib","version":"v1.26.11","package":"net/http","function":"Serve"}]}}
+{"finding":{"osv":"GO-2026-0002","fixed_version":"v1.26.13","trace":[{"module":"stdlib","version":"v1.26.11","package":"crypto/tls","function":"Dial","position":{"filename":"x.go","line":1}}]}}
+{"finding":{"osv":"GO-2026-0003","fixed_version":"v1.9.9","trace":[{"module":"example.com/dep","version":"v1.0.0","package":"example.com/dep","function":"Do"}]}}
+{"finding":{"osv":"GO-2026-0004","fixed_version":"v1.26.20","trace":[{"module":"stdlib","version":"v1.26.11","package":"os"}]}}
+{"finding":{"osv":"GO-2026-0005","fixed_version":"v1.26.20","trace":[{"module":"stdlib","version":"v1.26.11"}]}}

@@ -8,7 +8,10 @@
 #
 # Not covered here:
 # - The Go toolchain and standard library (the go directive in go.mod):
-#   .github/workflows/vulncheck.yml runs govulncheck daily and opens an issue.
+#   .github/workflows/vulncheck.yml runs govulncheck daily. For a fix within the
+#   current Go minor line it opens a pull request that raises go.mod and the
+#   golang: tags in docker/*.Dockerfile (its CI is started with workflow_dispatch,
+#   and the checks appear on the head commit); anything else becomes an issue.
 # - Container base images in docker/*.Dockerfile: Dependabot has no security
 #   updates for the docker ecosystem.
 version: 2

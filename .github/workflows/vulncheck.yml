@@ -4,15 +4,28 @@ name: govulncheck
 # reach, including ones in the Go standard library, which Dependabot does not
 # cover. Test-only helpers (for example the Docker client the store tests use)
 # are out of scope, so an unfixable advisory there does not keep this red. Runs on
-# changes to the module files and daily. A scheduled run that finds something
-# opens (or comments on) one issue labelled "govulncheck".
+# changes to the module files and daily.
+#
+# Only the scheduled and manually dispatched runs act on a finding (the "remediate"
+# job); push and pull request runs just pass or fail:
+# - A reachable standard library vulnerability with a fix in the current Go minor
+#   line (for example 1.26.11 -> 1.26.12) gets a pull request on the branch
+#   govulncheck/go<version> that raises the go directive in go.mod and the golang:
+#   tags in docker/*.Dockerfile. The branch name is deterministic, so a branch that
+#   already exists is left alone. Pull requests created with GITHUB_TOKEN do not
+#   start pull_request workflows, so this job starts ci.yml on the branch with
+#   workflow_dispatch; those checks appear on the head commit of the pull request.
+# - Anything the pull request cannot fix (a module outside the standard library,
+#   which Dependabot handles, a vulnerability with no fix, or a fix only in a newer
+#   minor line) opens, or comments on, one issue labelled "govulncheck".
+# The JSON parsing lives in .github/scripts/govulncheck-stdlib-fix.
 
 on:
   push:
     branches: [main]
-    paths: [go.mod, go.sum, .github/workflows/vulncheck.yml]
+    paths: [go.mod, go.sum, .github/workflows/vulncheck.yml, .github/scripts/govulncheck-stdlib-fix/**]
   pull_request:
-    paths: [go.mod, go.sum, .github/workflows/vulncheck.yml]
+    paths: [go.mod, go.sum, .github/workflows/vulncheck.yml, .github/scripts/govulncheck-stdlib-fix/**]
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
@@ -26,7 +39,31 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: actions/setup-go@v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Test the stdlib fix parser
+        run: go test ./.github/scripts/govulncheck-stdlib-fix/
+      - name: Run govulncheck
+        run: |
+          set -o pipefail
+          go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./cmd/... | tee govulncheck.txt
+
+  remediate:
+    name: Open a fix pull request or issue
+    needs: govulncheck
+    if: always() && needs.govulncheck.result == 'failure' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
       issues: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4.4.0
       - uses: actions/setup-go@v5.6.0
@@ -34,18 +71,86 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Run govulncheck
-        id: scan
         run: |
-          set -o pipefail
-          go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./cmd/... | tee govulncheck.txt
-      - name: Open or update the issue
-        if: failure() && steps.scan.outcome == 'failure' && github.event_name == 'schedule'
+          go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./cmd/... | tee govulncheck.txt || true
+          go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 -format json ./cmd/... > govulncheck.json
+      - name: Decide on a Go patch bump
+        id: plan
+        run: |
+          go run ./.github/scripts/govulncheck-stdlib-fix -current "$(go list -m -f '{{.GoVersion}}')" < govulncheck.json | tee -a "$GITHUB_OUTPUT"
+      - name: Prepare the Go bump branch
+        id: branch
+        if: steps.plan.outputs.target != ''
         env:
-          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ steps.plan.outputs.target }}
+        run: |
+          branch="govulncheck/go${TARGET}"
+          echo "name=${branch}" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            echo "Branch ${branch} already exists; nothing new to open."
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git switch -c "$branch"
+          go mod edit -go="$TARGET"
+          sed -i -E "s#golang:[0-9]+\.[0-9]+\.[0-9]+-alpine#golang:${TARGET}-alpine#" docker/*.Dockerfile
+          sed -i -E "s#requires Go [0-9]+\.[0-9]+\.[0-9]+\+#requires Go ${TARGET}+#" README.md
+          echo "created=true" >> "$GITHUB_OUTPUT"
+      - name: Set up the new Go version
+        if: steps.branch.outputs.created == 'true'
+        uses: actions/setup-go@v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: Build with the new Go version
+        if: steps.branch.outputs.created == 'true'
+        run: |
+          go version
+          go build ./...
+      - name: Push the branch and open the pull request
+        if: steps.branch.outputs.created == 'true'
+        env:
+          TARGET: ${{ steps.plan.outputs.target }}
+          IDS: ${{ steps.plan.outputs.ids }}
+          BRANCH: ${{ steps.branch.outputs.name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add go.mod docker README.md
+          git commit -m "fix(deps): bump Go to ${TARGET} for standard library vulnerabilities"
+          git push origin "$BRANCH"
+          gh label create dependencies --color 0366D6 2>/dev/null || true
+          gh label create security --color B60205 2>/dev/null || true
+          {
+            echo "Raises Go to ${TARGET} (the go directive in go.mod, the golang: tags in docker/*.Dockerfile and the version in README.md)."
+            echo "The scheduled govulncheck run found reachable standard library vulnerabilities that this release fixes:"
+            echo
+            for id in ${IDS//,/ }; do
+              echo "- [${id}](https://pkg.go.dev/vuln/${id})"
+            done
+            echo
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            echo
+            echo "Pull requests created with GITHUB_TOKEN do not start pull_request workflows, so CI was started on this branch with workflow_dispatch. Its checks appear on the head commit of this pull request."
+            echo
+            echo '<details><summary>govulncheck output</summary>'
+            echo
+            echo '```'
+            head -c 60000 govulncheck.txt
+            echo '```'
+            echo
+            echo '</details>'
+          } > pr-body.md
+          gh pr create --base main --head "$BRANCH" \
+            --title "fix(deps): bump Go to ${TARGET} for standard library vulnerabilities" \
+            --label dependencies --label security \
+            --body-file pr-body.md
+          gh workflow run ci.yml --ref "$BRANCH"
+      - name: Open or update the issue
+        if: steps.plan.outputs.remaining == 'true'
         run: |
           gh label create govulncheck --color B60205 --description "Found by the scheduled govulncheck run" 2>/dev/null || true
           {
-            echo "The scheduled govulncheck run found vulnerabilities reachable from this module."
+            echo "The scheduled govulncheck run found vulnerabilities reachable from this module that an automatic Go patch bump does not fix."
             echo
             echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo
@@ -53,7 +158,7 @@ jobs:
             head -c 60000 govulncheck.txt
             echo '```'
             echo
-            echo "A vulnerability in the standard library is fixed by raising the go directive (toolchain) in go.mod."
+            echo "A vulnerability in a module outside the standard library is normally fixed by a Dependabot security update. A standard library vulnerability whose fix is only in a newer Go minor line, or that has no fix yet, needs a manual change to the go directive in go.mod and the golang: tags in docker/*.Dockerfile."
           } > body.md
           number=$(gh issue list --label govulncheck --state open --json number --jq '.[0].number')
           if [ -n "$number" ]; then
