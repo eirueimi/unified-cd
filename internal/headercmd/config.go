@@ -46,6 +46,30 @@ func ValidateStaticName(name string) error {
 	return nil
 }
 
+// ParseStatic turns "Name: Value" strings into Static headers. The value keeps
+// everything after the FIRST colon (so tokens containing ':' survive), with one
+// optional leading space trimmed. Blank entries are skipped; a line with no
+// colon, or an empty name, is an error. It does not check reserved names; use
+// ValidateStaticName for that.
+func ParseStatic(raw []string) ([]Static, error) {
+	var out []Static
+	for _, h := range raw {
+		if strings.TrimSpace(h) == "" {
+			continue
+		}
+		i := strings.IndexByte(h, ':')
+		if i < 0 {
+			return nil, fmt.Errorf("invalid header %q: want \"Key: Value\"", h)
+		}
+		name := strings.TrimSpace(h[:i])
+		if name == "" {
+			return nil, fmt.Errorf("invalid header %q: empty key", h)
+		}
+		out = append(out, Static{Name: name, Value: strings.TrimPrefix(h[i+1:], " ")})
+	}
+	return out, nil
+}
+
 // Validate checks a headerCommands list.
 func Validate(cmds []Command) error {
 	seen := map[string]bool{}

@@ -10,10 +10,14 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/eirueimi/unified-cd/internal/artifact"
+	"github.com/eirueimi/unified-cd/internal/headercmd"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -443,4 +447,98 @@ func TestClient_Heartbeat_204ReturnsNilResponse(t *testing.T) {
 	got, err := c.Heartbeat(t.Context(), "a1", &api.HeartbeatRequest{ActiveRunIDs: []string{}})
 	require.NoError(t, err)
 	assert.Nil(t, got)
+}
+
+// headerTestController records the header "X-Proxy" of every request it sees.
+type headerTestController struct {
+	srv  *httptest.Server
+	mu   sync.Mutex
+	seen map[string]string // "METHOD path" -> X-Proxy value
+}
+
+func newHeaderTestServer(t *testing.T, h http.HandlerFunc) (*httptest.Server, *headerTestController) {
+	t.Helper()
+	rec := &headerTestController{seen: map[string]string{}}
+	rec.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec.mu.Lock()
+		rec.seen[r.Method+" "+r.URL.Path] = r.Header.Get("X-Proxy")
+		rec.mu.Unlock()
+		h(w, r)
+	}))
+	t.Cleanup(rec.srv.Close)
+	return rec.srv, rec
+}
+
+func (r *headerTestController) header(key string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.seen[key]
+	return v, ok
+}
+
+func headerTestSetup(t *testing.T, static []headercmd.Static) (*Client, *headerTestController, *headerTestController) {
+	t.Helper()
+	store, storeRec := newHeaderTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("ETag", `"e"`)
+	})
+	ctrl, ctrlRec := newHeaderTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/objects/presign") {
+			_ = json.NewEncoder(w).Encode(api.PresignResponse{
+				Mode:    api.ObjectModeDirect,
+				Request: &api.PresignedRequest{Method: http.MethodPut, URL: store.URL + "/blob/x"},
+			})
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+	rt := headercmd.NewTransport(http.DefaultTransport.(*http.Transport).Clone(), ctrl.URL, static, nil)
+	c := NewClientWithTokenSource(ctrl.URL, staticTokenSource("tok"), &http.Client{Timeout: 60 * time.Second, Transport: rt})
+	c.ObjectsHTTP = &http.Client{Transport: rt}
+	return c, ctrlRec, storeRec
+}
+
+func TestClient_HeaderCommandReachesController(t *testing.T) {
+	c, ctrl, store := headerTestSetup(t, []headercmd.Static{{Name: "X-Proxy", Value: "iap-token"}})
+
+	_, err := c.Claim(t.Context(), "agent-1", "1s", nil, api.ClaimRequest{})
+	require.NoError(t, err)
+	v, ok := ctrl.header("POST /api/v1/agents/agent-1/claim")
+	require.True(t, ok)
+	assert.Equal(t, "iap-token", v)
+
+	// The presign call goes to the controller and carries the header; the PUT to
+	// the presigned URL on another host does not.
+	require.NoError(t, putTestArtifact(t, c))
+	v, ok = ctrl.header("POST /api/v1/runs/run-1/objects/presign")
+	require.True(t, ok, "presign request reached the controller")
+	assert.Equal(t, "iap-token", v)
+	v, ok = store.header("PUT /blob/x")
+	require.True(t, ok, "upload reached the object store")
+	assert.Empty(t, v, "presigned URL must not receive the configured header")
+}
+
+func TestClient_NoHeadersConfiguredUnchanged(t *testing.T) {
+	c, ctrl, store := headerTestSetup(t, nil)
+
+	_, err := c.Claim(t.Context(), "agent-1", "1s", nil, api.ClaimRequest{})
+	require.NoError(t, err)
+	require.NoError(t, putTestArtifact(t, c))
+
+	for _, rec := range []*headerTestController{ctrl, store} {
+		rec.mu.Lock()
+		assert.NotEmpty(t, rec.seen)
+		for k, v := range rec.seen {
+			assert.Empty(t, v, k)
+		}
+		rec.mu.Unlock()
+	}
+}
+
+func putTestArtifact(t *testing.T, c *Client) error {
+	t.Helper()
+	key, err := artifact.ArtifactKey("run-1", "a")
+	require.NoError(t, err)
+	return c.ObjectsFor("run-1").Artifacts().Put(t.Context(), key, strings.NewReader("data"), 4)
 }

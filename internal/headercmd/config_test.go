@@ -1,6 +1,7 @@
 package headercmd
 
 import (
+	"reflect"
 	"testing"
 	"time"
 )
@@ -42,5 +43,31 @@ func TestValidateStaticName(t *testing.T) {
 	}
 	if err := ValidateStaticName("CF-Access-Client-Id"); err != nil {
 		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestParseStatic(t *testing.T) {
+	got, err := ParseStatic([]string{
+		"Proxy-Authorization: Bearer abc.def:ghi", // value keeps colons
+		"X-Empty:",     // empty value ok
+		"  ",           // blank skipped
+		"X-No-Space:v", // no space after colon
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Static{
+		{"Proxy-Authorization", "Bearer abc.def:ghi"},
+		{"X-Empty", ""},
+		{"X-No-Space", "v"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	if _, err := ParseStatic([]string{"no-colon"}); err == nil {
+		t.Error("want error for a line without a colon")
+	}
+	if _, err := ParseStatic([]string{": novalue-key"}); err == nil {
+		t.Error("want error for an empty name")
 	}
 }

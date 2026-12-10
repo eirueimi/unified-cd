@@ -21,25 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestParseHeaders(t *testing.T) {
-	kvs, err := parseHeaders([]string{
-		"Proxy-Authorization: Bearer abc.def:ghi", // value keeps colons
-		"X-Empty:",     // empty value ok
-		"  ",           // blank skipped
-		"X-No-Space:v", // no space after colon
-	})
-	require.NoError(t, err)
-	require.Len(t, kvs, 3)
-	assert.Equal(t, headerKV{"Proxy-Authorization", "Bearer abc.def:ghi"}, kvs[0])
-	assert.Equal(t, headerKV{"X-Empty", ""}, kvs[1])
-	assert.Equal(t, headerKV{"X-No-Space", "v"}, kvs[2])
-
-	_, err = parseHeaders([]string{"no-colon"})
-	assert.Error(t, err)
-	_, err = parseHeaders([]string{": novalue-key"})
-	assert.Error(t, err)
-}
-
 // recordRT records the last request it saw and returns 204.
 type recordRT struct{ last *http.Request }
 

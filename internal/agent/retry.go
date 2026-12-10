@@ -65,3 +65,43 @@ func retryUntilSuccess(ctx context.Context, fn func(ctx context.Context) error) 
 func RetryUntilSuccess(ctx context.Context, fn func(ctx context.Context) error) {
 	retryUntilSuccess(ctx, fn)
 }
+
+// fetchSecretsAttempts bounds fetchSecretsWithRetry.
+const fetchSecretsAttempts = 4
+
+// fetchSecretsWithRetry is Client.FetchSecrets with a bounded retry for
+// transient failures (a transport error or a 5xx answer, for example a proxy
+// in front of the controller dropping a connection). Without it a single blip
+// fails the whole run before it starts. A 4xx answer, such as a missing
+// secret, is permanent and returned at once. The read is idempotent, so
+// repeating it is safe. Backoff starts at RetryInitialWait and doubles, capped
+// at RetryMaxWait.
+func fetchSecretsWithRetry(ctx context.Context, c *Client, agentID, runID string, names []string) (map[string]string, error) {
+	wait := RetryInitialWait
+	for attempt := 1; ; attempt++ {
+		secrets, err := c.FetchSecrets(ctx, agentID, runID, names)
+		if err == nil {
+			return secrets, nil
+		}
+		var httpErr *HTTPError
+		if errors.As(err, &httpErr) && httpErr.StatusCode < 500 {
+			return nil, err
+		}
+		var credentialErr *credentialRequestError
+		if errors.As(err, &credentialErr) && !credentialErr.retryable {
+			return nil, err
+		}
+		if attempt >= fetchSecretsAttempts || ctx.Err() != nil {
+			return nil, err
+		}
+		slog.Warn("fetch secrets failed; retrying", "runId", runID, "attempt", attempt, "error", err, "nextWait", wait)
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(wait):
+		}
+		if wait < RetryMaxWait {
+			wait *= 2
+		}
+	}
+}

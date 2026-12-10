@@ -341,7 +341,7 @@ func RunClaim(ctx context.Context, client *Client, agentID string, c api.ClaimRe
 	// Fetch the secrets needed for this Run and build the masker
 	var masker *secrets.Masker
 	if len(c.SecretsNeeded) > 0 {
-		secretValues, err := client.FetchSecrets(ctx, agentID, c.RunID, c.SecretsNeeded)
+		secretValues, err := fetchSecretsWithRetry(ctx, client, agentID, c.RunID, c.SecretsNeeded)
 		if err != nil {
 			// Continuing with an empty map would run every step as though its
 			// secrets were configured but empty — e.g. `curl -H "Authorization:
