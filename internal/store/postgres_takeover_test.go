@@ -124,7 +124,7 @@ func TestTakeoverRun_SameGroupWinsOnce(t *testing.T) {
 	var oks int
 	var winner string
 	for _, a := range []string{"k2", "k3"} {
-		epoch, ok, err := pg.TakeoverRun(ctx, id, a)
+		epoch, ok, err := pg.TakeoverRun(ctx, id, a, nil)
 		require.NoError(t, err)
 		if ok {
 			oks++
@@ -156,7 +156,7 @@ func TestTakeoverRun_ClaimedAtUnchanged(t *testing.T) {
 	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT claimed_at FROM runs WHERE id=$1`, id).Scan(&before))
 	_, err := pg.MarkRunAwaitingTakeover(ctx, id)
 	require.NoError(t, err)
-	_, ok, err := pg.TakeoverRun(ctx, id, "k2")
+	_, ok, err := pg.TakeoverRun(ctx, id, "k2", nil)
 	require.NoError(t, err)
 	require.True(t, ok)
 	var after time.Time
@@ -171,7 +171,7 @@ func TestTakeoverRun_OtherGroupRefused(t *testing.T) {
 	addDurableAgent(t, pg, "h1", "H")
 	_, err := pg.MarkRunAwaitingTakeover(ctx, id)
 	require.NoError(t, err)
-	_, ok, err := pg.TakeoverRun(ctx, id, "h1")
+	_, ok, err := pg.TakeoverRun(ctx, id, "h1", nil)
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
@@ -181,7 +181,7 @@ func TestTakeoverRun_NotAwaitingRefused(t *testing.T) {
 	ctx := context.Background()
 	id := durableRun(t, pg, "j1", "k1", "G", false)
 	addDurableAgent(t, pg, "k2", "G")
-	_, ok, err := pg.TakeoverRun(ctx, id, "k2")
+	_, ok, err := pg.TakeoverRun(ctx, id, "k2", nil)
 	require.NoError(t, err)
 	assert.False(t, ok)
 }
@@ -196,15 +196,16 @@ func TestListOrphanedRuns_FiltersGroupAndKind(t *testing.T) {
 		_, err := pg.MarkRunAwaitingTakeover(ctx, id)
 		require.NoError(t, err)
 	}
+	addDurableAgent(t, pg, "kz", "G")
 
-	refs, err := pg.ListOrphanedRuns(ctx, "G", false, 10)
+	refs, err := pg.ListOrphanedRuns(ctx, "kz", nil, false, 10)
 	require.NoError(t, err)
 	require.Len(t, refs, 1)
 	assert.Equal(t, a, refs[0].ID)
 	assert.False(t, refs[0].Detached)
 	assert.False(t, refs[0].TakeoverAfter.IsZero())
 
-	refs, err = pg.ListOrphanedRuns(ctx, "G", true, 10)
+	refs, err = pg.ListOrphanedRuns(ctx, "kz", nil, true, 10)
 	require.NoError(t, err)
 	require.Len(t, refs, 1)
 	assert.Equal(t, b, refs[0].ID)
@@ -224,4 +225,79 @@ func TestListExpiredTakeovers(t *testing.T) {
 	ids, err := pg.ListExpiredTakeovers(ctx, 10*time.Minute)
 	require.NoError(t, err)
 	assert.Equal(t, []string{old}, ids)
+}
+
+// durableRunWith is durableRun for a run with the given agent selector and
+// required capabilities, claimed by agentID with the given labels.
+func durableRunWith(t *testing.T, pg *Postgres, job, agentID, group string, selector, caps, agentLabels []string) string {
+	t.Helper()
+	ctx := context.Background()
+	_, err := pg.UpsertJob(ctx, job, "unified-cd/v1", []byte(`{}`), JobMeta{})
+	require.NoError(t, err)
+	run, err := pg.CreateRun(ctx, job, nil, []byte(`{}`), selector, caps, "", "", RunOrigin{})
+	require.NoError(t, err)
+	_, err = pg.TransitionPendingToQueued(ctx, 10)
+	require.NoError(t, err)
+	addDurableAgent(t, pg, agentID, group)
+	claimed, err := pg.ClaimNextRun(ctx, agentID, agentLabels, nil)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	require.Equal(t, run.ID, claimed.ID)
+	require.True(t, claimed.Durable)
+	return run.ID
+}
+
+// A takeover applies the claim's eligibility predicate: an agent of the same
+// group whose authorized labels do not satisfy the run's selector, or that
+// lacks a required capability, can neither list nor take the run over.
+func TestTakeoverRun_AppliesClaimEligibility(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	id := durableRunWith(t, pg, "j1", "k1", "G", []string{"env:prod"}, []string{"pod"}, []string{"env:prod"})
+	_, err := pg.MarkRunAwaitingTakeover(ctx, id)
+	require.NoError(t, err)
+
+	addDurableAgent(t, pg, "wrong-labels", "G")
+	refs, err := pg.ListOrphanedRuns(ctx, "wrong-labels", []string{"env:pr"}, false, 10)
+	require.NoError(t, err)
+	assert.Empty(t, refs, "an agent outside the run's labels must not see it")
+	_, ok, err := pg.TakeoverRun(ctx, id, "wrong-labels", []string{"env:pr"})
+	require.NoError(t, err)
+	assert.False(t, ok, "an agent outside the run's labels must not take it over")
+
+	require.NoError(t, pg.UpsertAgent(ctx, "no-pod", "h", "linux", "dev", nil, []string{"container", "durable"}, nil, nil))
+	require.NoError(t, pg.SetAgentTakeoverGroup(ctx, "no-pod", "G"))
+	refs, err = pg.ListOrphanedRuns(ctx, "no-pod", []string{"env:prod"}, false, 10)
+	require.NoError(t, err)
+	assert.Empty(t, refs, "an agent lacking a required capability must not see it")
+	_, ok, err = pg.TakeoverRun(ctx, id, "no-pod", []string{"env:prod"})
+	require.NoError(t, err)
+	assert.False(t, ok, "an agent lacking a required capability must not take it over")
+
+	addDurableAgent(t, pg, "good", "G")
+	refs, err = pg.ListOrphanedRuns(ctx, "good", []string{"env:prod", "x"}, false, 10)
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	_, ok, err = pg.TakeoverRun(ctx, id, "good", []string{"env:prod", "x"})
+	require.NoError(t, err)
+	assert.True(t, ok)
+}
+
+// The run's own owner neither lists nor takes over its own run.
+func TestTakeoverRun_SelfRefused(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	id := durableRun(t, pg, "j1", "k1", "G", false)
+	_, err := pg.MarkRunAwaitingTakeover(ctx, id)
+	require.NoError(t, err)
+	refs, err := pg.ListOrphanedRuns(ctx, "k1", nil, false, 10)
+	require.NoError(t, err)
+	assert.Empty(t, refs)
+	_, ok, err := pg.TakeoverRun(ctx, id, "k1", nil)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	got, err := pg.GetRun(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, 0, got.ClaimEpoch)
+	assert.NotNil(t, got.TakeoverAfter)
 }

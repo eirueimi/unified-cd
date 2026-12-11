@@ -485,7 +485,8 @@ takeover* (the run stays `Running`, its steps and locks untouched) and logs
 WARN stuck-run reaper: durable run awaits takeover (agent lost) runId=...
 ```
 
-Agents of the run's group poll for such runs every 10s (`orphanPollInterval`) and take one over
+Agents of the run's group that could have claimed the run (the same label and capability check as a
+claim) poll for such runs every 10s (`orphanPollInterval`) and take one over
 when they have a free slot (`409` for the agents that lose the race). So a takeover starts about
 `staleAfter` (90s) + reaper interval (30s) + poll interval (10s) after the last heartbeat. If no
 agent takes the run over within **`takeoverTimeout`** (controller flag `--takeover-timeout`, env

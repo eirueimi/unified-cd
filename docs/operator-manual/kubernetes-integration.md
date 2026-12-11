@@ -371,7 +371,12 @@ group is **cluster + namespace + `agentName`**. All replicas of one Deployment s
 mode needs `agentName`: an agent without it does not advertise the `durable` capability and its
 runs behave as before (a lost agent fails them). The Helm chart sets `agentName:
 unified-cd-k8s-agent` by default. Two agents in one namespace with different `agentName`
-values never take over each other's runs.
+values never take over each other's runs. The group is only the first filter: a takeover is also
+held to the claim's own rule, so an agent sees and takes over only runs it could have claimed
+(the job's `agentSelector` must be within the agent's enrollment-authorized labels, and the agent
+must have every capability the run requires). Choosing an `agentName` does not give an agent
+access to runs its enrollment does not authorize, and an agent never takes over a run it still
+drives itself.
 
 **Configuration.**
 

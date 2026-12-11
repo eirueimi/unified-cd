@@ -150,8 +150,10 @@ const (
 	maxOrphanedRunsLimit     = 100
 )
 
-// handleAgentListOrphanedRuns lists the durable runs awaiting takeover in the
-// caller's stored takeover group. An agent without a group gets an empty list.
+// handleAgentListOrphanedRuns lists the durable runs awaiting takeover that
+// the caller may take over: runs of its stored takeover group that its
+// controller-authorized labels and capabilities could have claimed. An agent
+// without a group gets an empty list.
 func (s *Server) handleAgentListOrphanedRuns(w http.ResponseWriter, r *http.Request) {
 	agentID := chi.URLParam(r, "agentId")
 	limit := defaultOrphanedRunsLimit
@@ -165,31 +167,37 @@ func (s *Server) handleAgentListOrphanedRuns(w http.ResponseWriter, r *http.Requ
 	}
 	detached := r.URL.Query().Get("kind") == "detached"
 	out := []api.OrphanedRun{}
-	group, err := s.store.GetAgentTakeoverGroup(r.Context(), agentID)
+	refs, err := s.store.ListOrphanedRuns(r.Context(), agentID, agentAuthorizedLabels(r), detached, limit)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if group != "" {
-		refs, err := s.store.ListOrphanedRuns(r.Context(), group, detached, limit)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		for _, ref := range refs {
-			out = append(out, api.OrphanedRun{RunID: ref.ID, Detached: ref.Detached, TakeoverAfter: ref.TakeoverAfter})
-		}
+	for _, ref := range refs {
+		out = append(out, api.OrphanedRun{RunID: ref.ID, Detached: ref.Detached, TakeoverAfter: ref.TakeoverAfter})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
+// agentAuthorizedLabels returns the calling agent's controller-authorized
+// labels, the same set a claim is matched against.
+func agentAuthorizedLabels(r *http.Request) []string {
+	principal, ok := agentPrincipalFromContext(r.Context())
+	if !ok {
+		return []string{}
+	}
+	return append([]string{}, principal.AuthorizedLabels...)
+}
+
 // handleAgentTakeoverRun hands a run awaiting takeover to the calling agent.
 // It is not owner-guarded: the caller is not the owner until it wins. The
-// store decides atomically, so concurrent callers get exactly one winner.
+// store decides atomically, so concurrent callers get exactly one winner, and
+// applies the claim's label and capability predicate, so an agent can only
+// take over a run it could have claimed. Until it wins, the ownership guard of
+// the journal and /secrets/fetch keeps it out of the run.
 func (s *Server) handleAgentTakeoverRun(w http.ResponseWriter, r *http.Request) {
 	agentID := chi.URLParam(r, "agentId")
 	runID := chi.URLParam(r, "runId")
-	epoch, ok, err := s.store.TakeoverRun(r.Context(), runID, agentID)
+	epoch, ok, err := s.store.TakeoverRun(r.Context(), runID, agentID, agentAuthorizedLabels(r))
 	if err != nil {
 		slog.Error("takeover run", "runId", runID, "agentId", agentID, "error", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/eirueimi/unified-cd/internal/api"
@@ -182,14 +183,30 @@ func (p *Postgres) MarkRunAwaitingTakeover(ctx context.Context, runID string) (b
 	return true, nil
 }
 
-// ListOrphanedRuns lists Running durable runs awaiting takeover in group, of
-// the given detached kind, oldest first.
-func (p *Postgres) ListOrphanedRuns(ctx context.Context, group string, detached bool, limit int) ([]OrphanedRunRef, error) {
-	rows, err := p.pool.Query(ctx,
-		`SELECT id, detached, takeover_after FROM runs
-		 WHERE status = 'Running' AND durable AND takeover_after IS NOT NULL
-		   AND takeover_group = $1 AND detached = $2
-		 ORDER BY takeover_after, id LIMIT $3`, group, detached, limit)
+// takeoverEligible is the claim's eligibility predicate (claimNextRun) for a
+// run r and the agent row a: the agent's controller-authorized labels ($LABELS)
+// must satisfy the run's selector and its capabilities must cover the run's
+// required capabilities ($LEGACY is the baseline of an agent that never
+// advertised any). A takeover hands the run, its journal and its secrets to
+// the agent, so it must never reach further than a claim could.
+const takeoverEligible = `(r.agent_selector = '{}' OR r.agent_selector <@ $LABELS::TEXT[])
+		   AND r.required_caps <@ COALESCE(a.capabilities, $LEGACY::TEXT[])`
+
+// ListOrphanedRuns lists the Running durable runs awaiting takeover that
+// agentID may take over, of the given detached kind, oldest first: runs of the
+// agent's takeover group that it could have claimed (agentLabels are its
+// controller-authorized labels), excluding runs it owns itself.
+func (p *Postgres) ListOrphanedRuns(ctx context.Context, agentID string, agentLabels []string, detached bool, limit int) ([]OrphanedRunRef, error) {
+	if agentLabels == nil {
+		agentLabels = []string{}
+	}
+	q := `SELECT r.id, r.detached, r.takeover_after FROM runs r JOIN agents a ON a.id = $1
+		 WHERE r.status = 'Running' AND r.durable AND r.takeover_after IS NOT NULL
+		   AND r.takeover_group = a.takeover_group AND r.detached = $2
+		   AND r.claimed_by IS DISTINCT FROM $1
+		   AND ` + strings.NewReplacer("$LABELS", "$4", "$LEGACY", "$5").Replace(takeoverEligible) + `
+		 ORDER BY r.takeover_after, r.id LIMIT $3`
+	rows, err := p.pool.Query(ctx, q, agentID, detached, limit, agentLabels, dsl.LegacyAgentCapabilities())
 	if err != nil {
 		return nil, fmt.Errorf("list orphaned runs: %w", err)
 	}
@@ -206,16 +223,23 @@ func (p *Postgres) ListOrphanedRuns(ctx context.Context, group string, detached 
 }
 
 // TakeoverRun atomically hands an awaiting run to agentID when the agent is in
-// the run's takeover group. claimed_at is deliberately left alone. ok is false
-// when another agent won, the run is no longer awaiting, or the group differs.
-func (p *Postgres) TakeoverRun(ctx context.Context, runID, agentID string) (int, bool, error) {
+// the run's takeover group, could have claimed the run (agentLabels are its
+// controller-authorized labels; see takeoverEligible) and is not already its
+// owner. claimed_at is deliberately left alone. ok is false when another agent
+// won, the run is no longer awaiting, or the agent may not take it over.
+func (p *Postgres) TakeoverRun(ctx context.Context, runID, agentID string, agentLabels []string) (int, bool, error) {
+	if agentLabels == nil {
+		agentLabels = []string{}
+	}
 	var epoch int
-	err := p.pool.QueryRow(ctx,
-		`UPDATE runs r SET claimed_by = $2, claim_epoch = r.claim_epoch + 1, takeover_after = NULL, updated_at = NOW()
+	q := `UPDATE runs r SET claimed_by = $2, claim_epoch = r.claim_epoch + 1, takeover_after = NULL, updated_at = NOW()
 		 FROM agents a
 		 WHERE r.id = $1 AND a.id = $2 AND r.status = 'Running' AND r.durable
 		   AND r.takeover_after IS NOT NULL AND r.takeover_group = a.takeover_group
-		 RETURNING r.claim_epoch`, runID, agentID).Scan(&epoch)
+		   AND r.claimed_by IS DISTINCT FROM $2
+		   AND ` + strings.NewReplacer("$LABELS", "$3", "$LEGACY", "$4").Replace(takeoverEligible) + `
+		 RETURNING r.claim_epoch`
+	err := p.pool.QueryRow(ctx, q, runID, agentID, agentLabels, dsl.LegacyAgentCapabilities()).Scan(&epoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}

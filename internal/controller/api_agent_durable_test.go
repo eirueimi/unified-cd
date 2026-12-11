@@ -222,7 +222,7 @@ func TestAgentRunGuard_DurableRunOwnershipNotCached(t *testing.T) {
 	ok, err := pg.MarkRunAwaitingTakeover(ctx, run)
 	require.NoError(t, err)
 	require.True(t, ok)
-	_, won, err := pg.TakeoverRun(ctx, run, other)
+	_, won, err := pg.TakeoverRun(ctx, run, other, nil)
 	require.NoError(t, err)
 	require.True(t, won)
 
@@ -468,4 +468,61 @@ func TestGetJournal_IncludesLogOffsetsAndSidecarSince(t *testing.T) {
 	idx := dsl.SidecarLogIndexBase + 1
 	require.Contains(t, got.SidecarLogSince, idx)
 	assert.True(t, got.SidecarLogSince[idx].Equal(ts))
+}
+
+// A takeover is bounded by the same label boundary as a claim: an agent of the
+// run's takeover group whose authorized labels exclude the job neither sees the
+// orphaned run, nor takes it over, nor reads its journal; a properly authorized
+// agent of the group does all three.
+func TestTakeover_RequiresClaimAuthorization(t *testing.T) {
+	s, pg := newTestServer(t)
+	ctx := t.Context()
+	putNamedJob(t, pg, "prodjob", "", func(sp *dsl.Spec) { sp.AgentSelector = []string{"env:prod"} })
+	triggerAndQueue(t, s, "prodjob")
+	_, err := pg.TransitionPendingToQueued(ctx, 10)
+	require.NoError(t, err)
+	ownerTok := issueAgentAccessForTest(t, pg, durableTestAgent, []string{"env:prod"}, nil)
+	rec := agentReq(t, s, ownerTok, http.MethodPost, "/api/v1/agents/"+durableTestAgent+"/claim?timeout=2s",
+		api.ClaimRequest{AgentName: "ci", Capabilities: durableCaps})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var claim api.ClaimResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &claim))
+	require.NotEmpty(t, claim.RunID, rec.Body.String())
+	require.True(t, claim.Durable)
+	run := claim.RunID
+	ok, err := pg.MarkRunAwaitingTakeover(ctx, run)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	groupAgent := func(id string, labels []string) string {
+		require.NoError(t, pg.UpsertAgent(ctx, id, "h", "linux", "", nil, durableCaps, nil, nil))
+		require.NoError(t, pg.SetAgentTakeoverGroup(ctx, id, "k8s:c1:ns:ci"))
+		return issueAgentAccessForTest(t, pg, id, labels, nil)
+	}
+	list := func(token, agent string) []api.OrphanedRun {
+		rec := agentReq(t, s, token, http.MethodGet, orphanedPath(agent, ""), nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var out []api.OrphanedRun
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		return out
+	}
+
+	const pr = "k8s:c1:ns:pr-uid"
+	prTok := groupAgent(pr, []string{"env:pr"})
+	assert.Empty(t, list(prTok, pr), "an agent outside the job's labels must not see the run")
+	rec = agentReq(t, s, prTok, http.MethodPost, "/api/v1/agents/"+pr+"/runs/"+run+"/takeover", nil)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	rec = agentReq(t, s, prTok, http.MethodGet, journalPath(pr, run), nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, "no journal read without a successful takeover")
+	got, err := pg.GetRun(ctx, run)
+	require.NoError(t, err)
+	assert.Equal(t, durableTestAgent, got.ClaimedBy)
+
+	const prod = "k8s:c1:ns:prod-uid2"
+	prodTok := groupAgent(prod, []string{"env:prod"})
+	require.Len(t, list(prodTok, prod), 1)
+	rec = agentReq(t, s, prodTok, http.MethodPost, "/api/v1/agents/"+prod+"/runs/"+run+"/takeover", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = agentReq(t, s, prodTok, http.MethodGet, journalPath(prod, run), nil)
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }

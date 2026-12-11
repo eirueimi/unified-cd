@@ -362,13 +362,16 @@ type Store interface {
 	// (takeover_after = NOW(), kept if already set). durable is false when the
 	// run is not a Running durable run.
 	MarkRunAwaitingTakeover(ctx context.Context, runID string) (durable bool, err error)
-	// ListOrphanedRuns lists Running durable runs awaiting takeover in the
-	// takeover group, of the given detached kind, oldest first.
-	ListOrphanedRuns(ctx context.Context, group string, detached bool, limit int) ([]OrphanedRunRef, error)
+	// ListOrphanedRuns lists the Running durable runs awaiting takeover that
+	// agentID may take over (its takeover group, the claim's label and
+	// capability predicate against agentLabels, not its own runs), of the
+	// given detached kind, oldest first.
+	ListOrphanedRuns(ctx context.Context, agentID string, agentLabels []string, detached bool, limit int) ([]OrphanedRunRef, error)
 	// TakeoverRun hands an awaiting run to agentID if it is in the run's
-	// takeover group, bumping claim_epoch. ok is false when it lost the race
-	// or the agent may not take the run over.
-	TakeoverRun(ctx context.Context, runID, agentID string) (epoch int, ok bool, err error)
+	// takeover group, could have claimed the run with agentLabels and is not
+	// its owner already, bumping claim_epoch. ok is false when it lost the
+	// race or the agent may not take the run over.
+	TakeoverRun(ctx context.Context, runID, agentID string, agentLabels []string) (epoch int, ok bool, err error)
 	// ListExpiredTakeovers lists Running runs that have awaited takeover
 	// longer than timeout.
 	ListExpiredTakeovers(ctx context.Context, timeout time.Duration) ([]string, error)
