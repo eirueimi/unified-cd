@@ -61,6 +61,19 @@ See the "Development" section in the [README](https://github.com/eirueimi/unifie
 commands (`make build`, `make test`, `make dev-go`, `make dev-ui`, …). Please run
 the tests before opening a pull request.
 
+### Local git hooks (PII guard)
+
+Run `make hooks` once per clone. It installs `pre-commit` and `commit-msg` hooks
+into the shared git hooks directory (all worktrees; `core.hooksPath` is not used,
+so Git LFS hooks keep working; `make hooks HOOKS_ARGS=--force` replaces a different
+existing hook). They block personal webmail in the commit author/committer
+identity or message (trailers included) and home-directory paths or webmail on
+added staged lines, naming `file:line` with the value masked. The patterns and
+placeholder allowlist are in `scripts/pii-patterns.txt`, shared with the CI test
+`TestNoPIIInTrackedFiles`. Use a noreply address
+(`<id>+<name>@users.noreply.github.com`) as your git email; `git commit --no-verify`
+bypasses the hooks.
+
 ### Changing GitHub Actions workflows
 
 Every action the workflows use is pinned to a commit in

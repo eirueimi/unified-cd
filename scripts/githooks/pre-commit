@@ -1,0 +1,52 @@
+#!/bin/sh
+# Blocks personal information at commit time: webmail in the author/committer
+# identity and PII on added lines of the staged diff. Bypass: git commit --no-verify.
+# Patterns live in scripts/pii-patterns.txt (shared with the CI Go test).
+
+top=$(git rev-parse --show-toplevel) || exit 0
+lib="$top/scripts/githooks/pii-lib.sh"
+[ -f "$lib" ] || { echo "pii pre-commit: $lib not found, skipping" >&2; exit 0; }
+. "$lib"
+pii_available || { echo "pii pre-commit: $PII_PATTERNS not found, skipping" >&2; exit 0; }
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/piihook.XXXXXX") || exit 0
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+fail=0
+
+for which in AUTHOR COMMITTER; do
+	ident=$(git var "GIT_${which}_IDENT" 2>/dev/null) || continue
+	printf '%s\n' "$ident" >"$tmp/ident"
+	found=$(pii_scan "$tmp/ident" emails-only)
+	if [ -n "$found" ]; then
+		fail=1
+		printf '%s\n' "$found" | while IFS="$(printf '\t')" read -r _ desc; do
+			echo "pii: git $(echo "$which" | tr 'A-Z' 'a-z') identity contains a $desc" >&2
+		done
+	fi
+done
+
+git diff --cached -U0 --no-color --no-ext-diff --no-renames --diff-filter=ACMR \
+	--src-prefix=a/ --dst-prefix=b/ |
+	awk -v mapf="$tmp/map" -v contf="$tmp/content" '
+	/^diff --git /{hdr=1; next}
+	hdr && /^\+\+\+ /{f=substr($0,7); next}
+	/^@@ /{hdr=0; s=$0; sub(/^@@ -[0-9,]+ \+/,"",s); sub(/[ ,].*/,"",s); ln=s+0; next}
+	!hdr && /^\+/{print f ":" ln > mapf; print substr($0,2) > contf; ln++}
+	'
+
+if [ -s "$tmp/content" ]; then
+	pii_scan "$tmp/content" | while IFS="$(printf '\t')" read -r n desc; do
+		loc=$(sed -n "${n}p" "$tmp/map")
+		pii_skipped "${loc%:*}" && continue
+		echo "pii: ${loc}: $desc" >&2
+		echo x >>"$tmp/failed"
+	done
+	[ -f "$tmp/failed" ] && fail=1
+fi
+
+if [ "$fail" -ne 0 ]; then
+	echo "pii: commit blocked. Use placeholders (<username>, example@example.com) or a noreply address." >&2
+	echo "pii: set an identity with 'git config user.email <id>+<name>@users.noreply.github.com'; override with --no-verify." >&2
+	exit 1
+fi
+exit 0
