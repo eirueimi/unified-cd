@@ -1,0 +1,66 @@
+# Single source of truth for the PII guard. Read by:
+#   - internal/config/no_pii_test.go  (CI: tracked files)
+#   - scripts/githooks/*              (local: staged lines, identity, messages)
+# Format: kind;field;field. Regexes are POSIX ERE written in the subset that
+# Go's regexp also accepts; email matching is case-insensitive. No ';' or '#' inside
+# a field. Lines starting with '#' and blank lines are ignored.
+
+# class;<bracket expression for one character of a user name>
+class;[^\\/[:space:]"'`<>*]
+
+# home;<prefix regex>;<literal suffix>   (full match: prefix, name, suffix)
+home;[A-Za-z]:[\\/]+[Uu]sers[\\/]+;
+home;/Users/;/
+home;/home/;/
+
+# email;<regex>
+email;[A-Za-z0-9._%+-]+@(gmail|googlemail|yahoo|outlook|hotmail|icloud)\.[a-z.]+
+
+# skip;<repo-relative path>  (files that legitimately contain the patterns)
+skip;internal/config/no_pii_test.go
+skip;internal/config/githooks_test.go
+skip;scripts/pii-patterns.txt
+
+# allow;<user-name segment, lowercase>  (documented placeholders and service accounts)
+allow;user
+allow;username
+allow;your-username
+allow;you
+allow;me
+allow;name
+allow;foo
+allow;bar
+allow;example
+allow;john.doe
+allow;jane
+allow;alice
+allow;bob
+allow;runner
+allow;ubuntu
+allow;nonroot
+allow;node
+allow;unified
+allow;unified-cd
+allow;agent
+allow;ci
+allow;default
+allow;build
+allow;app
+allow;someone
+allow;nobody
+allow;root
+allow;ec2-user
+allow;azureuser
+allow;vsts
+allow;circleci
+allow;jenkins
+allow;$user
+allow;${user}
+allow;$home
+allow;${home}
+allow;%username%
+allow;$(whoami)
+allow;{user}
+allow;{username}
+allow;...
+allow;…

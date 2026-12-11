@@ -1,0 +1,3 @@
+scripts/githooks/* text eol=lf
+scripts/*.sh text eol=lf
+scripts/pii-patterns.txt text eol=lf

@@ -107,7 +107,9 @@ When writing paths in plans, specs, or documentation, use generic placeholders i
 - Use `your-username` or `<username>` when a placeholder username is needed
 - Use `example@example.com` for any example email address
 
-This is enforced by `TestNoPIIInTrackedFiles` (`internal/config/no_pii_test.go`), which CI runs with `go test ./...`. It fails on any tracked file containing a user-home absolute path (`C:\Users\<name>`, `/Users/<name>/`, `/home/<name>/`) or a gmail/yahoo/outlook/icloud address. Documented placeholder names (`<user>`, `<username>`, `john.doe`, `runner`, ...) are allowed; add a new one to `piiPlaceholderNames` in that file.
+This is enforced by `TestNoPIIInTrackedFiles` (`internal/config/no_pii_test.go`), which CI runs with `go test ./...`. It fails on any tracked file containing a user-home absolute path (`C:\Users\<name>`, `/Users/<name>/`, `/home/<name>/`) or a gmail/yahoo/outlook/icloud address. Documented placeholder names (`<user>`, `<username>`, `john.doe`, `runner`, ...) are allowed; add a new one to `scripts/pii-patterns.txt`, the single definition of the patterns, skip list and allowlist that both the test and the git hooks read.
+
+CI cannot see commit metadata or unpushed content, so install the local git hooks once per clone with `make hooks` (copies `scripts/githooks/*` into the shared hooks directory; does not use `core.hooksPath`, so Git LFS hooks keep working; `make hooks HOOKS_ARGS=--force` replaces a different existing hook). `pre-commit` rejects personal webmail in the author/committer identity and PII on added staged lines; `commit-msg` rejects webmail anywhere in the message, trailers included. Output names `file:line` and masks the value. Bypass with git's standard `git commit --no-verify`.
 
 ## Development
 

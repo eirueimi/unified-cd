@@ -1,4 +1,4 @@
-.PHONY: build test test-short ha-test lint clean fmt dev dev-go dev-ui ui-build generate manifests vscode-build vscode-package docs-build docs-serve
+.PHONY: hooks build test test-short ha-test lint clean fmt dev dev-go dev-ui ui-build generate manifests vscode-build vscode-package docs-build docs-serve
 
 GO ?= go
 GOFLAGS ?= -trimpath
@@ -65,3 +65,7 @@ docs-build:
 
 docs-serve:
 	python -m mkdocs serve
+
+# Install the PII git hooks into the shared hooks dir (HOOKS_ARGS=--force to overwrite).
+hooks:
+	sh scripts/install-githooks.sh $(HOOKS_ARGS)
