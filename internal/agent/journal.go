@@ -14,7 +14,7 @@ import (
 )
 
 // JournalTransport appends entries to a durable run's journal. Errors are
-// classified by the Journal: *HTTPError (403 = ownership lost, other 4xx =
+// classified by the Journal: *HTTPError (403 or 409 = ownership lost, other 4xx =
 // rejected, 5xx = retried), ErrRunAlreadyFinalized, anything else is treated as
 // a network error and retried.
 type JournalTransport interface {
@@ -50,7 +50,7 @@ const (
 
 var (
 	// ErrRunTakenOver means the controller no longer lets this agent journal
-	// the run (HTTP 403): another agent took it over. Callers stop quietly
+	// the run (HTTP 403 or 409): another agent took it over. Callers stop quietly
 	// without failing the run or deleting its pod.
 	ErrRunTakenOver = errors.New("run was taken over by another agent")
 	// ErrJournalAbandoned means the journal's lifecycle ended; no result row
@@ -75,7 +75,7 @@ type ReplayedError struct{ Msg string }
 func (e *ReplayedError) Error() string { return e.Msg }
 
 // JournalRejectedError is a permanent controller rejection of an append
-// (4xx other than 403).
+// (4xx other than 403 and 409).
 type JournalRejectedError struct {
 	Key    string
 	Status int
