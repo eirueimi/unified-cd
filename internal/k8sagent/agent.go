@@ -68,6 +68,14 @@ type K8sAgent struct {
 	// recreated without the group would otherwise be offered no orphans.
 	groupStamped atomic.Bool
 
+	// identityRevoked is set on the first sign that the API server no longer
+	// accepts this agent's credentials (noteIdentityRevoked); stopClaims, set
+	// by Run, then ends the claim loops.
+	identityRevoked atomic.Bool
+	revokeOnce      sync.Once
+	stopMu          sync.Mutex
+	stopClaims      context.CancelFunc
+
 	// podBindings tracks, for every run this process currently has in
 	// flight, the Pod (name + UID) executing it — see podbindings.go. A
 	// struct field (not a Run()-local, unlike activeRuns) because
@@ -155,9 +163,19 @@ func NewK8sAgent(cfg Config, agentClient *agentlib.Client, pm *PodManager, exec 
 // Run executes the agent's main loop.
 // After registering with the master server, it continuously claims and executes Runs.
 // Continues until the context is cancelled.
-func (a *K8sAgent) Run(ctx context.Context) error {
+func (a *K8sAgent) Run(parent context.Context) error {
 	host, _ := os.Hostname()
 	labels := appendLabelIfMissing(a.cfg.Labels, "kubernetes")
+	// ctx is the claim context: it ends on shutdown (parent) and when the
+	// agent's identity is revoked (noteIdentityRevoked).
+	ctx, stopClaims := context.WithCancel(parent)
+	defer stopClaims()
+	a.stopMu.Lock()
+	a.stopClaims = stopClaims
+	a.stopMu.Unlock()
+	if a.identityRevoked.Load() {
+		stopClaims()
+	}
 	a.drain = ctx
 
 	if err := a.client.Register(ctx, api.AgentRegisterRequest{
@@ -213,18 +231,30 @@ func (a *K8sAgent) Run(ctx context.Context) error {
 	// bounds the drain window. Mirrors the host agent (internal/agent/agent.go).
 	runCtx, runCancel := context.WithCancel(context.Background())
 	defer runCancel()
-	if d := a.cfg.DrainTimeoutDuration(); d > 0 {
-		go func() {
-			<-ctx.Done()
-			timer := time.NewTimer(d)
-			defer timer.Stop()
-			select {
-			case <-timer.C:
-				runCancel()
-			case <-runCtx.Done():
-			}
-		}()
-	}
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-runCtx.Done():
+			return
+		}
+		d := a.cfg.DrainTimeoutDuration()
+		// A revoked agent cannot drive its runs any more: it gives them a
+		// short time to leave on their own, then abandons them (a stopped
+		// journal leaves a durable run for takeover).
+		if a.identityRevoked.Load() && (d <= 0 || d > revokedLeaveGrace) {
+			d = revokedLeaveGrace
+		}
+		if d <= 0 {
+			return
+		}
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			runCancel()
+		case <-runCtx.Done():
+		}
+	}()
 
 	// activeRuns tracks the run IDs this process currently has in flight, so
 	// the heartbeat below can report them to the controller (foundation for
@@ -291,7 +321,10 @@ func (a *K8sAgent) Run(ctx context.Context) error {
 	} else {
 		slog.Info("k8s agent deregistered", "agentId", a.cfg.AgentID)
 	}
-	return ctx.Err()
+	if a.identityRevoked.Load() && parent.Err() == nil {
+		return ErrIdentityRevoked
+	}
+	return parent.Err()
 }
 
 // k8sClaimLoop claims runs for one pool until ctx is cancelled. sem gates
@@ -428,12 +461,7 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	// the successor requeues the run (nothing ran yet) or re-binds to the pod
 	// (journaled as ready). It reports whether the run was left.
 	leaveForTakeover := func(err error) bool {
-		if !j.Enabled() || !isIdentityRevoked(err) {
-			return false
-		}
-		slog.Warn("k8s: agent credentials revoked; leaving the run for takeover", "runId", c.RunID, "error", err)
-		j.MarkLost()
-		return true
+		return a.leaveIfRevokedJ(j, c.RunID, err)
 	}
 
 	if c.Native {
@@ -720,7 +748,13 @@ func (a *K8sAgent) releaseClaimPod(ctx context.Context, podName string, pp *Pool
 func (a *K8sAgent) journaledClear(ctx context.Context, j *agentlib.Journal, podName string, c api.ClaimResponse, mountPath string, vols []agentlib.MountedVolume) error {
 	_, _, err := agentlib.JournalDo(ctx, j, "run/workspace-cleared", "run", agentlib.ReplayRerun, nil,
 		func(ctx context.Context, _ json.RawMessage) (struct{}, error) {
-			return struct{}{}, a.clearReusedWorkspace(ctx, podName, c, mountPath, vols)
+			err := a.clearReusedWorkspace(ctx, podName, c, mountPath, vols)
+			// A revoked identity is agent loss, not the clear's outcome:
+			// stopping the journal here, before JournalDo records a result,
+			// leaves the clear open, so the successor runs it again instead
+			// of replaying a failure.
+			a.leaveIfRevokedJ(j, c.RunID, err)
+			return struct{}{}, err
 		})
 	return err
 }

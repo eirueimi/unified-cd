@@ -137,12 +137,7 @@ var podLossLookupTimeout = 5 * time.Second
 // orchestrator ends the step without a verdict (the attempt stays open for the
 // agent that takes the run over, and nothing more is reported or torn down).
 func (b *k8sBackend) leaveIfRevoked(err error) bool {
-	if err == nil || !b.journal.Enabled() || !isIdentityRevoked(err) {
-		return false
-	}
-	slog.Warn("k8s: agent credentials revoked; leaving the run for takeover", "error", err)
-	b.journal.MarkLost()
-	return true
+	return b.a.leaveIfRevokedJ(b.journal, b.runID, err)
 }
 
 // explainPodLoss turns an exec infrastructure error into one that says why the

@@ -330,7 +330,10 @@ Anything that runs a user command in a job or scope Pod must go through this pat
 When the agent's drain timeout or shutdown cancels its run context, or its identity is revoked
 (`Unauthorized`), the run's journal handle is stopped (`Journal.Stopped()`): the agent writes no
 failure, no step result and no cleanup for its durable runs, and the teardown that would delete
-the job Pod, release the pool slot or release volume locks is skipped.
+the job Pod, release the pool slot or release volume locks is skipped. An `Unauthorized` reply is
+turned into the stop inside the journaled call that saw it (`leaveIfRevokedJ`), before `JournalDo`
+writes the call's result, so the 401 is never recorded as that effect's outcome for a successor to
+replay. A revoked agent also stops claiming and `Run` returns `ErrIdentityRevoked`.
 
 *What would break:* a dying agent that reports "step failed" or deletes the Pod turns a run that
 a successor could have continued into a failed run. Every new code path that reports a result

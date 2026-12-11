@@ -180,6 +180,9 @@ func (a *K8sAgent) resumeRun(ctx context.Context, runID string, epoch int) {
 
 	pod, err := a.getRunPod(ctx, rec.PodName)
 	switch {
+	case a.leaveIfRevokedJ(j, runID, err):
+		// This agent lost its identity: the run is the next owner's.
+		return
 	case err != nil && !apierrors.IsNotFound(err):
 		fail(fmt.Sprintf("k8s: could not look up the run's pod %s: %v", rec.PodName, err))
 		return
@@ -238,6 +241,9 @@ func (a *K8sAgent) resumeRun(ctx context.Context, runID string, epoch int) {
 		}
 	}
 	if err := backend.adoptScopePods(ctx); err != nil {
+		if a.leaveIfRevokedJ(j, runID, err) {
+			return
+		}
 		fail(fmt.Sprintf("k8s: could not re-adopt the run's scope pods: %v", err))
 		return
 	}
@@ -305,7 +311,7 @@ func (a *K8sAgent) getRunPod(ctx context.Context, name string) (*corev1.Pod, err
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {
 		pod, err = a.pm.GetPod(ctx, name)
-		if err == nil || apierrors.IsNotFound(err) {
+		if err == nil || apierrors.IsNotFound(err) || isIdentityRevoked(err) {
 			return pod, err
 		}
 		select {

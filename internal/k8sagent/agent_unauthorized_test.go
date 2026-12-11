@@ -112,8 +112,16 @@ func TestExecuteRun_Unauthorized(t *testing.T) {
 				if durable {
 					assert.Empty(t, finished, "a durable run is left for its successor: no finish is reported")
 					assert.Empty(t, deleted, "the pod is kept for the successor")
+					// No result row records the 401 as the outcome of a
+					// journaled effect (the workspace clear in particular):
+					// the successor must run it again, not replay a failure.
+					for _, k := range s.keys() {
+						assert.NotEqual(t, "run/workspace-cleared#r", k, "a revoked clear must not be journaled as the clear's result")
+					}
+					assert.True(t, a.identityRevoked.Load(), "the agent notes that its identity is revoked")
 					return
 				}
+				assert.False(t, a.identityRevoked.Load(), "a non-durable run's 401 is handled as before")
 				require.Equal(t, []string{"Failed"}, finished, "a non-durable run fails as before")
 			})
 		}
@@ -328,4 +336,85 @@ func (l *listedExec) ExecStep(context.Context, string, string, string, []string,
 func (l *listedExec) ExecStepArgv(context.Context, string, string, []string, io.Writer, io.Writer) (int, error) {
 	l.record()
 	return -1, unauthorized("exec")
+}
+
+// Item C-I3 (b): an agent that took a run over and then loses its identity
+// leaves the run for the next takeover instead of failing it, whether the 401
+// comes from the pod lookup or from the journaled workspace clear.
+func TestResumeRun_UnauthorizedLeavesRun(t *testing.T) {
+	t.Run("pod lookup", func(t *testing.T) {
+		s := newTakeoverServer(t)
+		s.setJournal(t, durableClaim(resumeRunID), podReadyFor(resumeRunID))
+		a := newTakeoverAgent(s, nil)
+		a.pm = &fakePM{getErr: unauthorized("get pod")}
+		a.exec = &fakeExec{}
+
+		a.resumeRun(context.Background(), resumeRunID, 1)
+
+		assert.Empty(t, s.status(resumeRunID), "no finish: the run is left for the next takeover")
+		assert.NotContains(t, s.logText(), "could not look up the run's pod")
+		assert.True(t, a.identityRevoked.Load())
+	})
+	t.Run("workspace clear", func(t *testing.T) {
+		f := newRebindFixtureWith(t, wipeClaim(), "k8s-new", wipeRecord())
+		f.a.exec = unauthorizedExec{}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		f.a.resumeRun(ctx, resumeRunID, 1)
+
+		assert.Empty(t, f.s.status(resumeRunID), "no finish: the run is left for the next takeover")
+		f.s.mu.Lock()
+		appended := append([]api.JournalEntry(nil), f.s.appended...)
+		f.s.mu.Unlock()
+		for _, e := range appended {
+			assert.NotEqual(t, "run/workspace-cleared#r", e.Key, "a revoked clear must not be journaled as the clear's result")
+		}
+		assert.Contains(t, f.podNames(t), "ucd-run-"+resumeRunID[:16], "the pod is kept for the successor")
+		assert.True(t, f.a.identityRevoked.Load())
+	})
+}
+
+// Item C-I3 (c): the first sign that the agent's own identity is revoked stops
+// its claims and orphan polls, and Run returns an error (the process exits
+// non-zero and Kubernetes restarts it with a fresh token) once its runs are
+// left, instead of looping claim, leave, takeover while it is alive.
+func TestRun_IdentityRevokedStopsClaimingAndExits(t *testing.T) {
+	s := newTakeoverServer(t)
+	dur := true
+	a := NewK8sAgent(Config{AgentID: "k8s:c:ns:rev", AgentName: "ci", Namespace: "ns", MaxConcurrent: 2, MaxDetachedConcurrent: -1, DurableRuns: &dur},
+		s.client(), nil, nil, nil)
+	a.pm = &fakePM{}
+	cs := fake.NewSimpleClientset()
+	a.pool = NewPodPool(cs, "ns", NewPodManager(cs, "ns", "img"))
+	a.kube = cs
+	a.podBindings = newPodBindingSet()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	require.Eventually(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.order) > 0
+	}, 10*time.Second, 10*time.Millisecond)
+
+	a.noteIdentityRevoked()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return after the identity was revoked")
+	}
+	require.ErrorIs(t, err, ErrIdentityRevoked)
+	assert.NoError(t, ctx.Err(), "the agent stopped on its own, not because it was asked to")
+
+	s.mu.Lock()
+	n := len(s.order)
+	s.mu.Unlock()
+	time.Sleep(300 * time.Millisecond)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	assert.Equal(t, n, len(s.order), "no claim or orphan poll after Run returned")
 }
