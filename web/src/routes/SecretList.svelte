@@ -3,6 +3,7 @@
   import AuthSetup from '../components/AuthSetup.svelte';
   import { apiFetch } from '../lib/api.js';
   import { fmtTime } from '../lib/utils.js';
+  import { locale, t } from '../lib/i18n.js';
 
   let secrets = [], loading = true, error = '';
 
@@ -23,14 +24,14 @@
 
 <div class="container">
   <AuthSetup />
-  <h1>Secrets</h1>
-  {#if loading}<div class="loading">Loading...</div>
+  <h1>{$t('secrets.title')}</h1>
+  {#if loading}<div class="loading">{$t('common.loading')}</div>
   {:else if error}<div class="error">{error}</div>
-  {:else if !secrets.length}<div class="empty">No secrets yet.</div>
+  {:else if !secrets.length}<div class="empty">{$t('secrets.empty')}</div>
   {:else}
   <table>
     <thead>
-      <tr><th>Name</th><th>Scope</th><th>Scope ref</th><th>Created</th></tr>
+      <tr><th>{$t('common.name')}</th><th>{$t('secrets.scope')}</th><th>{$t('secrets.scopeRef')}</th><th>{$t('common.created')}</th></tr>
     </thead>
     <tbody>
       {#each secrets as s (s.id)}
@@ -38,7 +39,7 @@
           <td>{s.name}</td>
           <td><span class={scopeBadge[s.scope] || 'badge badge-pending'}>{s.scope}</span></td>
           <td class="meta">{s.scopeRef || '—'}</td>
-          <td class="meta">{fmtTime(s.createdAt)}</td>
+          <td class="meta">{fmtTime(s.createdAt, $locale)}</td>
         </tr>
       {/each}
     </tbody>

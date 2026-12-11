@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { matchesFilter, buildJobTree, flattenJobTree, collapseCarriageReturns, folderPaths, compareJobs, loadSort, saveSort, fmtDuration, runDurationMs } from './utils.js';
+import { locale } from './i18n.js';
+import { statusLabel, fmtRelative, fmtTime, matchesFilter, buildJobTree, flattenJobTree, collapseCarriageReturns, folderPaths, compareJobs, loadSort, saveSort, fmtDuration, runDurationMs } from './utils.js';
 
 describe('matchesFilter', () => {
   it('matches on partial match', () => {
@@ -188,6 +189,14 @@ describe('fmtDuration', () => {
     expect(fmtDuration(-1)).toBe('');
     expect(fmtDuration(NaN)).toBe('');
   });
+  it('formats in English and Japanese when a language is given', () => {
+    expect(fmtDuration(65000, 'en')).toBe('1m 05s');
+    expect(fmtDuration(38 * 60000, 'en')).toBe('38m 00s');
+    expect(fmtDuration(23000, 'ja')).toBe('23秒');
+    expect(fmtDuration(65000, 'ja')).toBe('1分05秒');
+    expect(fmtDuration(38 * 60000, 'ja')).toBe('38分00秒');
+    expect(fmtDuration(3600000 + 120000, 'ja')).toBe('1時間02分');
+  });
 });
 
 describe('runDurationMs', () => {
@@ -202,5 +211,45 @@ describe('runDurationMs', () => {
   });
   it('returns milliseconds for valid timestamps', () => {
     expect(runDurationMs({ startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:01:05Z' })).toBe(65000);
+  });
+});
+
+describe('statusLabel', () => {
+  it('translates known statuses', () => {
+    expect(statusLabel('Succeeded')).toBe('Succeeded');
+    locale.set('ja');
+    expect(statusLabel('Succeeded')).toBe('成功');
+    expect(statusLabel('WaitingApproval')).toBe('承認待ち');
+  });
+  it('accepts an explicit lang', () => {
+    expect(statusLabel('Failed', 'ja')).toBe('失敗');
+  });
+  it('returns unknown statuses raw', () => {
+    locale.set('ja');
+    expect(statusLabel('Weird')).toBe('Weird');
+  });
+});
+
+describe('fmtRelative', () => {
+  const ago = (ms) => new Date(Date.now() - ms).toISOString();
+  it('formats in en by default', () => {
+    expect(fmtRelative(ago(5 * 60000 + 500))).toBe('5m ago');
+    expect(fmtRelative(ago(3 * 3600000 + 500))).toBe('3h ago');
+    expect(fmtRelative('')).toBe('');
+  });
+  it('follows the current locale and an explicit lang', () => {
+    locale.set('ja');
+    expect(fmtRelative(ago(5 * 60000 + 500))).toBe('5分前');
+    expect(fmtRelative(ago(2 * 86400000 + 500), 'en')).toBe('2d ago');
+  });
+});
+
+describe('fmtTime', () => {
+  it('formats per locale', () => {
+    const ts = '2026-12-11T01:02:03Z';
+    const nav = navigator.language.toLowerCase().startsWith('en') ? navigator.language : 'en-US';
+    expect(fmtTime(ts, 'en')).toBe(new Date(ts).toLocaleString(nav));
+    expect(fmtTime(ts, 'ja')).toBe(new Date(ts).toLocaleString('ja-JP'));
+    expect(fmtTime('')).toBe('');
   });
 });

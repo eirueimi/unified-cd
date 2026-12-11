@@ -1,19 +1,36 @@
+import { get } from 'svelte/store';
+import { locale, translateIn } from './i18n.js';
 export function statusBadge(status) {
   const map = { Succeeded: 'badge-success', Running: 'badge-running', Failed: 'badge-failed', Pending: 'badge-pending', Queued: 'badge-queued', Cancelled: 'badge-cancelled' };
   return 'badge ' + (map[status] || 'badge-pending');
 }
-export function fmtTime(ts) {
-  if (!ts) return '';
-  return new Date(ts).toLocaleString();
+// English uses the browser's own English locale (e.g. en-GB) when it has one.
+function dateLocale(lang) {
+  if (lang === 'ja') return 'ja-JP';
+  const nav = typeof navigator !== 'undefined' ? navigator.language : '';
+  return nav && nav.toLowerCase().startsWith('en') ? nav : 'en-US';
 }
-export function fmtRelative(ts) {
+
+export function fmtTime(ts, lang = get(locale)) {
+  if (!ts) return '';
+  return new Date(ts).toLocaleString(dateLocale(lang));
+}
+export function fmtRelative(ts, lang = get(locale)) {
   if (!ts) return '';
   const diff = Date.now() - new Date(ts).getTime();
   const s = Math.floor(diff / 1000);
-  if (s < 60) return s + 's ago';
-  if (s < 3600) return Math.floor(s / 60) + 'm ago';
-  if (s < 86400) return Math.floor(s / 3600) + 'h ago';
-  return Math.floor(s / 86400) + 'd ago';
+  const tr = (key, count) => translateIn(lang, key, { count });
+  if (s < 60) return tr('time.secondsAgo', s);
+  if (s < 3600) return tr('time.minutesAgo', Math.floor(s / 60));
+  if (s < 86400) return tr('time.hoursAgo', Math.floor(s / 3600));
+  return tr('time.daysAgo', Math.floor(s / 86400));
+}
+
+const KNOWN_STATUSES = ['Pending', 'Queued', 'Running', 'Succeeded', 'Failed', 'Cancelled', 'Skipped', 'WaitingApproval'];
+// statusLabel returns the translated display label for a run/step status.
+// The status value itself (and statusBadge classes) stay English.
+export function statusLabel(status, lang = get(locale)) {
+  return KNOWN_STATUSES.includes(status) ? translateIn(lang, 'status.' + status) : status;
 }
 // Git and similar tools redraw progress in place with carriage returns
 // ("50%\r60%\r100%, done."), so a whole progress sequence arrives as one
@@ -151,11 +168,12 @@ export function saveSort(sort) {
 }
 
 // fmtDuration renders milliseconds compactly: 5s, 1m 05s, 1h 02m.
-export function fmtDuration(ms) {
+export function fmtDuration(ms, lang = get(locale)) {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  const pad = (n) => String(n).padStart(2, '0');
   const s = Math.floor(ms / 1000);
-  if (s < 60) return s + 's';
+  if (s < 60) return translateIn(lang, 'time.durationS', { s });
   const m = Math.floor(s / 60);
-  if (m < 60) return m + 'm ' + String(s % 60).padStart(2, '0') + 's';
-  return Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
+  if (m < 60) return translateIn(lang, 'time.durationMS', { m, s: pad(s % 60) });
+  return translateIn(lang, 'time.durationHM', { h: Math.floor(m / 60), m: pad(m % 60) });
 }

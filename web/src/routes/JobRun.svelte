@@ -4,6 +4,7 @@
   import AuthSetup from "../components/AuthSetup.svelte";
   import { apiFetch, jobPath, grants } from "../lib/api.js";
   import { allows, requiresText } from "../lib/authz.js";
+  import { locale, t } from "../lib/i18n.js";
 
   export let params;
   $: jobName = decodeURIComponent(params.name);
@@ -17,7 +18,7 @@
   let fromID = readFrom();
 
   let prefillRun = "",
-    notice = "",
+    notice = null,
     inputs = [],
     formParams = {},
     loading = true,
@@ -45,7 +46,7 @@
   async function load() {
     loading = true;
     error = "";
-    notice = "";
+    notice = null;
     prefillRun = "";
     try {
       const job = await apiFetch("/api/v1/jobs/" + jobPath(jobName));
@@ -55,14 +56,13 @@
         try {
           const src = await apiFetch("/api/v1/runs/" + encodeURIComponent(fromID));
           if (src.jobName !== jobName) {
-            notice =
-              "Run " + shortID(fromID) + " belongs to a different job; showing defaults.";
+            notice = { key: "jobRun.differentJob", params: { id: shortID(fromID) } };
           } else {
             old = src.params || {};
             prefillRun = fromID;
           }
         } catch (e) {
-          notice = "Could not load run " + shortID(fromID) + "; showing defaults.";
+          notice = { key: "jobRun.loadFailed", params: { id: shortID(fromID) } };
         }
       }
       const p = {};
@@ -117,25 +117,24 @@
 <div class="container">
   <AuthSetup />
   <div style="display:flex;align-items:center;gap:1rem;margin-bottom:1rem">
-    <a href="#/">← Jobs</a>
+    <a href="#/">{$t("jobDetail.back")}</a>
     <h1>{jobName}</h1>
   </div>
   <div style="border-bottom:1px solid var(--border);margin-bottom:1.5rem">
-    <a href="#/jobs/{encodeURIComponent(jobName)}" class="tab-link">History</a>
-    <a href="#/jobs/{encodeURIComponent(jobName)}/run" class="tab-link tab-active">▶ Run</a>
-    <a href="#/jobs/{encodeURIComponent(jobName)}/yaml" class="tab-link">YAML</a>
+    <a href="#/jobs/{encodeURIComponent(jobName)}" class="tab-link">{$t("jobDetail.history")}</a>
+    <a href="#/jobs/{encodeURIComponent(jobName)}/run" class="tab-link tab-active">{$t("jobDetail.run")}</a>
+    <a href="#/jobs/{encodeURIComponent(jobName)}/yaml" class="tab-link">{$t("common.yaml")}</a>
   </div>
-  {#if loading}<div class="loading">Loading...</div>
+  {#if loading}<div class="loading">{$t("common.loading")}</div>
   {:else}
     {#if error}<div class="error">{error}</div>{/if}
-    {#if notice}<div class="meta" style="margin-bottom:1rem">{notice}</div>{/if}
+    {#if notice}<div class="meta" style="margin-bottom:1rem">{$t(notice.key, notice.params)}</div>{/if}
     {#if prefillRun}<div class="meta" style="margin-bottom:1rem">
-        Prefilled from run <a href="#/runs/{prefillRun}">{shortID(prefillRun)}</a>.
-        Review the values before running.
+        {$t("jobRun.prefilledPre")} <a href="#/runs/{prefillRun}">{shortID(prefillRun)}</a>{$t("jobRun.prefilledPost")}
       </div>{/if}
     <div style="max-width:480px">
       {#if !inputs.length}<p class="meta" style="margin-bottom:1rem">
-          This job has no parameters.
+          {$t("jobRun.noParams")}
         </p>{/if}
       {#each inputs as inp (inp.name)}
         <div style="margin-bottom:1rem">
@@ -155,7 +154,7 @@
               style="width:100%"
               bind:value={formParams[inp.name]}
             >
-              <option value="">-- select --</option>
+              <option value="">{$t("jobRun.select")}</option>
               {#each inp.choices as choice}
                 <option value={choice}>{choice}</option>
               {/each}
@@ -194,11 +193,11 @@
       <button
         class="btn"
         disabled={!canRun}
-        title={mayTrigger ? "" : requiresText("run.trigger", jobName)}
+        title={mayTrigger ? "" : requiresText("run.trigger", jobName, $locale)}
         on:click={triggerRun}
         style="margin-top:0.5rem;padding:0.5rem 1.5rem"
       >
-        ▶ {submitting ? "Running..." : "Run"}
+        ▶ {submitting ? $t("jobRun.submitting") : $t("jobRun.run")}
       </button>
     </div>
   {/if}

@@ -1,4 +1,5 @@
 import { writable, get, derived } from 'svelte/store';
+import { translate } from './i18n.js';
 
 export const token = writable(localStorage.getItem('ecd_token') || '');
 export const serverURL = writable(localStorage.getItem('ecd_server') || window.location.origin);
@@ -9,11 +10,14 @@ export const currentUser = writable(null);
 export const grants = derived(currentUser, (u) => (u ? u.permissions ?? null : null));
 
 // ApiError is thrown for non-OK API responses; message is the response body.
+// Errors the UI itself produces (not the server) also carry the i18n key they
+// were built from, with message already translated at throw time.
 export class ApiError extends Error {
-  constructor(message, status) {
+  constructor(message, status, key) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    if (key) this.key = key;
   }
 }
 // Server-set display preference (from /api/v1/ui-config): when true, the run log
@@ -131,7 +135,7 @@ export async function apiFetch(path, options = {}) {
       window.location.href = url + '/api/v1/auth/oidc-login';
       throw new Error('sso-redirect');
     }
-    throw new ApiError('Unauthorized — check your token', 401);
+    throw new ApiError(translate('api.unauthorized'), 401, 'api.unauthorized');
   }
   if (!resp.ok) await failResponse(resp);
   if (resp.status === 204) return null;
@@ -151,7 +155,7 @@ export async function apiFetchText(path, options = {}) {
       window.location.href = url + '/api/v1/auth/oidc-login';
       throw new Error('sso-redirect');
     }
-    throw new ApiError('Unauthorized — check your token', 401);
+    throw new ApiError(translate('api.unauthorized'), 401, 'api.unauthorized');
   }
   if (!resp.ok) await failResponse(resp);
   return resp.text();

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/svelte';
+import { render, screen, waitFor, fireEvent } from '@testing-library/svelte';
 import { get } from 'svelte/store';
 import App from './App.svelte';
 import { authReady, currentUser, browserSSOEnabled } from './lib/api.js';
@@ -110,6 +110,39 @@ describe('App — logged-in header', () => {
       expect(screen.getByText('user@example.com')).toBeInTheDocument();
       expect(screen.getByText('Log out')).toBeInTheDocument();
     });
+
+    unmount();
+  });
+
+  it('renders Japanese from the first paint when the browser prefers ja', () => {
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['ja-JP', 'en']);
+    currentUser.set({ email: 'user@example.com' });
+    authReady.set(true);
+    const { unmount } = render(App);
+    expect(screen.getByText('ログアウト')).toBeInTheDocument();
+    unmount();
+    vi.restoreAllMocks();
+  });
+
+  it('has a Language select that switches the header to Japanese without reload', async () => {
+    currentUser.set({ email: 'user@example.com' });
+    authReady.set(true);
+
+    const { unmount } = render(App);
+
+    const select = await screen.findByRole('combobox', { name: 'Language' });
+    const options = [...select.querySelectorAll('option')].map((o) => o.textContent);
+    expect(options).toEqual(['English', '日本語']);
+    expect(screen.getByText('Log out')).toBeInTheDocument();
+
+    await fireEvent.change(select, { target: { value: 'ja' } });
+
+    await waitFor(() => {
+      expect(screen.getByText('ログアウト')).toBeInTheDocument();
+    });
+    expect(screen.queryByText('Log out')).not.toBeInTheDocument();
+    expect(localStorage.getItem('ucd.locale')).toBe('ja');
+    expect(document.documentElement.lang).toBe('ja');
 
     unmount();
   });

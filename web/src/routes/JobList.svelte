@@ -2,7 +2,8 @@
   import { onMount, onDestroy } from 'svelte';
   import AuthSetup from '../components/AuthSetup.svelte';
   import { apiFetch } from '../lib/api.js';
-  import { fmtTime, fmtRelative, fmtDuration, statusBadge, buildJobTree, flattenJobTree, folderPaths, loadSort, saveSort, runDurationMs } from '../lib/utils.js';
+  import { locale, t } from '../lib/i18n.js';
+  import { fmtTime, fmtRelative, fmtDuration, statusBadge, statusLabel, buildJobTree, flattenJobTree, folderPaths, loadSort, saveSort, runDurationMs } from '../lib/utils.js';
 
   let jobs = [], loading = true, error = '';
   let filterQuery = '';
@@ -32,11 +33,11 @@
   $: rows = flattenJobTree(tree, collapsed, filterQuery, sort);
 
   const COLUMNS = [
-    { key: 'name', label: 'Name' },
-    { key: 'status', label: 'Status' },
-    { key: 'lastRun', label: 'Last run' },
-    { key: 'duration', label: 'Duration' },
-    { key: 'updated', label: 'Updated' },
+    { key: 'name', labelKey: 'jobList.columns.name' },
+    { key: 'status', labelKey: 'jobList.columns.status' },
+    { key: 'lastRun', labelKey: 'jobList.columns.lastRun' },
+    { key: 'duration', labelKey: 'jobList.columns.duration' },
+    { key: 'updated', labelKey: 'jobList.columns.updated' },
   ];
   // Clicking the active column reverses it; a newly chosen column starts
   // ascending for Name and Status (failed first) and descending (newest / longest) otherwise.
@@ -46,9 +47,9 @@
       : { key, dir: key === 'name' || key === 'status' ? 'asc' : 'desc' };
     saveSort(sort);
   }
-  function lastRunDuration(job) {
+  function lastRunDuration(job, lang) {
     const ms = runDurationMs(job.lastRun);
-    return ms == null ? '' : fmtDuration(ms);
+    return ms == null ? '' : fmtDuration(ms, lang);
   }
 
   $: runningJobs = jobs
@@ -125,19 +126,19 @@
 
 <div class="container">
   <AuthSetup />
-  <h1>Jobs</h1>
-  {#if loading}<div class="loading">Loading...</div>
+  <h1>{$t('jobList.title')}</h1>
+  {#if loading}<div class="loading">{$t('common.loading')}</div>
   {:else if error}<div class="error">{error}</div>
-  {:else if !jobs.length}<div class="empty">No jobs yet. Apply a job YAML to get started.</div>
+  {:else if !jobs.length}<div class="empty">{$t('jobList.empty')}</div>
   {:else}
   <input
     type="text"
     class="filter-input"
-    placeholder="Filter jobs..."
+    placeholder={$t('jobList.filterPlaceholder')}
     bind:value={filterQuery}
   />
   {#if runningJobs.length}
-    <div class="meta" style="margin:0.75rem 0 0.25rem;font-size:0.8rem">Running</div>
+    <div class="meta" style="margin:0.75rem 0 0.25rem;font-size:0.8rem">{$t('jobList.running')}</div>
     <table>
       <tbody>
         {#each runningJobs as j (j.name)}
@@ -148,22 +149,22 @@
             <td style="padding-left:0.75rem">
               <a href="#/jobs/{encodeURIComponent(j.name)}">{j.name}</a>
               {#if _running}
-                <span class="badge badge-running" style="margin-left:0.5rem">● Running{_running > 1 ? ` (${_running})` : ''}</span>
+                <span class="badge badge-running" style="margin-left:0.5rem">● {statusLabel('Running', $locale)}{_running > 1 ? ` (${_running})` : ''}</span>
               {/if}
               {#if _queued}
-                <span class="badge badge-queued" style="margin-left:0.5rem" title="Waiting for an available agent">◷ Queued{_queued > 1 ? ` (${_queued})` : ''}</span>
+                <span class="badge badge-queued" style="margin-left:0.5rem" title={$t('jobList.waitingForAgent')}>◷ {statusLabel('Queued', $locale)}{_queued > 1 ? ` (${_queued})` : ''}</span>
               {/if}
             </td>
-            <td class="meta">{fmtTime(j.updatedAt)}</td>
-            <td><a href="#/jobs/{encodeURIComponent(j.name)}" class="btn">Runs →</a></td>
+            <td class="meta">{fmtTime(j.updatedAt, $locale)}</td>
+            <td><a href="#/jobs/{encodeURIComponent(j.name)}" class="btn">{$t('jobList.runs')}</a></td>
           </tr>
         {/each}
       </tbody>
     </table>
-    <div class="meta" style="margin:0.75rem 0 0.25rem;font-size:0.8rem">All jobs</div>
+    <div class="meta" style="margin:0.75rem 0 0.25rem;font-size:0.8rem">{$t('jobList.allJobs')}</div>
   {/if}
   {#if !rows.length}
-    <div class="empty">No jobs match "{filterQuery}".</div>
+    <div class="empty">{$t('jobList.noMatch', { query: filterQuery })}</div>
   {:else}
   <table>
     <thead>
@@ -171,7 +172,7 @@
         {#each COLUMNS as c (c.key)}
           <th aria-sort={sort.key === c.key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}>
             <button type="button" class="sort-btn" on:click={() => setSort(c.key)}>
-              {c.label}{#if sort.key === c.key}<span aria-hidden="true"> {sort.dir === 'asc' ? '▲' : '▼'}</span>{/if}
+              {$t(c.labelKey)}{#if sort.key === c.key}<span aria-hidden="true"> {sort.dir === 'asc' ? '▲' : '▼'}</span>{/if}
             </button>
           </th>
         {/each}
@@ -197,16 +198,16 @@
                 {@const _queued = _runs.filter((r) => r.status === 'Queued').length}
                 {#if _running}
                   <span class="badge badge-running" style="margin-left:0.5rem">
-                    ● Running{_running > 1 ? ` (${_running})` : ''}
+                    ● {statusLabel('Running', $locale)}{_running > 1 ? ` (${_running})` : ''}
                   </span>
                 {/if}
                 {#if _queued}
                   <span
                     class="badge badge-queued"
                     style="margin-left:0.5rem"
-                    title="Waiting for an available agent"
+                    title={$t('jobList.waitingForAgent')}
                   >
-                    ◷ Queued{_queued > 1 ? ` (${_queued})` : ''}
+                    ◷ {statusLabel('Queued', $locale)}{_queued > 1 ? ` (${_queued})` : ''}
                   </span>
                 {/if}
               {/if}
@@ -216,23 +217,23 @@
             </td>
             <td class="meta">
               {#if row.job.lastRun}
-                <span class={statusBadge(row.job.lastRun.status)}>{row.job.lastRun.status}</span>
+                <span class={statusBadge(row.job.lastRun.status)}>{statusLabel(row.job.lastRun.status, $locale)}</span>
               {/if}
             </td>
             <td class="meta">
-              {#if row.job.lastRun}{fmtRelative(row.job.lastRun.createdAt)}{/if}
+              {#if row.job.lastRun}{fmtRelative(row.job.lastRun.createdAt, $locale)}{/if}
             </td>
-            <td class="meta">{lastRunDuration(row.job)}</td>
-            <td class="meta">{fmtTime(row.job.updatedAt)}</td>
+            <td class="meta">{lastRunDuration(row.job, $locale)}</td>
+            <td class="meta">{fmtTime(row.job.updatedAt, $locale)}</td>
             <td>
               <button
                 type="button"
                 class="btn"
-                aria-label="Recent runs"
+                aria-label={$t('jobList.recentRuns')}
                 aria-expanded={expandedJob === row.job.name ? 'true' : 'false'}
                 on:click|stopPropagation={() => toggleExpand(row.job.name)}
-              >Recent runs {expandedJob === row.job.name ? '▴' : '▾'}</button>
-              <a href="#/jobs/{encodeURIComponent(row.job.name)}" class="btn" on:click|stopPropagation>Runs →</a>
+              >{$t('jobList.recentRuns')} {expandedJob === row.job.name ? '▴' : '▾'}</button>
+              <a href="#/jobs/{encodeURIComponent(row.job.name)}" class="btn" on:click|stopPropagation>{$t('jobList.runs')}</a>
             </td>
           </tr>
           {#if expandedJob === row.job.name}
@@ -240,22 +241,22 @@
               <td colspan="6" style="padding:0">
                 <div style="background:var(--bg-elev);border-top:1px solid var(--border);padding:0.5rem 1rem">
                   {#if expandedLoading}
-                    <div class="meta" style="padding:0.25rem 0">Loading...</div>
+                    <div class="meta" style="padding:0.25rem 0">{$t('common.loading')}</div>
                   {:else if !expandedRuns.length}
-                    <div class="meta" style="padding:0.25rem 0">No runs.</div>
+                    <div class="meta" style="padding:0.25rem 0">{$t('jobList.noRuns')}</div>
                   {:else}
                     {#each expandedRuns as r (r.id)}
                       <div
                         style="display:flex;align-items:center;gap:0.75rem;padding:0.3rem 0;cursor:pointer"
                         on:click|stopPropagation={() => { window.location.hash = '/runs/' + r.id; }}
                       >
-                        <span class={statusBadge(r.status)}>{r.status}</span>
+                        <span class={statusBadge(r.status)}>{statusLabel(r.status, $locale)}</span>
                         <span class="meta" style="font-family:monospace;font-size:0.8rem">{r.id.slice(0,8)}</span>
-                        <span class="meta">{fmtRelative(r.createdAt)}</span>
+                        <span class="meta">{fmtRelative(r.createdAt, $locale)}</span>
                       </div>
                     {/each}
                     <div style="margin-top:0.25rem">
-                      <a href="#/jobs/{encodeURIComponent(row.job.name)}" class="meta" style="font-size:0.8rem" on:click|stopPropagation>View all →</a>
+                      <a href="#/jobs/{encodeURIComponent(row.job.name)}" class="meta" style="font-size:0.8rem" on:click|stopPropagation>{$t('jobList.viewAll')}</a>
                     </div>
                   {/if}
                 </div>

@@ -4,6 +4,7 @@
   import { apiFetch, grants, currentUser } from '../lib/api.js';
   import { allows, requiresText } from '../lib/authz.js';
   import { fmtTime } from '../lib/utils.js';
+  import { locale, t, translate } from '../lib/i18n.js';
 
   let tokens = [], loading = true, error = '', createError = '';
   let newName = '', newExpiry = '', newRole = '', newAccount = '';
@@ -36,7 +37,7 @@
   async function create() {
     createError = ''; createdToken = null;
     const name = newName.trim();
-    if (!name) { createError = 'Please enter a name'; return; }
+    if (!name) { createError = translate('tokenList.enterName'); return; }
     try {
       const body = { name };
       if (newExpiry.trim()) body.expiresIn = newExpiry.trim();
@@ -54,7 +55,7 @@
   }
 
   async function remove(id) {
-    if (!confirm('Delete this token?')) return;
+    if (!confirm(translate('tokenList.confirmDelete'))) return;
     try {
       await apiFetch(`/api/v1/tokens/${id}`, { method: 'DELETE' });
       await load();
@@ -70,39 +71,39 @@
 
 <div class="container">
   <AuthSetup />
-  <h1>Personal Access Tokens</h1>
+  <h1>{$t('tokenList.title')}</h1>
 
   {#if createdToken}
   <div class="card" style="margin-bottom:1rem;border-color:var(--success)">
-    <h2 style="color:var(--success)">Token issued</h2>
+    <h2 style="color:var(--success)">{$t('tokenList.issued')}</h2>
     <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:0.5rem">
-      This token will only be shown once. Copy it now.
+      {$t('tokenList.shownOnce')}
     </p>
     <div style="display:flex;gap:0.5rem;align-items:center">
       <code style="flex:1;background:var(--bg-inset);padding:0.5rem;border-radius:4px;word-break:break-all;font-size:0.85rem">{createdToken}</code>
-      <button class="btn" on:click={copyToken}>Copy</button>
-      <button class="btn btn-danger" on:click={() => createdToken = null}>Close</button>
+      <button class="btn" on:click={copyToken}>{$t('common.copy')}</button>
+      <button class="btn btn-danger" on:click={() => createdToken = null}>{$t('common.close')}</button>
     </div>
   </div>
   {/if}
 
   <div class="card" style="margin-bottom:1rem">
-    <h2>Issue New Token</h2>
+    <h2>{$t('tokenList.issueNew')}</h2>
     <div style="display:flex;gap:0.5rem;margin-top:0.75rem;flex-wrap:wrap">
-      <input class="token-input" bind:value={newName} placeholder="Name (e.g. ci-deploy)" style="flex:2;min-width:150px"/>
-      <input class="token-input" bind:value={newExpiry} placeholder="Expiry (e.g. 24h, 720h), optional" style="flex:1;min-width:120px"/>
+      <input class="token-input" bind:value={newName} placeholder={$t('tokenList.namePlaceholder')} style="flex:2;min-width:150px"/>
+      <input class="token-input" bind:value={newExpiry} placeholder={$t('tokenList.expiryPlaceholder')} style="flex:1;min-width:120px"/>
       {#if canPickAccount}
-      <input class="token-input" bind:value={newAccount} placeholder="Account (service account name), default: yourself" style="flex:2;min-width:150px"/>
+      <input class="token-input" bind:value={newAccount} placeholder={$t('tokenList.accountPlaceholder')} style="flex:2;min-width:150px"/>
       {/if}
-      <select class="token-input" bind:value={newRole} style="flex:1;min-width:120px" disabled={chosenPerms.length > 0} title="Cannot exceed your own role; choose permissions instead for a narrower token">
-        <option value="">Role (default: yourself)</option>
+      <select class="token-input" bind:value={newRole} style="flex:1;min-width:120px" disabled={chosenPerms.length > 0} title={$t('tokenList.roleTitle')}>
+        <option value="">{$t('tokenList.roleDefault')}</option>
         {#each roleOptions as r}<option value={r}>{r}</option>{/each}
       </select>
-      <button class="btn" disabled={!canCreate} title={canCreate ? '' : requiresText('token.create')} on:click={create}>Issue</button>
+      <button class="btn" disabled={!canCreate} title={canCreate ? '' : requiresText('token.create', undefined, $locale)} on:click={create}>{$t('tokenList.issue')}</button>
     </div>
     {#if heldPerms.length}
     <fieldset style="margin-top:0.75rem;border:1px solid var(--border);border-radius:4px;padding:0.5rem">
-      <legend class="meta" style="font-size:0.8rem">Or limit to specific permissions (replaces the role)</legend>
+      <legend class="meta" style="font-size:0.8rem">{$t('tokenList.limitPerms')}</legend>
       <div style="display:flex;flex-wrap:wrap;gap:0.25rem 1rem">
         {#each heldPerms as p (p)}
           <label style="font-size:0.8rem;cursor:pointer"><input type="checkbox" value={p} bind:group={chosenPerms} /> {p}</label>
@@ -113,34 +114,34 @@
     {#if createError}<div class="error" style="margin-top:0.5rem">{createError}</div>{/if}
   </div>
 
-  {#if loading}<div class="loading">Loading...</div>
+  {#if loading}<div class="loading">{$t('common.loading')}</div>
   {:else if error}<div class="error">{error}</div>
-  {:else if !tokens.length}<div class="empty">No tokens.</div>
+  {:else if !tokens.length}<div class="empty">{$t('tokenList.empty')}</div>
   {:else}
-  <h2 style="margin-bottom:0.5rem">{canManage ? 'All tokens' : 'Your tokens'}</h2>
+  <h2 style="margin-bottom:0.5rem">{canManage ? $t('tokenList.allTokens') : $t('tokenList.yourTokens')}</h2>
   <table>
     <thead>
       <tr>
-        <th>Name</th>
-        <th>Account</th>
-        {#if canManage}<th>Owner</th>{/if}
-        <th>Role</th>
-        <th>Created</th>
-        <th>Expires</th>
+        <th>{$t('common.name')}</th>
+        <th>{$t('tokenList.account')}</th>
+        {#if canManage}<th>{$t('tokenList.owner')}</th>{/if}
+        <th>{$t('tokenList.role')}</th>
+        <th>{$t('common.created')}</th>
+        <th>{$t('tokenList.expires')}</th>
         <th></th>
       </tr>
     </thead>
     <tbody>
-      {#each tokens as t (t.id)}
+      {#each tokens as tk (tk.id)}
         <tr>
-          <td>{t.name}</td>
-          <td class="meta">{t.account || '—'}</td>
-          {#if canManage}<td class="meta">{t.owner || '—'}</td>{/if}
-          <td class="meta">{t.role || (t.permissions ? t.permissions.join(', ') : '')}</td>
-          <td class="meta">{fmtTime(t.createdAt)}</td>
-          <td class="meta">{t.expiresAt ? fmtTime(t.expiresAt) : 'No expiry'}</td>
+          <td>{tk.name}</td>
+          <td class="meta">{tk.account || '—'}</td>
+          {#if canManage}<td class="meta">{tk.owner || '—'}</td>{/if}
+          <td class="meta">{tk.role || (tk.permissions ? tk.permissions.join(', ') : '')}</td>
+          <td class="meta">{fmtTime(tk.createdAt, $locale)}</td>
+          <td class="meta">{tk.expiresAt ? fmtTime(tk.expiresAt, $locale) : $t('tokenList.noExpiry')}</td>
           <td>
-            <button class="btn btn-danger" on:click={() => remove(t.id)}>Delete</button>
+            <button class="btn btn-danger" on:click={() => remove(tk.id)}>{$t('common.delete')}</button>
           </td>
         </tr>
       {/each}
