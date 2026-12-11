@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/stretchr/testify/assert"
@@ -156,6 +157,8 @@ func TestFinishRun_DeletesJournal(t *testing.T) {
 	id := newRunningRun(t, pg)
 
 	require.NoError(t, pg.AppendRunJournal(ctx, id, 0, []JournalEntry{je(0, "claim", "claim", `{}`), je(1, "k", "decision", `{}`)}))
+	_, err := pg.AppendLogs(ctx, []LogAppend{{RunID: id, Stream: "stdout", Timestamp: time.Now(), Line: "x", StreamKey: "k/stdout", EndOffset: 5}})
+	require.NoError(t, err)
 	updated, err := pg.FinishRun(ctx, id, api.RunFailed)
 	require.NoError(t, err)
 	require.True(t, updated)
@@ -163,6 +166,9 @@ func TestFinishRun_DeletesJournal(t *testing.T) {
 	_, entries, err := pg.GetRunJournal(ctx, id)
 	require.NoError(t, err)
 	assert.Empty(t, entries)
+	offs, err := pg.GetLogOffsets(ctx, id)
+	require.NoError(t, err)
+	assert.Empty(t, offs)
 }
 
 func TestClaimNextRun_DurableOnlyWithCapabilityAndGroup(t *testing.T) {

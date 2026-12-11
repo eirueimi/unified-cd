@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -429,20 +430,28 @@ func (p *Postgres) CreateRun(ctx context.Context, jobName string, params map[str
 	}
 	const q = `
 		INSERT INTO runs(job_name, params, spec, agent_selector, required_caps, triggered_by, detached, display_name,
-		                 trigger, job_labels, job_annotations, scheduled_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9, $10, $11, $12)
+		                 trigger, job_labels, job_annotations, scheduled_at, call_parent_run_id, call_idempotency_key)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9, $10, $11, $12, NULLIF($13, '')::uuid, NULLIF($14, ''))
 		RETURNING id, job_name, status, params, created_at, updated_at, triggered_by, display_name,
 		          trigger, job_labels, job_annotations, scheduled_at;
 	`
+	// The parent column is only meaningful together with a key.
+	callParent := ""
+	if origin.Call.Key != "" {
+		callParent = origin.Call.ParentRunID
+	}
 	var r api.Run
 	var paramsOut, labelsOut, annotationsOut []byte
 	var status string
 	var displayNameOut *string
 	err = p.pool.QueryRow(ctx, q, jobName, paramsJSON, spec, agentSelector, requiredCaps, triggeredBy, detached, displayName,
-		origin.Trigger, jobLabels, jobAnnotations, origin.ScheduledAt).
+		origin.Trigger, jobLabels, jobAnnotations, origin.ScheduledAt, callParent, origin.Call.Key).
 		Scan(&r.ID, &r.JobName, &status, &paramsOut, &r.CreatedAt, &r.UpdatedAt, &r.TriggeredBy, &displayNameOut,
 			&r.Trigger, &labelsOut, &annotationsOut, &r.ScheduledAt)
 	if err != nil {
+		if origin.Call.Key != "" && isUniqueViolation(err) {
+			return nil, ErrDuplicateChildRun
+		}
 		return nil, fmt.Errorf("create run: %w", err)
 	}
 	r.JobLabels = stringMapFromJSON(labelsOut)
@@ -1259,6 +1268,9 @@ WHERE id = $2 AND status NOT IN ('Succeeded', 'Failed', 'Cancelled')
 	if _, err := tx.Exec(ctx, `DELETE FROM run_journal WHERE run_id = $1`, runID); err != nil {
 		return false, err
 	}
+	if _, err := tx.Exec(ctx, `DELETE FROM run_log_offsets WHERE run_id = $1`, runID); err != nil {
+		return false, err
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
@@ -1704,6 +1716,19 @@ func (p *Postgres) AppendLogs(ctx context.Context, lines []LogAppend) ([]int64, 
 	out := make([]int64, len(lines))
 	for _, runID := range order {
 		idx := byRun[runID]
+		keyed := false
+		for _, i := range idx {
+			if lines[i].StreamKey != "" {
+				keyed = true
+				break
+			}
+		}
+		if keyed {
+			if err := p.appendKeyedLogs(ctx, runID, lines, idx, out); err != nil {
+				return nil, fmt.Errorf("append logs for run %s: %w", runID, err)
+			}
+			continue
+		}
 		steps := make([]int32, len(idx))
 		streams := make([]string, len(idx))
 		stamps := make([]time.Time, len(idx))
@@ -1757,6 +1782,136 @@ func (p *Postgres) AppendLogs(ctx context.Context, lines []LogAppend) ([]int64, 
 		p.notifyLogAppended(ctx, runID, seqs[len(seqs)-1])
 	}
 	return out, nil
+}
+
+// appendKeyedLogs is AppendLogs' path for a run group containing lines with a
+// StreamKey. In one transaction it locks the run's offset rows for the keys
+// involved, drops lines whose EndOffset is already covered (out[i] =
+// LogSeqDuplicate), inserts the rest in input order and advances each key's
+// offset to the greatest EndOffset written. A sealed run drops everything
+// (out[i] stays 0), as on the plain path.
+func (p *Postgres) appendKeyedLogs(ctx context.Context, runID string, lines []LogAppend, idx []int, out []int64) error {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var sealed bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_log_archives WHERE run_id = $1::uuid)`, runID).Scan(&sealed); err != nil {
+		return err
+	}
+	if sealed {
+		return nil
+	}
+
+	var keys []string
+	seen := map[string]bool{}
+	for _, i := range idx {
+		if k := lines[i].StreamKey; k != "" && !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	// Create missing rows (-1 = nothing written yet) so FOR UPDATE has
+	// something to lock; ordered locking keeps concurrent writers deadlock-free.
+	sort.Strings(keys)
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO run_log_offsets(run_id, stream_key, end_offset)
+		 SELECT $1::uuid, k, -1 FROM unnest($2::text[]) AS k ON CONFLICT DO NOTHING`, runID, keys); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx,
+		`SELECT stream_key, end_offset FROM run_log_offsets
+		 WHERE run_id = $1::uuid AND stream_key = ANY($2::text[]) ORDER BY stream_key FOR UPDATE`, runID, keys)
+	if err != nil {
+		return err
+	}
+	stored := make(map[string]int64, len(keys))
+	for rows.Next() {
+		var k string
+		var o int64
+		if err := rows.Scan(&k, &o); err != nil {
+			rows.Close()
+			return err
+		}
+		stored[k] = o
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	var keep []int
+	maxEnd := map[string]int64{}
+	for _, i := range idx {
+		l := lines[i]
+		if l.StreamKey != "" {
+			if l.EndOffset <= stored[l.StreamKey] {
+				out[i] = LogSeqDuplicate
+				continue
+			}
+			if l.EndOffset > maxEnd[l.StreamKey] {
+				maxEnd[l.StreamKey] = l.EndOffset
+			}
+		}
+		keep = append(keep, i)
+	}
+	if len(keep) == 0 {
+		return tx.Commit(ctx)
+	}
+
+	steps := make([]int32, len(keep))
+	streams := make([]string, len(keep))
+	stamps := make([]time.Time, len(keep))
+	texts := make([]string, len(keep))
+	for j, i := range keep {
+		steps[j] = int32(lines[i].StepIndex)
+		streams[j] = lines[i].Stream
+		stamps[j] = lines[i].Timestamp
+		texts[j] = lines[i].Line
+	}
+	irows, err := tx.Query(ctx, `
+		INSERT INTO logs(run_id, step_index, stream, ts, line)
+		SELECT $1::uuid, s.step_index, s.stream, s.ts, s.line
+		FROM unnest($2::int[], $3::text[], $4::timestamptz[], $5::text[])
+			WITH ORDINALITY AS s(step_index, stream, ts, line, ord)
+		ORDER BY s.ord
+		RETURNING seq`, runID, steps, streams, stamps, texts)
+	if err != nil {
+		return err
+	}
+	seqs := make([]int64, 0, len(keep))
+	for irows.Next() {
+		var seq int64
+		if err := irows.Scan(&seq); err != nil {
+			irows.Close()
+			return err
+		}
+		seqs = append(seqs, seq)
+	}
+	irows.Close()
+	if err := irows.Err(); err != nil {
+		return err
+	}
+	if len(seqs) != len(keep) {
+		return fmt.Errorf("inserted %d of %d lines", len(seqs), len(keep))
+	}
+	for j, i := range keep {
+		out[i] = seqs[j]
+	}
+	for k, end := range maxEnd {
+		if _, err := tx.Exec(ctx,
+			`UPDATE run_log_offsets SET end_offset = GREATEST(end_offset, $3) WHERE run_id = $1::uuid AND stream_key = $2`,
+			runID, k, end); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	p.notifyLogAppended(ctx, runID, seqs[len(seqs)-1])
+	return nil
 }
 
 func (p *Postgres) TailLogs(ctx context.Context, runID string, afterSeq int64, limit int) ([]api.LogLine, error) {
@@ -2249,6 +2404,7 @@ func (p *Postgres) ListStuckRuns(ctx context.Context, staleAfter, grace time.Dur
 		  AND r.claimed_at IS NOT NULL
 		  AND r.claimed_at < NOW() - make_interval(secs => $2)
 		  AND (a.id IS NULL OR a.last_seen_at < NOW() - make_interval(secs => $1))
+		  AND r.takeover_after IS NULL
 	`
 	rows, err := p.pool.Query(ctx, q, staleAfter.Seconds(), grace.Seconds())
 	if err != nil {

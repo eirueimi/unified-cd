@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
+	"github.com/eirueimi/unified-cd/internal/api"
+	"github.com/eirueimi/unified-cd/internal/dsl"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -135,4 +138,151 @@ func (p *Postgres) SetAgentTakeoverGroup(ctx context.Context, agentID, group str
 		return fmt.Errorf("set agent takeover group: %w", err)
 	}
 	return nil
+}
+
+// OrphanedRunRef identifies a durable run awaiting takeover.
+type OrphanedRunRef struct {
+	ID            string
+	Detached      bool
+	TakeoverAfter time.Time
+}
+
+// ErrDuplicateChildRun is returned by CreateRun when a run with the same
+// (parent run, call idempotency key) already exists.
+var ErrDuplicateChildRun = errors.New("child run with this idempotency key already exists")
+
+// MarkRunAwaitingTakeover flags a Running durable run as orphaned. The first
+// mark wins; later calls keep the original timestamp. durable is false when
+// the run is not a Running durable run.
+func (p *Postgres) MarkRunAwaitingTakeover(ctx context.Context, runID string) (bool, error) {
+	var id string
+	err := p.pool.QueryRow(ctx,
+		`UPDATE runs SET takeover_after = COALESCE(takeover_after, NOW())
+		 WHERE id = $1 AND status = 'Running' AND durable RETURNING id`, runID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("mark run awaiting takeover: %w", err)
+	}
+	return true, nil
+}
+
+// ListOrphanedRuns lists Running durable runs awaiting takeover in group, of
+// the given detached kind, oldest first.
+func (p *Postgres) ListOrphanedRuns(ctx context.Context, group string, detached bool, limit int) ([]OrphanedRunRef, error) {
+	rows, err := p.pool.Query(ctx,
+		`SELECT id, detached, takeover_after FROM runs
+		 WHERE status = 'Running' AND durable AND takeover_after IS NOT NULL
+		   AND takeover_group = $1 AND detached = $2
+		 ORDER BY takeover_after, id LIMIT $3`, group, detached, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list orphaned runs: %w", err)
+	}
+	defer rows.Close()
+	var out []OrphanedRunRef
+	for rows.Next() {
+		var r OrphanedRunRef
+		if err := rows.Scan(&r.ID, &r.Detached, &r.TakeoverAfter); err != nil {
+			return nil, fmt.Errorf("list orphaned runs: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// TakeoverRun atomically hands an awaiting run to agentID when the agent is in
+// the run's takeover group. claimed_at is deliberately left alone. ok is false
+// when another agent won, the run is no longer awaiting, or the group differs.
+func (p *Postgres) TakeoverRun(ctx context.Context, runID, agentID string) (int, bool, error) {
+	var epoch int
+	err := p.pool.QueryRow(ctx,
+		`UPDATE runs r SET claimed_by = $2, claim_epoch = r.claim_epoch + 1, takeover_after = NULL, updated_at = NOW()
+		 FROM agents a
+		 WHERE r.id = $1 AND a.id = $2 AND r.status = 'Running' AND r.durable
+		   AND r.takeover_after IS NOT NULL AND r.takeover_group = a.takeover_group
+		 RETURNING r.claim_epoch`, runID, agentID).Scan(&epoch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("takeover run: %w", err)
+	}
+	return epoch, true, nil
+}
+
+// ListExpiredTakeovers lists Running runs whose takeover wait exceeded timeout.
+func (p *Postgres) ListExpiredTakeovers(ctx context.Context, timeout time.Duration) ([]string, error) {
+	rows, err := p.pool.Query(ctx,
+		`SELECT id FROM runs WHERE status = 'Running'
+		 AND takeover_after < NOW() - make_interval(secs => $1) ORDER BY takeover_after, id`, timeout.Seconds())
+	if err != nil {
+		return nil, fmt.Errorf("list expired takeovers: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("list expired takeovers: %w", err)
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// GetLogOffsets returns the stored end offset per stream key of the run.
+func (p *Postgres) GetLogOffsets(ctx context.Context, runID string) (map[string]int64, error) {
+	rows, err := p.pool.Query(ctx, `SELECT stream_key, end_offset FROM run_log_offsets WHERE run_id = $1`, runID)
+	if err != nil {
+		return nil, fmt.Errorf("get log offsets: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var k string
+		var o int64
+		if err := rows.Scan(&k, &o); err != nil {
+			return nil, fmt.Errorf("get log offsets: %w", err)
+		}
+		out[k] = o
+	}
+	return out, rows.Err()
+}
+
+// GetSidecarLogSince returns the newest stored log timestamp per sidecar step
+// index, so a taking-over agent can resume each sidecar's log stream.
+func (p *Postgres) GetSidecarLogSince(ctx context.Context, runID string) (map[int]time.Time, error) {
+	rows, err := p.pool.Query(ctx,
+		`SELECT step_index, MAX(ts) FROM logs WHERE run_id = $1 AND step_index >= $2 GROUP BY step_index`,
+		runID, dsl.SidecarLogIndexBase)
+	if err != nil {
+		return nil, fmt.Errorf("get sidecar log since: %w", err)
+	}
+	defer rows.Close()
+	out := map[int]time.Time{}
+	for rows.Next() {
+		var idx int
+		var ts time.Time
+		if err := rows.Scan(&idx, &ts); err != nil {
+			return nil, fmt.Errorf("get sidecar log since: %w", err)
+		}
+		out[idx] = ts
+	}
+	return out, rows.Err()
+}
+
+// GetChildRunByIdempotencyKey returns the child run created with the
+// (parent, key) idempotency key, or nil, nil when there is none.
+func (p *Postgres) GetChildRunByIdempotencyKey(ctx context.Context, parentRunID, key string) (*api.Run, error) {
+	var id string
+	err := p.pool.QueryRow(ctx,
+		`SELECT id FROM runs WHERE call_parent_run_id = $1 AND call_idempotency_key = $2`, parentRunID, key).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get child run by idempotency key: %w", err)
+	}
+	return p.GetRun(ctx, id)
 }

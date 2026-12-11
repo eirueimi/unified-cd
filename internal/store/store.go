@@ -249,6 +249,28 @@ type LogAppend struct {
 	Stream    string
 	Timestamp time.Time
 	Line      string
+	// StreamKey and EndOffset make a line idempotent across resends. When
+	// StreamKey is non-empty, AppendLogs drops the line if EndOffset is not
+	// above the offset already stored for (run, StreamKey) and returns
+	// LogSeqDuplicate for it. EndOffset is the byte offset just past the line
+	// in its source stream. Lines without a StreamKey are always appended.
+	StreamKey string
+	EndOffset int64
+}
+
+// LogSeqDuplicate is the seq AppendLogs returns for a line dropped because its
+// EndOffset was already covered. It is negative so it cannot be confused with
+// a real seq (> 0) or with 0, which means the run's logs are sealed. Consumers
+// that fan out per-line results (NOTIFY/SSE publishers and the like) must skip
+// lines carrying this value.
+const LogSeqDuplicate int64 = -1
+
+// CallIdempotency identifies a child run created by a call step so a retried
+// call (after a takeover) does not create a second child. The zero value
+// (empty Key) disables the check.
+type CallIdempotency struct {
+	ParentRunID string
+	Key         string
 }
 
 // RunOrigin is the origin metadata CreateRun records on a run. The zero value
@@ -258,6 +280,9 @@ type RunOrigin struct {
 	JobLabels      map[string]string
 	JobAnnotations map[string]string
 	ScheduledAt    *time.Time
+	// Call, when Key is set, makes CreateRun idempotent per (parent, key): a
+	// second create returns ErrDuplicateChildRun.
+	Call CallIdempotency
 }
 
 // JobMeta is the job metadata UpsertJob records. Nil maps clear the stored value.
@@ -330,6 +355,28 @@ type Store interface {
 	GetRunJournal(ctx context.Context, runID string) (epoch int, entries []JournalEntry, err error)
 	// SetAgentTakeoverGroup stores the agent's takeover group; "" stores NULL.
 	SetAgentTakeoverGroup(ctx context.Context, agentID, group string) error
+	// MarkRunAwaitingTakeover flags a Running durable run as orphaned
+	// (takeover_after = NOW(), kept if already set). durable is false when the
+	// run is not a Running durable run.
+	MarkRunAwaitingTakeover(ctx context.Context, runID string) (durable bool, err error)
+	// ListOrphanedRuns lists Running durable runs awaiting takeover in the
+	// takeover group, of the given detached kind, oldest first.
+	ListOrphanedRuns(ctx context.Context, group string, detached bool, limit int) ([]OrphanedRunRef, error)
+	// TakeoverRun hands an awaiting run to agentID if it is in the run's
+	// takeover group, bumping claim_epoch. ok is false when it lost the race
+	// or the agent may not take the run over.
+	TakeoverRun(ctx context.Context, runID, agentID string) (epoch int, ok bool, err error)
+	// ListExpiredTakeovers lists Running runs that have awaited takeover
+	// longer than timeout.
+	ListExpiredTakeovers(ctx context.Context, timeout time.Duration) ([]string, error)
+	// GetLogOffsets returns the stored end offset per stream key of the run.
+	GetLogOffsets(ctx context.Context, runID string) (map[string]int64, error)
+	// GetSidecarLogSince returns, per sidecar log step index, the timestamp of
+	// the newest stored line.
+	GetSidecarLogSince(ctx context.Context, runID string) (map[int]time.Time, error)
+	// GetChildRunByIdempotencyKey returns the child run created with the
+	// (parent, key) idempotency key, or nil, nil when none exists.
+	GetChildRunByIdempotencyKey(ctx context.Context, parentRunID, key string) (*api.Run, error)
 	MarkRunRunning(ctx context.Context, runID string) error
 	MarkRunFinished(ctx context.Context, runID string, status api.RunStatus) error
 	// FinishRun is like MarkRunFinished but reports whether the run actually
