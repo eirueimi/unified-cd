@@ -262,7 +262,11 @@ controller's accepted offsets. Sidecar log pumps resume from a journaled
   secret values. On replay, a step's outputs are re-evaluated from the step's
   stdout file in the pod (`/.ucd/steps/<execKey>/stdout`) with the re-fetched
   secrets, exactly as the original agent evaluated them. If the file is gone,
-  the run fails with an explicit message.
+  the run fails with an explicit message. Known gap: values a template
+  computes are journaled as computed (a `cache:` key/path, `matrix` variant
+  values), so a template that interpolates a secret or a secret-bearing
+  output stores that value in the journal; the operator manual warns
+  against it.
 - **Before the pod is ready.** Durability starts when the claim pod is Running
   and the journal entry "pod ready" exists. If the agent is lost earlier
   (volume-lock wait, pool claim, Pending, image pull), no step has run, so the

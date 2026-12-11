@@ -414,8 +414,17 @@ hours:
 
 - Secrets are fetched again by the taking agent. If a secret value changed in between, later
   steps see the new value. A step's outputs are re-evaluated from the step's stdout file in the
-  Pod with the re-fetched secrets, so no secret value is stored in the journal; if that file is
+  Pod with the re-fetched secrets, so step outputs are not stored in the journal; if that file is
   gone the step fails with `its outputs cannot be re-evaluated after an agent takeover`.
+  Values a template *computes* are journaled as computed, though: a `cache:` key or path, and
+  the values of a `matrix` expansion. If such a template uses `{{ .Secrets.* }}`, or a step output
+  that holds a secret, the secret value is stored in the run's journal in the controller database
+  until the run ends. Do not build cache keys or matrix values from secrets on durable runs.
+- One journal record may hold at most 64 KiB of JSON. A record that is larger (in practice a
+  large `matrix` expansion, or the frozen list of failed steps of a very wide run) is refused by
+  the controller with HTTP 400, and the run fails with a run-level log line
+  `run journal failure: journal append for key "<key>" rejected by controller (http 400)`. The
+  same job on a host agent, which keeps no journal, is not affected.
 - `{{ .Agent.ID }}` and `UNIFIED_AGENT_*` name the new agent for the steps that run after a
   takeover.
 - A step whose start was cut off before the command was launched fails with `step start was
