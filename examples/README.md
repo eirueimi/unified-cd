@@ -51,6 +51,7 @@ path-namespaced via `annotations.path: team-a`. The canonical parameterized buil
   apply that file first, or the run fails at creation with `PodTemplate "golang" is not declared`.
   The template sets a `serviceAccountName`, so the Kubernetes agent must allow it in its
   `podTemplatePolicy` (see `config/k8s-agent.yaml`).
+- `jobs/host-compatible.yaml` declares a `PodTemplate` with `nodeSelector`, `tolerations` and `resources.requests`, and a job that sets `podTemplate.hostCompatible: true`. A Kubernetes agent honours those settings; a host agent drops them and logs each one to the run log. Remove the flag and select a Kubernetes agent if they must take effect.
 - `call:` examples (`call-job.yaml`) hold an agent slot while waiting on the jobs they call, so a
   single-agent fleet must allow ≥2 concurrent runs (`--max-concurrent 2`) or provide a second
   agent — otherwise the child runs stay Queued and the parent waits. `agent-routing.yaml` pins its

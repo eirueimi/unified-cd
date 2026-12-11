@@ -138,34 +138,29 @@ func parseContainerDef(name string, c map[string]any) (containerDef, error) {
 				if k == "cpu" || k == "memory" {
 					continue
 				}
-				// Unreachable for any run created after the routing predicate
-				// (dsl.PodTemplateNeedsKubernetes / containerNeedsKubernetes) started
-				// looking inside resources.limits: a limits key other than cpu/memory
-				// (an extended resource, ephemeral-storage, hugepages-*, ...) now
-				// requires the "pod" capability, which a standard agent never
-				// advertises (agentCapabilities in agent.go) and which the controller
-				// never credits to an agent with no recorded capabilities, so no
-				// standard agent can claim this run. Left in place as defence in
-				// depth for a run created before that change, or for this builder
-				// being reached by some other path — do not delete as dead code.
+				// Reached on purpose only for a podTemplate.hostCompatible run: such
+				// a run may carry a limits key other than cpu/memory (an extended
+				// resource, ephemeral-storage, hugepages-*, ...), which the host
+				// drops (dsl.HostDroppedPaths names it in the run log). Without the
+				// flag the key requires the "pod" capability, which a standard agent
+				// never advertises, so the warning is unreachable there; it stays as
+				// defence in depth for a run created before that rule. Do not
+				// delete as dead code.
 				slog.Warn("podTemplate container resources.limits key is not supported on the host agent "+
-					"(only cpu/memory are mapped) and is ignored; route to a Kubernetes agent",
+					"(only cpu/memory are mapped) and is ignored; set podTemplate.hostCompatible to accept this or route to a Kubernetes agent",
 					"container", name, "key", k)
 			}
 		}
 		if reqs, ok := res["requests"].(map[string]any); ok && len(reqs) > 0 {
-			// Unreachable for any run created after the routing predicate
-			// (dsl.PodTemplateNeedsKubernetes / containerNeedsKubernetes) started
-			// looking inside resources: such a container now requires the "pod"
-			// capability, which a standard agent never advertises
-			// (agentCapabilities in agent.go), and the controller treats an agent
-			// with no recorded capabilities as advertising only native and
-			// container, so no standard agent can claim this run. This warning is
-			// left in place as defence in depth for a run created before that
-			// change, or for this builder being reached by some other path — do
-			// not delete as dead code.
+			// Reached on purpose only for a podTemplate.hostCompatible run, whose
+			// non-empty resources.requests the host drops (dsl.HostDroppedPaths
+			// names it in the run log). Without the flag such a container
+			// requires the "pod" capability, which a standard agent never
+			// advertises, so the warning is unreachable there; it stays as
+			// defence in depth for a run created before that rule. Do not delete
+			// as dead code.
 			slog.Warn("podTemplate container resources.requests is not supported on the host agent "+
-				"(docker/podman have no request concept) and is ignored; use resources.limits or route to a Kubernetes agent",
+				"(docker/podman have no request concept) and is ignored; use resources.limits, set podTemplate.hostCompatible, or route to a Kubernetes agent",
 				"container", name)
 		}
 	}

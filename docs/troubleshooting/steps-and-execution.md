@@ -709,6 +709,9 @@ loop do it).
 The same happens with `400 unknown capability: podtemplate` when the controller predates the
 PodTemplate resource; see [An agent exits after an upgrade with `unknown capability:
 podtemplate`](agents-and-enrollment.md#an-agent-exits-after-an-upgrade-with-status400-and-unknown-capability-podtemplate).
+A new host agent against a controller that predates `hostcompat` fails the same way with `400 unknown
+capability: hostcompat`; see [An agent exits after an upgrade with `unknown capability:
+hostcompat`](agents-and-enrollment.md#an-agent-exits-after-an-upgrade-with-status400-and-unknown-capability-hostcompat).
 
 ## Step failed because its `if:` could not be evaluated
 

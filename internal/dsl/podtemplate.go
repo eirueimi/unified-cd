@@ -129,7 +129,12 @@ func KubernetesOnlyReason(pt *JobPodTemplate) string {
 			}
 		default:
 			// nodeSelector, affinity, initContainers, tolerations,
-			// serviceAccountName, ... — all host-unsupported.
+			// serviceAccountName, ... — all host-unsupported. With
+			// hostCompatible, the scheduling keys in hostDroppablePodKeys
+			// are dropped by the host instead (empty or not).
+			if pt.HostCompatible && hostDroppablePodKeys[key] {
+				continue
+			}
 			return base + " sets " + key
 		}
 	}
@@ -175,7 +180,7 @@ func KubernetesOnlyReason(pt *JobPodTemplate) string {
 				}
 				continue
 			}
-			if sub := containerFieldReason(field, c); sub != "" {
+			if sub := containerFieldReason(field, c, pt.HostCompatible); sub != "" {
 				return origin + " sets containers[" + label + "]." + sub
 			}
 		}
@@ -290,9 +295,12 @@ func portableMount(raw any, emptyDirs map[string]bool) bool {
 // routing has already been decided. volumeMounts depends on the pod's volumes
 // and is checked by KubernetesOnlyReason itself.
 //
+// With hostCompatible, the resources parts listed by hostDroppedResources are
+// not reasons: the host drops them and reports it (HostDroppedPaths).
+//
 // Any future addition to HostSupportedContainerFields must state whether the
 // host honors the whole field or only part of it.
-func containerFieldReason(field string, c map[string]any) string {
+func containerFieldReason(field string, c map[string]any, hostCompatible bool) string {
 	switch field {
 	case "resources":
 		res, ok := c["resources"].(map[string]any)
@@ -301,7 +309,9 @@ func containerFieldReason(field string, c map[string]any) string {
 		}
 		// An empty requests map requests nothing, so it is not a reason to
 		// force kubernetes.
-		if reqs, ok := res["requests"].(map[string]any); ok && len(reqs) > 0 {
+		// With hostCompatible a non-empty requests is dropped by the host
+		// instead (see hostDroppedResources).
+		if reqs, ok := res["requests"].(map[string]any); ok && len(reqs) > 0 && !hostCompatible {
 			return "resources.requests"
 		}
 		// resources itself splits the same way its own sub-keys do: the host
@@ -321,17 +331,8 @@ func containerFieldReason(field string, c map[string]any) string {
 		// (nvidia.com/gpu, ephemeral-storage, hugepages-*, ...), and a
 		// cpu/memory value that isn't a string (bare `cpu: 1` is valid k8s
 		// Quantity syntax the host's `.(string)` assertion just drops).
-		if lim, ok := res["limits"].(map[string]any); ok {
-			for key, val := range lim {
-				switch key {
-				case "cpu", "memory":
-					if _, ok := val.(string); !ok {
-						return "resources.limits"
-					}
-				default:
-					return "resources.limits"
-				}
-			}
+		if !hostCompatible && unmappableLimits(res) {
+			return "resources.limits"
 		}
 	case "securityContext":
 		if raw := c["securityContext"]; raw != nil {
@@ -364,6 +365,131 @@ func containerFieldReason(field string, c map[string]any) string {
 		}
 	}
 	return ""
+}
+
+// hostDroppablePodKeys is the single source of truth for the pod-level keys
+// (directly under the merged pod spec) that a host agent drops when the job
+// sets podTemplate.hostCompatible: Kubernetes scheduling hints with no meaning
+// to a container runtime on a host. KubernetesOnlyReason skips them and
+// HostDroppedPaths reports them. Container-level droppables are the resources
+// parts returned by hostDroppedResources.
+var hostDroppablePodKeys = map[string]bool{
+	"nodeSelector": true, "affinity": true, "tolerations": true,
+	"serviceAccountName": true, "priorityClassName": true,
+	"topologySpreadConstraints": true,
+}
+
+// unmappableLimits reports whether resources.limits holds an entry the host
+// builder cannot map: a key other than cpu/memory, or a non-string cpu/memory
+// value (bare `cpu: 1` is valid Quantity syntax that the host's string
+// assertion drops).
+func unmappableLimits(res map[string]any) bool {
+	lim, ok := res["limits"].(map[string]any)
+	if !ok {
+		return false
+	}
+	for key, val := range lim {
+		switch key {
+		case "cpu", "memory":
+			if _, ok := val.(string); !ok {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// hostDroppedResources returns the path suffixes, relative to the container,
+// of the resources parts a host drops under hostCompatible: a non-empty
+// resources.requests, then resources.limits when it holds an entry the host
+// cannot map. Empty maps request nothing and are not reported.
+func hostDroppedResources(c map[string]any) []string {
+	res, ok := c["resources"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	var out []string
+	if reqs, ok := res["requests"].(map[string]any); ok && len(reqs) > 0 {
+		out = append(out, "resources.requests")
+	}
+	if unmappableLimits(res) {
+		// The host still applies the cpu/memory entries it can map; only the
+		// rest is lost, so the log line says so.
+		out = append(out, "resources.limits (unmappable entries)")
+	}
+	return out
+}
+
+// isEmptyValue reports whether a decoded YAML value sets nothing: nil, or an
+// empty map, list or string.
+func isEmptyValue(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return true
+	case map[string]any:
+		return len(x) == 0
+	case []any:
+		return len(x) == 0
+	case string:
+		return x == ""
+	}
+	return false
+}
+
+// HostDroppedPaths lists the fields of pt's merged pod that a host agent drops
+// because the job sets podTemplate.hostCompatible, as "<origin> sets <path>"
+// (the wording KubernetesOnlyReason uses; values are never printed). The order
+// is deterministic and matches KubernetesOnlyReason's walk: pod-level keys
+// sorted, then containers in declared order with their parts in a fixed
+// order. Empty values are not reported. It returns nil when pt is nil, the flag
+// is false, or nothing would be dropped.
+func HostDroppedPaths(pt *JobPodTemplate) []string {
+	if pt == nil || !pt.HostCompatible {
+		return nil
+	}
+	if pt.Name == "" && pt.Override != nil {
+		return nil
+	}
+	base := "podTemplate.spec"
+	if pt.Name != "" {
+		base = fmt.Sprintf("podTemplate %q", pt.Name)
+	}
+	var overrideContainers []map[string]any
+	if pt.Override != nil {
+		overrideContainers = pt.Override.Containers
+	}
+	pod := effectivePod(pt)
+	if pod == nil {
+		return nil
+	}
+	var out []string
+	for _, key := range slices.Sorted(maps.Keys(pod.Spec)) {
+		if hostDroppablePodKeys[key] && !isEmptyValue(pod.Spec[key]) {
+			out = append(out, base+" sets "+key)
+		}
+	}
+	for i, c := range PodTemplateContainers(pod) {
+		name := DefName(c)
+		label := name
+		if label == "" {
+			label = fmt.Sprint(i)
+		}
+		origin := base
+		if name != "" {
+			for _, d := range overrideContainers {
+				if DefName(d) == name {
+					origin = "podTemplate.override"
+					break
+				}
+			}
+		}
+		for _, sub := range hostDroppedResources(c) {
+			out = append(out, origin+" sets containers["+label+"]."+sub)
+		}
+	}
+	return out
 }
 
 // CheckPodTemplateResolved reports an error when pt names a template but

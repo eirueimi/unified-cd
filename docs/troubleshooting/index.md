@@ -83,6 +83,7 @@ covers it.
 - [A Kubernetes agent fails at startup with `workspace.pvc was removed`](agents-and-enrollment.md#a-kubernetes-agent-fails-at-startup-with-workspacepvc-was-removed)
 - [A Kubernetes agent fails at startup with `"podTemplates" is no longer supported`](agents-and-enrollment.md#a-kubernetes-agent-fails-at-startup-with-podtemplates-is-no-longer-supported)
 - [An agent exits after an upgrade with `unknown capability: podtemplate`](agents-and-enrollment.md#an-agent-exits-after-an-upgrade-with-status400-and-unknown-capability-podtemplate)
+- [An agent exits after an upgrade with `unknown capability: hostcompat`](agents-and-enrollment.md#an-agent-exits-after-an-upgrade-with-status400-and-unknown-capability-hostcompat)
 - [A run fails with `controller did not resolve podTemplate <name>; upgrade the controller`](agents-and-enrollment.md#a-run-fails-with-controller-did-not-resolve-podtemplate-name-upgrade-the-controller)
 - [A host agent run fails with `host agent cannot run this pod`](agents-and-enrollment.md#a-host-agent-run-fails-with-host-agent-cannot-run-this-pod)
 - [A host agent is not claiming: `free disk space below minimum, skipping claim`](agents-and-enrollment.md#a-host-agent-is-not-claiming-free-disk-space-below-minimum-skipping-claim)

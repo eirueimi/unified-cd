@@ -79,7 +79,9 @@ seam) — only the execution backend differs per agent. The remaining intentiona
   standard agent to map it onto. A `podTemplate` container that sets
   `resources.requests` now requires a Kubernetes agent: the run is pinned there rather
   than claimed by a standard agent and quietly run with only `resources.limits`
-  honoured. Use `resources.limits` if the standard agent should remain eligible, or
+  honoured. Use `resources.limits` if the standard agent should remain eligible, set
+  [`podTemplate.hostCompatible`](../user-guide/resources/pod-template.md#running-a-kubernetes-shaped-template-on-a-host-agent)
+  to let a host agent drop the requests (it logs each one), or
   see the [migration guide](migrations/podtemplate-subfield-routing.md). **This only
   applies to `cpu` and `memory` spelled as YAML strings.** The standard agent's
   `resources.limits` handling reads exactly those two keys as strings and silently
@@ -1281,6 +1283,11 @@ as it. If you supply `kubernetesStoreCredentialPolicies` yourself, add the servi
 and fields the policy governs are Kubernetes-only, so a template that sets them is routed to a
 Kubernetes agent only (see [Which agent runs a job that names a
 template](../user-guide/resources/pod-template.md#which-agent-runs-a-job-that-names-a-template)).
+The exception is a job that sets `podTemplate.hostCompatible: true`: for it, `serviceAccountName`,
+`nodeSelector`, `affinity`, `tolerations`, `priorityClassName`, `topologySpreadConstraints` and
+`resources.requests` no longer pin the run here, so a host agent may claim it and drop them. A
+template whose ServiceAccount matters should be used with an `agentSelector` for a Kubernetes agent.
+A Kubernetes agent that does claim the run honours these fields and applies its policy as usual.
 The namespace's Pod Security level still applies on top of `podTemplatePolicy`; see the note on
 `baseline` above.
 

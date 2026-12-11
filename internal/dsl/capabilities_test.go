@@ -58,10 +58,10 @@ func TestValidCapability_SecurityContext(t *testing.T) {
 }
 
 func TestNormalizeCapabilities_PodImpliesSecurityContext(t *testing.T) {
-	assert.ElementsMatch(t, []string{"pod", "securitycontext"}, NormalizeCapabilities([]string{"pod"}))
-	assert.ElementsMatch(t, []string{"native", "pod", "securitycontext"}, NormalizeCapabilities([]string{"native", "pod"}))
+	assert.ElementsMatch(t, []string{"pod", "securitycontext", "hostcompat"}, NormalizeCapabilities([]string{"pod"}))
+	assert.ElementsMatch(t, []string{"native", "pod", "securitycontext", "hostcompat"}, NormalizeCapabilities([]string{"native", "pod"}))
 	// Already present: no duplicate.
-	assert.ElementsMatch(t, []string{"pod", "securitycontext"}, NormalizeCapabilities([]string{"pod", "securitycontext"}))
+	assert.ElementsMatch(t, []string{"pod", "securitycontext", "hostcompat"}, NormalizeCapabilities([]string{"pod", "securitycontext"}))
 	// No pod: unchanged.
 	assert.Equal(t, []string{"native", "container"}, NormalizeCapabilities([]string{"native", "container"}))
 	assert.Empty(t, NormalizeCapabilities(nil))

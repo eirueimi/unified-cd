@@ -373,6 +373,7 @@ Job must be a git:// URI; unlike CallStep, it never references a registered job 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
 | `cleanWorkspace` | boolean | no | CleanWorkspace is the same as spec.cleanWorkspace: it wipes a volume that serves as the job's workspace (a volume mounted at "."), and nothing else. The two are ORed. |
+| `hostCompatible` | boolean | no | HostCompatible lets a host agent run this pod even though it sets Kubernetes scheduling or sizing fields. The host drops them and says so in the run log; a Kubernetes agent still honours them. Droppable: the pod keys nodeSelector, affinity, tolerations, serviceAccountName, priorityClassName and topologySpreadConstraints; per container, resources.requests and any resources.limits entry other than a string cpu or memory. Every other Kubernetes-only field (initContainers, ports, env valueFrom, non-emptyDir volumes, ...) still requires a Kubernetes agent. Default false. |
 | `name` | string | no |  |
 | `override` | PodSpecPatch | no |  |
 | `reuse` | boolean | no |  |

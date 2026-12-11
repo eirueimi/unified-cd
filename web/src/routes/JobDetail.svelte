@@ -93,6 +93,14 @@
       ⚠ This job can't be scheduled right now: {sched.reason}. Runs will stay Queued until a matching agent registers.
     </div>
   {/if}
+  {#if sched && sched.ignoredOnHost && sched.ignoredOnHost.length}
+    <div class="banner-info" role="note" data-testid="ignored-on-host">
+      On a host agent these settings are ignored:
+      <ul style="margin:0.25rem 0 0 1.25rem;padding:0">
+        {#each sched.ignoredOnHost as p}<li>{p}</li>{/each}
+      </ul>
+    </div>
+  {/if}
   {#if loading}<div class="loading">Loading...</div>
   {:else if notFound}<div class="error">Job not found</div>
   {:else if error}<div class="error">{error}</div>

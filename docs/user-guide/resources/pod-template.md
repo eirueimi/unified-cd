@@ -60,16 +60,49 @@ The controller classifies the pod a run will build (the template, plus the job's
 | Class | Fields | Host agent | Kubernetes agent |
 |---|---|---|---|
 | Portable | Containers that use only the fields a host agent honours (`name`, `image`, `env` with literal values, `resources` limits for `cpu`/`memory`, `command`, `args`, a supported `securityContext`, `volumeMounts` of an `emptyDir` volume), a supported pod `securityContext`, `emptyDir` volumes without `sizeLimit` or `medium`, `workspace.mountPath`, `reuse` | Honoured | Honoured |
-| Kubernetes-only | Everything else: `serviceAccountName`, `nodeSelector`, `tolerations`, `affinity`, `runtimeClassName`, `imagePullSecrets`, `initContainers`, any volume that is not a plain `emptyDir`, container fields outside the portable set, `resources.requests`, `env[].valueFrom`, `workspaceSizeLimit`, and any field the controller does not know | Never routed here | Honoured, subject to the agent's `podTemplatePolicy` and `jobPodPolicy` |
+| Kubernetes-only | Everything else: `serviceAccountName`*, `nodeSelector`*, `tolerations`*, `affinity`*, `priorityClassName`*, `topologySpreadConstraints`*, `runtimeClassName`, `imagePullSecrets`, `initContainers`, any volume that is not a plain `emptyDir`, container fields outside the portable set, `resources.requests`*, `env[].valueFrom`, `workspaceSizeLimit`, and any field the controller does not know. \* Stops counting when the job sets `hostCompatible`; see [below](#running-a-kubernetes-shaped-template-on-a-host-agent) | Never routed here | Honoured, subject to the agent's `podTemplatePolicy` and `jobPodPolicy` |
 
-This is a binary rule: either a host agent can honour every field, or the run goes only to a Kubernetes agent. Nothing is silently dropped on a host agent.
+This is a binary rule: either a host agent can honour every field, or the run goes only to a Kubernetes agent. Nothing is silently dropped on a host agent, unless the job opts in with [`podTemplate.hostCompatible`](#running-a-kubernetes-shaped-template-on-a-host-agent).
 
 - A **portable** run that names a template needs `container` (plus `securitycontext` when a security context is set) and `podtemplate`. A host agent with a container runtime or a Kubernetes agent can claim it. An inline `podTemplate.spec` needs `podtemplate` only when it declares `volumes` or container `volumeMounts`, so an agent from before this release (which would drop them) never claims it.
-- A **Kubernetes-only** run needs `pod` and `podtemplate`. Only a Kubernetes agent can claim it. If none is registered, the run stays `Queued` and says why, for example `requires a Kubernetes agent: podTemplate "deploy" sets serviceAccountName`.
+- A **Kubernetes-only** run needs `pod` and `podtemplate`. Only a Kubernetes agent can claim it. With [`hostCompatible`](#running-a-kubernetes-shaped-template-on-a-host-agent), the scheduling and sizing fields listed there no longer put a run in this class. If none is registered, the run stays `Queued` and says why, for example `requires a Kubernetes agent: podTemplate "deploy" sets serviceAccountName`.
 
 `unified-cli podtemplate list` and `get`, and the Web UI, show the class of each template. That stored class is advisory: routing is recomputed for every run from the merged pod. See [Capabilities and routing](../../operator-manual/agents.md#capabilities-and-routing).
 
 On a host agent, an `emptyDir` volume becomes a per-run directory that is bind-mounted into every container that mounts it, and removed with the claim pod. With `reuse: true` the directory is kept with the pooled pod, like a Kubernetes `emptyDir`.
+
+### Running a Kubernetes-shaped template on a host agent
+
+A template that sets `nodeSelector`, `tolerations` or `resources.requests` is Kubernetes-only, so a job that names it can never run on a host agent. If those settings are only scheduling and sizing hints and the job is otherwise portable, the job can opt in with `hostCompatible`:
+
+```yaml
+spec:
+  podTemplate:
+    name: gpu-build
+    hostCompatible: true      # default false
+```
+
+With `hostCompatible: true`, a host agent drops these settings instead of making the run Kubernetes-only. A Kubernetes agent still honours all of them.
+
+| Dropped on a host agent | Where |
+|---|---|
+| `nodeSelector`, `affinity`, `tolerations`, `serviceAccountName`, `priorityClassName`, `topologySpreadConstraints` | Pod level |
+| `resources.requests` | Container level |
+| Any `resources.limits` entry other than `cpu` and `memory`, and a `cpu` or `memory` limit that is not a YAML string | Container level |
+
+An empty or null value (`{}`, `[]`, `""` or a bare key such as `affinity:`) drops nothing, so it is not written to the run log. It still counts for routing: without the flag it would make the pod Kubernetes-only, so a flagged pod that sets one needs the `hostcompat` capability like any other.
+
+Everything else stays Kubernetes-only, with or without the flag: any other pod-level key (such as `initContainers`, `hostNetwork` or `runtimeClassName`), `resources.claims` and any other `resources` key, container fields outside the host-supported set, `env[].valueFrom`, a volume that is not a plain `emptyDir`, `workspaceSizeLimit`, and a `securityContext` the host does not honour. A pod that sets one of these is routed to a Kubernetes agent only, and the queued reason names that field.
+
+What to know before you set it:
+
+- **Run log.** A host agent writes one line to the run log for each setting it drops, in the form `podTemplate "gpu-build" sets nodeSelector: ignored on host agent`. The values are never printed.
+- **No Kubernetes preference.** Without an `agentSelector`, either kind of agent may claim the run, and the run may land on a host agent even when a Kubernetes agent is free. A job that needs `serviceAccountName`, `nodeSelector` or the resource requests to take effect should select a Kubernetes agent with `agentSelector: [kind:kubernetes]`. Do not set `hostCompatible` for such a job.
+- **Not an isolation boundary.** A template's `nodeSelector`, `tolerations` and similar scheduling fields do not keep a job on a dedicated or sandboxed node pool: a job author can set `hostCompatible` and run on a host agent, as they could already with `agentSelector`. Enforce isolation with the agent's `podTemplatePolicy` and `jobPodPolicy`, and with which agents exist.
+- **Capability.** The run needs the `hostcompat` capability only when the flag is set and it changes the routing: the pod would be Kubernetes-only without the flag (this includes empty droppable keys). Host agents with a container runtime advertise it, and the controller adds it to every Kubernetes agent, so Kubernetes agents need no upgrade. If only host agents that predate it are registered, the run stays `Queued` with `no registered agent provides capability hostcompat; upgrade the host agents to run jobs that set podTemplate.hostCompatible`. See [Capabilities and routing](../../operator-manual/agents.md#capabilities-and-routing).
+- **Web UI.** The job page lists the settings a host agent would ignore under "On a host agent these settings are ignored:". The same list is the `ignoredOnHost` field of `GET /api/v1/jobs/{name}/schedulability`.
+
+For a full example, see `examples/jobs/host-compatible.yaml`.
 
 ### Snapshot semantics
 

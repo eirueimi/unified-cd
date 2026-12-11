@@ -95,7 +95,7 @@ func TestRegister_AcceptsSecurityContextAndNormalizesPod(t *testing.T) {
 
 	assert.ElementsMatch(t, []string{"native", "container", "securitycontext"},
 		register("new-host", []string{"native", "container", "securitycontext"}))
-	assert.ElementsMatch(t, []string{"pod", "container", "securitycontext"},
+	assert.ElementsMatch(t, []string{"pod", "container", "securitycontext", "hostcompat"},
 		register("old-k8s", []string{"pod", "container"}))
 	// A host agent that failed its probe must not gain the capability.
 	assert.ElementsMatch(t, []string{"native", "container"},

@@ -1,0 +1,54 @@
+# Demonstrates: podTemplate.hostCompatible — run a template that carries Kubernetes scheduling
+# hints on a host agent too.
+# Usage:
+#   unified-cd apply -f examples/jobs/host-compatible.yaml   # declares the template and the job
+#   unified-cd run trigger host-compatible-build
+#
+# The "build-pool" template sets nodeSelector, tolerations and resources.requests. Without
+# hostCompatible those make a run Kubernetes-only. With hostCompatible: true:
+# - a Kubernetes agent honours all of them;
+# - a host agent drops them, honours the rest (here the image and the cpu/memory limits), and
+#   writes one run-log line per dropped setting, for example
+#   `podTemplate "build-pool" sets nodeSelector: ignored on host agent` (values are never printed).
+#
+# There is no Kubernetes preference: with no agentSelector either kind of agent may claim the
+# run. If the nodeSelector, tolerations or requests must take effect, remove hostCompatible and
+# pin the job to a Kubernetes agent instead:
+#   agentSelector:
+#     - kind:kubernetes
+# Any field outside the droppable set (initContainers, a non-emptyDir volume, env valueFrom, ...)
+# still requires a Kubernetes agent, with or without the flag.
+#
+# A host agent needs the hostcompat capability to claim this run; see
+# docs/user-guide/resources/pod-template.md#running-a-kubernetes-shaped-template-on-a-host-agent.
+apiVersion: unified-cd/v1
+kind: PodTemplate
+metadata:
+  name: build-pool
+spec:
+  template:
+    nodeSelector:
+      pool: build
+    tolerations:
+      - key: dedicated
+        operator: Equal
+        value: build
+        effect: NoSchedule
+    containers:
+      - name: job
+        image: golang:1.24-alpine
+        resources:
+          requests: { cpu: "1", memory: 2Gi }
+          limits: { cpu: "2", memory: 4Gi }
+---
+apiVersion: unified-cd/v1
+kind: Job
+metadata:
+  name: host-compatible-build
+spec:
+  podTemplate:
+    name: build-pool
+    hostCompatible: true
+  steps:
+    - name: build
+      run: go build ./...

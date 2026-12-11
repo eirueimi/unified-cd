@@ -151,3 +151,7 @@ There are exactly two:
    place — the request or the injected value was being silently dropped
    before this change. Choosing this path is choosing to keep running without
    something the job was already not getting.
+
+## Letting a host agent drop the unsupported settings
+
+If a job's `resources.requests` (or a scheduling field such as `nodeSelector`) is only a hint and the job should run on a host agent, set `podTemplate.hostCompatible: true`. A host agent then drops those settings, logs each one to the run log, and the run is no longer pinned to Kubernetes. See [Running a Kubernetes-shaped template on a host agent](../../user-guide/resources/pod-template.md#running-a-kubernetes-shaped-template-on-a-host-agent).

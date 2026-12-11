@@ -138,6 +138,12 @@ The `Reason` field (and banner text) tells you which half failed:
   podTemplate or declare pod volumes` — the job names a PodTemplate or its pod declares `volumes` or
   `volumeMounts`, and every agent that could otherwise run it predates the resource. This is also the
   reason when the only Kubernetes agent registered is too old. See the same entry.
+- `no registered agent provides capability hostcompat; upgrade the host agents to run jobs that set
+  podTemplate.hostCompatible` — the job sets `podTemplate.hostCompatible` and would drop settings on a
+  host agent, and every host agent that could otherwise run it predates the `hostcompat` capability.
+  Upgrade the host agents (Kubernetes agents need no upgrade), or select a Kubernetes agent with
+  `agentSelector`. See [PodTemplate: running a Kubernetes-shaped template on a host
+  agent](../user-guide/resources/pod-template.md#running-a-kubernetes-shaped-template-on-a-host-agent).
 - `PodTemplate "<name>" is not declared` — the job names a PodTemplate that does not exist. See
   [Run creation fails: PodTemplate is not declared](#run-creation-fails-podtemplate-is-not-declared).
 - `no registered agent matches labels [...]` — at least one agent has the
@@ -209,7 +215,7 @@ If the pod sets anything else, such as `serviceAccountName`, `nodeSelector`, `in
 volume that is not a plain `emptyDir` or `resources.requests`, the run needs a Kubernetes agent, and the
 reason names the first such field (`podTemplate "<name>"` for the template, `podTemplate.override`
 for the job's override, `podTemplate.spec` for an inline spec). No Kubernetes agent is registered,
-or none of those that are registered advertises `podtemplate`. See [PodTemplate: which agent runs a
+or none of those that are registered advertises `podtemplate`. If the field is only a scheduling or sizing hint (`nodeSelector`, `tolerations`, `serviceAccountName`, `resources.requests`, ...), the job can set `podTemplate.hostCompatible: true` so a host agent drops it; see [PodTemplate](../user-guide/resources/pod-template.md#running-a-kubernetes-shaped-template-on-a-host-agent). See [PodTemplate: which agent runs a
 job](../user-guide/resources/pod-template.md#which-agent-runs-a-job-that-names-a-template).
 
 The `podtemplate` reason appears while agents are being upgraded: a run that names a template, or

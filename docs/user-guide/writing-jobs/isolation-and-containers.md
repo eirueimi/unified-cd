@@ -239,7 +239,9 @@ standard agent and the k8s-agent:
   `podTemplate.spec.containers[].resources.requests` now requires a
   Kubernetes agent — the run is pinned there rather than claimed by a
   standard agent and quietly run with only `resources.limits` honoured. Use
-  `resources.limits` if the standard agent should remain eligible. See the
+  `resources.limits` if the standard agent should remain eligible, or set
+  [`podTemplate.hostCompatible`](../resources/pod-template.md#running-a-kubernetes-shaped-template-on-a-host-agent)
+  to let a host agent drop the requests. See the
   [migration
   guide](../../operator-manual/migrations/podtemplate-subfield-routing.md).
 - **`resources.limits` keeps a container host-eligible only for `cpu` and
@@ -321,7 +323,10 @@ names a PodTemplate, or whose pod declares `volumes` or container `volumeMounts`
 agent that advertises `podtemplate`. When a run stays
 `Queued` because it is Kubernetes-only, the reason names the first field that made it
 so, for example `requires a Kubernetes agent: podTemplate "deploy" sets
-serviceAccountName`. This is judged on the spec that
+serviceAccountName`. With `podTemplate.hostCompatible: true` the scheduling and sizing fields
+(`nodeSelector`, `tolerations`, `serviceAccountName`, `resources.requests`, ...) no longer count: a
+host agent drops them and logs each one (see [`hostCompatible`](../resources/pod-template.md#running-a-kubernetes-shaped-template-on-a-host-agent)),
+so a job that needs them to take effect should not set it and should select a Kubernetes agent. This is judged on the spec that
 will actually run, so a `uses:` git template that contributes a Kubernetes-only
 field (such as pod-level `volumes`) moves the run to a k8s-agent once it is
 resolved. See [Capabilities and
@@ -331,7 +336,9 @@ See the [Kubernetes Integration Guide](../../operator-manual/kubernetes-integrat
 
 Select a named PodTemplate, and patch it with an `override`. This example pins
 `agentSelector: [kind:kubernetes]` because it assumes the `golang` template sets a
-`serviceAccountName`; with a portable template the selector would not be needed:
+`serviceAccountName`; with a portable template the selector would not be needed. A job that sets
+`hostCompatible: true` and needs `serviceAccountName` to take effect should keep it, because without it
+either kind of agent may claim the run:
 
 ```yaml
 spec:
@@ -468,6 +475,7 @@ Container images (`containers[].image`, `initContainers[].image` and `override.c
 | `workspace.mountPath` | string | Path inside the pod where the (ephemeral) workspace is mounted. Must be absolute and clean, and not `/` or on, inside or above a system directory such as `/usr`, `/etc`, `/proc`, `/var/run` or `/.ucd`; `apply` rejects it otherwise |
 | `reuse` | bool | Return the pod to a pool after the run and reuse it for subsequent runs. Both agents pool: the Kubernetes agent keeps the Pod, the host agent keeps the claim pod's containers (see [Claim-pod pool](../../operator-manual/agents.md#claim-pod-pool-podtemplatereuse); the host pool is per job and per slot, a run cancelled or timed out while a step is executing discards its pod, and a detached run, a runtime without container inspection or `poolMaxIdle: 0` is never pooled). The workspace of a reused pod is emptied before every run (on Kubernetes the run fails and the pod is deleted if that is impossible; on the host agent a fresh pod is started instead), but everything else is kept: sidecar state and data, background processes, `/tmp`, `$HOME` and installed packages. Not allowed together with `spec.volumes` |
 | `cleanWorkspace` | bool | Empty a [volume](volumes.md) mounted at the workspace root (`mountPath: "."`) before the run. Equivalent to `spec.cleanWorkspace`; the two are ORed. An ordinary workspace is always emptied, so this changes nothing without such a volume |
+| `hostCompatible` | bool | Default `false`. When `true`, a host agent drops Kubernetes scheduling and sizing settings (`nodeSelector`, `affinity`, `tolerations`, `serviceAccountName`, `priorityClassName`, `topologySpreadConstraints`, `resources.requests`, and `resources.limits` entries other than string `cpu`/`memory`) instead of making the run Kubernetes-only, and logs each dropped setting to the run log; a Kubernetes agent honours them as usual. Every other Kubernetes-only field still pins the run to a Kubernetes agent. Without an `agentSelector`, either kind of agent may claim the run. See [Running a Kubernetes-shaped template on a host agent](../resources/pod-template.md#running-a-kubernetes-shaped-template-on-a-host-agent) |
 | `override.containers` | []map | Additional containers to merge into the pod spec. Subject to the same agent-side [field policy](../../operator-manual/kubernetes-integration.md#job-pod-field-policy) as `spec`, including volumes of the named PodTemplate that a patch container mounts |
 | `override.volumes` | []map | Additional volumes to merge into the pod spec. Subject to the same agent-side field policy as `spec` (`hostPath`, Secret and PVC volumes are refused unless allowed) |
 

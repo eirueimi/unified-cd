@@ -93,6 +93,38 @@ describe('JobDetail — unschedulable warning banner (Task 6)', () => {
   });
 });
 
+describe('JobDetail — ignored-on-host notice', () => {
+  function mount(sched) {
+    global.fetch = vi.fn((url) => {
+      const u = String(url);
+      if (u.includes('/schedulability')) return jsonResponse(sched);
+      if (u.includes('/runs')) return jsonResponse([]);
+      return jsonResponse({});
+    });
+    return render(JobDetail, { props: { params: { name: 'job-h' } } });
+  }
+
+  it('lists the settings a host agent would ignore', async () => {
+    const { container } = mount({
+      satisfiable: true,
+      ignoredOnHost: ['podTemplate "gpu" sets nodeSelector'],
+    });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('On a host agent these settings are ignored:');
+    });
+    expect(container.textContent).toContain('podTemplate "gpu" sets nodeSelector');
+    expect(container.querySelector('[role="alert"]')).toBeFalsy();
+  });
+
+  it('shows no notice when ignoredOnHost is absent', async () => {
+    const { container } = mount({ satisfiable: true });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('No runs yet.');
+    });
+    expect(container.textContent).not.toContain('On a host agent these settings are ignored:');
+  });
+});
+
 // Task 2: JobDetail shows the job's description under the heading when the
 // job fetch (GET /api/v1/jobs/{name}) returns a non-empty `description`, and
 // shows nothing (without crashing the runs list) when it's absent or the
