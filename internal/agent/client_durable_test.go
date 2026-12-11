@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/stretchr/testify/assert"
@@ -123,4 +124,38 @@ func TestClient_CreateChildRunIdempotentSendsKey(t *testing.T) {
 	_, err = c.CreateChildRun(t.Context(), "a1", "p1", "job", nil, api.ClaimStep{})
 	require.NoError(t, err)
 	assert.Empty(t, got.IdempotencyKey)
+}
+
+// An append is idempotent (same key and payload), so a 401 is answered by
+// discarding the credential and sending once more with a fresh one.
+func TestClient_AppendJournalRetriesOnceAfter401(t *testing.T) {
+	source := &invalidatingTestTokenSource{token: "access-1"}
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if requests == 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+	c := NewClientWithTokenSource(srv.URL, source, srv.Client())
+	require.NoError(t, c.AppendJournal(t.Context(), "a1", "r1", api.JournalAppendRequest{}))
+	assert.Equal(t, 2, requests)
+	assert.Equal(t, 1, source.invalidations)
+}
+
+func TestClient_HTTPErrorCarriesRetryAfter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "7")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	c := newStreamClient(srv.URL, "t")
+	err := c.AppendJournal(t.Context(), "a1", "r1", api.JournalAppendRequest{})
+	var he *HTTPError
+	require.True(t, errors.As(err, &he))
+	assert.Equal(t, http.StatusTooManyRequests, he.StatusCode)
+	assert.Equal(t, 7*time.Second, he.RetryAfter)
 }

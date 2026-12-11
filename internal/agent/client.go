@@ -23,6 +23,9 @@ import (
 type HTTPError struct {
 	StatusCode int
 	Body       string
+	// RetryAfter is the answer's Retry-After header as a duration (0 when
+	// absent or unparsable).
+	RetryAfter time.Duration
 }
 
 func (e *HTTPError) Error() string {
@@ -146,12 +149,32 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return resp.StatusCode, &HTTPError{StatusCode: resp.StatusCode, Body: "response omitted"}
+		return resp.StatusCode, &HTTPError{StatusCode: resp.StatusCode, Body: "response omitted", RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
 	if out != nil && resp.StatusCode != http.StatusNoContent {
 		return resp.StatusCode, json.NewDecoder(resp.Body).Decode(out)
 	}
 	return resp.StatusCode, nil
+}
+
+// parseRetryAfter reads a Retry-After header: delay seconds or an HTTP date.
+// It returns 0 when the header is absent, unparsable or in the past.
+func parseRetryAfter(v string) time.Duration {
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 func (c *Client) doAuthorized(ctx context.Context, method, path string, payload []byte, hasBody bool) (*http.Response, error) {
@@ -587,8 +610,17 @@ func (c *Client) AppendJournal(ctx context.Context, agentID, runID string, req a
 	var resp struct {
 		AlreadyFinalized bool `json:"alreadyFinalized"`
 	}
-	if _, err := c.do(ctx, http.MethodPost,
-		fmt.Sprintf("/api/v1/agents/%s/runs/%s/journal", agentID, runID), req, &resp); err != nil {
+	path := fmt.Sprintf("/api/v1/agents/%s/runs/%s/journal", agentID, runID)
+	_, err := c.do(ctx, http.MethodPost, path, req, &resp)
+	// An append is idempotent (a row whose key exists with the same payload
+	// is skipped), so a 401 is safe to answer by discarding the credential and
+	// sending once more, unlike other POSTs (see do).
+	var he *HTTPError
+	if errors.As(err, &he) && he.StatusCode == http.StatusUnauthorized {
+		c.invalidateToken()
+		_, err = c.do(ctx, http.MethodPost, path, req, &resp)
+	}
+	if err != nil {
 		return err
 	}
 	if resp.AlreadyFinalized {

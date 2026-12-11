@@ -14,9 +14,11 @@ import (
 )
 
 // JournalTransport appends entries to a durable run's journal. Errors are
-// classified by the Journal: *HTTPError (403 or 409 = ownership lost, other 4xx =
-// rejected, 5xx = retried), ErrRunAlreadyFinalized, anything else is treated as
-// a network error and retried.
+// classified by the Journal: *HTTPError (403 or 409 = ownership lost, 401 =
+// this agent's identity refused, so the run is left for takeover, 408 and 429
+// = retried honouring Retry-After, other 4xx = rejected, 5xx = retried),
+// ErrRunAlreadyFinalized, anything else is treated as a network error and
+// retried.
 type JournalTransport interface {
 	AppendJournal(ctx context.Context, runID string, epoch int, entries []api.JournalEntry) error
 }
@@ -348,17 +350,33 @@ func (j *Journal) appendSerialized(ctx context.Context, key, kind string, raw js
 			return ErrRunTakenOver
 		}
 		var he *HTTPError
+		sleep := wait
 		if errors.As(err, &he) && he.StatusCode < 500 {
-			if he.StatusCode == 403 || he.StatusCode == 409 {
+			switch he.StatusCode {
+			case 403, 409:
 				return ErrRunTakenOver
+			case 401:
+				// The controller no longer accepts this agent's identity
+				// (the transport already retried with a fresh credential).
+				// That is agent loss, not a fault of the run (Ruling T16a):
+				// leave it for takeover instead of failing it.
+				slog.Warn("controller refused the agent's credentials on a journal append; leaving the run for takeover", "runId", j.runID, "key", key)
+				return ErrRunTakenOver
+			case 408, 429:
+				// A timing-out or rate-limiting proxy: transient. Honour
+				// Retry-After, bounded by the usual maximum wait.
+				if he.RetryAfter > sleep {
+					sleep = min(he.RetryAfter, RetryMaxWait)
+				}
+			default:
+				return &JournalRejectedError{Key: key, Status: he.StatusCode}
 			}
-			return &JournalRejectedError{Key: key, Status: he.StatusCode}
 		}
-		slog.Warn("journal append failed; retrying", "runId", j.runID, "key", key, "error", err, "nextWait", wait)
+		slog.Warn("journal append failed; retrying", "runId", j.runID, "key", key, "error", err, "nextWait", sleep)
 		select {
 		case <-j.lifecycle.Done():
 		case <-j.lostCh:
-		case <-time.After(wait):
+		case <-time.After(sleep):
 		}
 		if wait < RetryMaxWait {
 			wait *= 2

@@ -354,3 +354,69 @@ func TestJournalDo_Conflict409MeansOwnershipMoved(t *testing.T) {
 		t.Fatalf("err=%v lost=%v n=%d calls=%d", err, j.Lost(), n, ft.calls)
 	}
 }
+
+// A rate-limiting or timing-out proxy in front of the controller (408, 429)
+// is transient: the append is retried, not rejected.
+func TestJournalDo_RetriesTimeoutAndRateLimit(t *testing.T) {
+	old := RetryInitialWait
+	RetryInitialWait = time.Millisecond
+	t.Cleanup(func() { RetryInitialWait = old })
+	ft := &fakeJournalTransport{errs: []error{&HTTPError{StatusCode: 408}, &HTTPError{StatusCode: 429}, nil, nil}}
+	j, _ := newTestJournal(t, ft, nil)
+	v, _, err := JournalDo(context.Background(), j, "k", "step", ReplayRerun, nil, double)
+	if err != nil || v != 2 || j.Lost() {
+		t.Fatalf("v=%v err=%v lost=%v", v, err, j.Lost())
+	}
+	if len(ft.snapshot()) != 2 {
+		t.Fatalf("entries: %+v", ft.snapshot())
+	}
+}
+
+// Retry-After is honoured, bounded by RetryMaxWait.
+func TestJournalDo_RateLimitHonoursRetryAfterBounded(t *testing.T) {
+	oldInit, oldMax := RetryInitialWait, RetryMaxWait
+	RetryInitialWait, RetryMaxWait = time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { RetryInitialWait, RetryMaxWait = oldInit, oldMax })
+
+	ft := &fakeJournalTransport{errs: []error{&HTTPError{StatusCode: 429, RetryAfter: 150 * time.Millisecond}, nil}}
+	j, _ := newTestJournal(t, ft, nil)
+	start := time.Now()
+	if err := JournalRecord0(j); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 150*time.Millisecond {
+		t.Fatalf("Retry-After not honoured: waited %v", d)
+	}
+
+	ft = &fakeJournalTransport{errs: []error{&HTTPError{StatusCode: 429, RetryAfter: time.Hour}, nil}}
+	j, _ = newTestJournal(t, ft, nil)
+	start = time.Now()
+	if err := JournalRecord0(j); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("Retry-After not bounded: waited %v", d)
+	}
+}
+
+// JournalRecord0 records one decision row and returns the error.
+func JournalRecord0(j *Journal) error {
+	_, err := JournalRecord(context.Background(), j, "k", "decision", func() int { return 1 })
+	return err
+}
+
+// A 401 on an append is not a rejection of the row: the controller no longer
+// accepts this agent's identity, which is agent loss (Ruling T16a). The run is
+// left for takeover, not failed.
+func TestJournalDo_Unauthorized401LeavesRunForTakeover(t *testing.T) {
+	ft := &fakeJournalTransport{err: &HTTPError{StatusCode: 401}}
+	j, _ := newTestJournal(t, ft, nil)
+	_, _, err := JournalDo(context.Background(), j, "k", "step", ReplayRerun, nil, double)
+	var re *JournalRejectedError
+	if errors.As(err, &re) {
+		t.Fatalf("401 must not be a rejection: %v", err)
+	}
+	if !errors.Is(err, ErrRunTakenOver) || !j.Stopped() {
+		t.Fatalf("err=%v stopped=%v", err, j.Stopped())
+	}
+}
