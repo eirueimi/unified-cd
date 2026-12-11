@@ -216,6 +216,9 @@ type k8sBackend struct {
 	// sidecarSince, set by a takeover agent, resumes a sidecar's log stream
 	// from the controller's latest stored line instead of from claimSince.
 	sidecarSince map[string]metav1.Time
+	// scopeAttempts counts, per scope key hash, the creation attempts recorded
+	// so far (guarded by scopesMu); see nextScopeRecordKey.
+	scopeAttempts map[string]int
 
 	// journal is the run's journal for a durable claim (nil otherwise): scope
 	// pod creation is recorded in it so a takeover agent can re-adopt the pods.
@@ -240,9 +243,36 @@ func newK8sBackend(a *K8sAgent, runID, jobName, podName, mountPath string, sidec
 	}
 }
 
-// scopeRecord is the payload of a journaled `scope/<labelHash>` row.
+// scopeRecord is the payload of a journaled `scope/<labelHash>/<n>` row: the
+// pod the n-th creation attempt for that scope key made.
 type scopeRecord struct {
 	Pod string `json:"pod"`
+}
+
+// scopeRecordKey is the journal key of the n-th (1-based) creation attempt for a
+// scope key. Scope pods get generated names and a key can be created more than
+// once (an attempt abandoned, a later step creating again), so each attempt has
+// its own row; one shared row would replay the first pod's name for all of them.
+func scopeRecordKey(hash string, n int) string { return fmt.Sprintf("scope/%s/%d", hash, n) }
+
+// nextScopeRecordKey returns the key for the next creation attempt of a scope key:
+// the first n not yet in the journal. It is deterministic across a takeover,
+// since the rows an earlier owner wrote are in the journal the successor read.
+func (b *k8sBackend) nextScopeRecordKey(hash string) string {
+	b.scopesMu.Lock()
+	defer b.scopesMu.Unlock()
+	n := b.scopeAttempts[hash] + 1
+	for {
+		if _, ok := b.journal.Lookup(scopeRecordKey(hash, n)); !ok {
+			break
+		}
+		n++
+	}
+	if b.scopeAttempts == nil {
+		b.scopeAttempts = map[string]int{}
+	}
+	b.scopeAttempts[hash] = n
+	return scopeRecordKey(hash, n)
 }
 
 // detachedRunner is implemented by executors that can run a step under the
@@ -938,7 +968,7 @@ func (b *k8sBackend) createScopePod(ctx context.Context, step api.ClaimStep, env
 	// its scopeKey label, and this row says it existed. A journal that has
 	// stopped (run taken over, agent going away) is not an error here: the
 	// outcome of this attempt belongs to whoever owns the run now.
-	if _, jerr := agentlib.JournalRecord(ctx, b.journal, "scope/"+scopeKeyLabel(key), "scope", func() scopeRecord {
+	if _, jerr := agentlib.JournalRecord(ctx, b.journal, b.nextScopeRecordKey(scopeKeyLabel(key)), "scope", func() scopeRecord {
 		return scopeRecord{Pod: name}
 	}); jerr != nil && !b.journal.Stopped() {
 		slog.Warn("k8s: failed to journal scope pod", "scopeKey", key, "pod", name, "error", jerr)

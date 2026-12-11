@@ -200,17 +200,11 @@ func (a *K8sAgent) resumeRun(ctx context.Context, runID string, epoch int) {
 		}
 		teardownCtx, cancelTeardown := a.claimPodTeardownContext(ctx)
 		defer cancelTeardown()
+		var pp *PooledPod
 		if rec.Pooled {
-			pp := &PooledPod{PodName: pod.Name, PoolKey: pod.Annotations[annoPoolKey], PodUID: string(pod.UID)}
-			if err := a.pool.ReleasePod(teardownCtx, pp, true); err != nil {
-				slog.Warn("k8s: failed to release Pod", "pod", pod.Name, "error", err)
-			}
-		} else if err := a.pm.DeletePod(teardownCtx, pod.Name); err != nil {
-			slog.Warn("k8s: failed to delete Pod", "pod", pod.Name, "error", err)
+			pp = &PooledPod{PodName: pod.Name, PoolKey: pod.Annotations[annoPoolKey], PodUID: string(pod.UID)}
 		}
-		// After the delete is issued, never before: the pod's label keeps the
-		// volume busy while it terminates.
-		a.unlockRunVolumes(teardownCtx, runID)
+		a.releaseClaimPod(teardownCtx, pod.Name, pp, func(ctx context.Context) { a.unlockRunVolumes(ctx, runID) })
 	}()
 
 	// The lock the lost agent held stays on the PVC until it goes stale; naming
@@ -218,18 +212,9 @@ func (a *K8sAgent) resumeRun(ctx context.Context, runID string, epoch int) {
 	// and makes it this agent's to release.
 	a.retakeRunVolumes(ctx, runID, pod)
 
-	// Both are idempotent and recorded: one that completed is not repeated (a
-	// takeover must not wipe what steps wrote); one that was cut off runs again.
-	if rec.Pooled {
-		if err := a.journaledClear(ctx, j, pod.Name, c, rec.MountPath, nil); err != nil {
-			fail(fmt.Sprintf("k8s: could not clear the reused Pod's workspace: %v", err))
-			return
-		}
-	} else if rec.RootVolume && agentlib.ClaimWantsClean(c) {
-		if err := a.journaledClear(ctx, j, pod.Name, c, rec.MountPath, rec.Volumes); err != nil {
-			fail(fmt.Sprintf("k8s: could not clear the workspace volume: %v", err))
-			return
-		}
+	if err := a.clearWorkspaceIfRequested(ctx, j, c, pod.Name, rec.MountPath, rec.Pooled, rec.RootVolume, rec.Volumes); err != nil {
+		fail(err.Error())
+		return
 	}
 
 	backend := newK8sBackend(a, runID, c.JobName, pod.Name, rec.MountPath, dsl.SidecarContainerNames(c.PodTemplate), metav1.NewTime(rec.ClaimSince))
@@ -380,12 +365,14 @@ func newAdoptedScopeEntry(podName string) *scopeEntry {
 }
 
 // adoptScopePods re-adopts the scope pods of the run's lost owner. They are
-// listed by the run label and grouped by the scopeKey label. For a key with a
-// journaled scope/<hash> record the recorded pod is kept and any other pod of
-// that key deleted; pods of a key with no record belong to a creation that was
-// cut off before any step could use it, and are deleted so a step creates the
-// scope afresh. A kept pod that is not Running yet is waited for; one that has
-// finished is deleted.
+// listed by the run label and grouped by the scopeKey label. Each creation
+// attempt of a key is journaled under its own row (scope/<hash>/<n>, see
+// scopeRecordKey), and a later attempt can exist beside an abandoned earlier one,
+// so for a key the NEWEST recorded pod that still exists and is usable is kept;
+// older recorded pods, and any pod with no record, are deleted. A pod with no
+// record at all was created by an attempt cut off before it was journaled, so
+// no step ever ran in it; a step creates the scope afresh. A kept pod that is not
+// Running yet is waited for; one that has finished is deleted.
 func (b *k8sBackend) adoptScopePods(ctx context.Context) error {
 	list, err := b.a.pm.ListPods(ctx, labelRunID+"="+b.runID)
 	if err != nil {
@@ -401,30 +388,51 @@ func (b *k8sBackend) adoptScopePods(ctx context.Context) error {
 		groups[hash] = append(groups[hash], p)
 	}
 	for hash, pods := range groups {
-		var recorded string
-		if raw, ok := b.journal.Lookup("scope/" + hash); ok {
-			var rec scopeRecord
-			if json.Unmarshal(raw, &rec) == nil {
-				recorded = rec.Pod
+		byName := map[string]*corev1.Pod{}
+		for _, p := range pods {
+			byName[p.Name] = p
+		}
+		recorded := b.recordedScopePods(hash) // oldest first
+		var keep *corev1.Pod
+		for i := len(recorded) - 1; i >= 0 && keep == nil; i-- {
+			p := byName[recorded[i]]
+			if p == nil {
+				continue
+			}
+			if key := p.Annotations[scopeKeyAnnotation]; key != "" && b.scopePodUsable(ctx, p) {
+				keep = p
 			}
 		}
 		for _, p := range pods {
-			if recorded == "" || p.Name != recorded {
+			if p != keep {
 				b.deleteAdoptionLeftover(ctx, p.Name)
-				continue
 			}
-			key := p.Annotations[scopeKeyAnnotation]
-			if key == "" || !b.scopePodUsable(ctx, p) {
-				b.deleteAdoptionLeftover(ctx, p.Name)
-				continue
-			}
-			b.scopesMu.Lock()
-			b.scopes[key] = newAdoptedScopeEntry(p.Name)
-			b.scopesMu.Unlock()
-			b.a.podBindings.AddScope(b.runID, api.PodBinding{PodName: p.Name, PodUID: string(p.UID)})
 		}
+		if keep == nil {
+			continue
+		}
+		b.scopesMu.Lock()
+		b.scopes[keep.Annotations[scopeKeyAnnotation]] = newAdoptedScopeEntry(keep.Name)
+		b.scopesMu.Unlock()
+		b.a.podBindings.AddScope(b.runID, api.PodBinding{PodName: keep.Name, PodUID: string(keep.UID)})
 	}
 	return nil
+}
+
+// recordedScopePods returns the pod names journaled for a scope key hash, in
+// creation order.
+func (b *k8sBackend) recordedScopePods(hash string) []string {
+	var out []string
+	for n := 1; ; n++ {
+		raw, ok := b.journal.Lookup(scopeRecordKey(hash, n))
+		if !ok {
+			return out
+		}
+		var rec scopeRecord
+		if json.Unmarshal(raw, &rec) == nil && rec.Pod != "" {
+			out = append(out, rec.Pod)
+		}
+	}
 }
 
 // scopePodUsable reports whether a recorded scope pod can run steps: it is

@@ -542,15 +542,9 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 			}
 			teardownCtx, cancelTeardown := a.claimPodTeardownContext(ctx)
 			defer cancelTeardown()
-			if err := a.pm.DeletePod(teardownCtx, podName); err != nil {
-				slog.Warn("k8s: failed to delete Pod", "pod", podName, "error", err)
-			}
-			// After the delete is issued, never before: the pod's label keeps
-			// the volume busy while it terminates, and only then may another
-			// run take the lock.
-			if releaseVolumes != nil {
-				releaseVolumes(teardownCtx)
-			}
+			// The volumes are released after the delete is issued, never
+			// before: the pod's label keeps the volume busy while it terminates.
+			a.releaseClaimPod(teardownCtx, podName, nil, releaseVolumes)
 		}()
 	}
 
@@ -586,32 +580,18 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	}
 
 	// A reused pod outlives its runs, so its workspace holds the previous
-	// run's files. The default workspace is ephemeral (a fresh pod's emptyDir
-	// is), so clear it before every run, whatever cleanWorkspace says.
-	if usePool {
-		if err := a.journaledClear(ctx, j, podName, c, mountPath, nil); err != nil {
-			if j.Stopped() {
-				return
-			}
+	// run's files; a workspace volume may be wiped when the job asks. See
+	// clearWorkspaceIfRequested for the rule, shared with a takeover.
+	if err := a.clearWorkspaceIfRequested(ctx, j, c, podName, mountPath, usePool, rootVolume, mounted); err != nil {
+		if j.Stopped() {
+			return
+		}
+		if usePool {
 			// Do not hand a dirty pod back to the idle pool: delete it.
 			podReady = false
-			fail(fmt.Sprintf("k8s: could not clear the reused Pod's workspace: %v", err))
-			return
 		}
-	} else if rootVolume && agentlib.ClaimWantsClean(c) {
-		// The workspace is a persistent volume, and the job asked for it to be
-		// wiped. This is the one deliberate way unified-cd destroys a volume's
-		// data (spec 4.10), and it applies only to a volume AT the workspace
-		// root: that is the workspace. The agent-wide clean flag never reaches
-		// here, and a fresh emptyDir needs no clearing. Volumes mounted
-		// below the root are other volumes, and are not wiped.
-		if err := a.journaledClear(ctx, j, podName, c, mountPath, mounted); err != nil {
-			if j.Stopped() {
-				return
-			}
-			fail(fmt.Sprintf("k8s: could not clear the workspace volume: %v", err))
-			return
-		}
+		fail(err.Error())
+		return
 	}
 
 	// The run is about to use its volumes, so this is when their headroom is
@@ -664,6 +644,47 @@ type podReadyRecord struct {
 	// agent needs to decide whether a job's requested wipe still applies.
 	RootVolume bool      `json:"rootVolume,omitempty"`
 	ClaimSince time.Time `json:"claimSince"`
+}
+
+// clearWorkspaceIfRequested is the one place that decides whether a run's
+// workspace is wiped before its first step, for a fresh claim and for a takeover
+// alike. A reused pooled pod outlives its runs, so its workspace is cleared
+// before every run, whatever cleanWorkspace says. A persistent volume at the
+// workspace root is wiped only when the job asked (spec 4.10, the one
+// deliberate way unified-cd destroys a volume's data); the agent-wide clean flag
+// never reaches here, a fresh emptyDir needs no clearing, and volumes below the
+// root are other volumes and are left alone. The clear is journaled: one that
+// completed is not repeated (a takeover must not wipe what steps wrote), one that
+// was cut off runs again. The error carries the message to report.
+func (a *K8sAgent) clearWorkspaceIfRequested(ctx context.Context, j *agentlib.Journal, c api.ClaimResponse, podName, mountPath string, pooled, rootVolume bool, mounted []agentlib.MountedVolume) error {
+	switch {
+	case pooled:
+		if err := a.journaledClear(ctx, j, podName, c, mountPath, nil); err != nil {
+			return fmt.Errorf("k8s: could not clear the reused Pod's workspace: %w", err)
+		}
+	case rootVolume && agentlib.ClaimWantsClean(c):
+		if err := a.journaledClear(ctx, j, podName, c, mountPath, mounted); err != nil {
+			return fmt.Errorf("k8s: could not clear the workspace volume: %w", err)
+		}
+	}
+	return nil
+}
+
+// releaseClaimPod ends a run's claim pod: a pooled pod (pp non-nil, with a pool)
+// goes back to the idle pool, any other is deleted. afterDelete, when set, then
+// runs; it is how volume locks are given back, and it must come after the
+// delete is issued.
+func (a *K8sAgent) releaseClaimPod(ctx context.Context, podName string, pp *PooledPod, afterDelete func(context.Context)) {
+	if pp != nil && a.pool != nil {
+		if err := a.pool.ReleasePod(ctx, pp, true); err != nil {
+			slog.Warn("k8s: failed to release Pod", "pod", podName, "error", err)
+		}
+	} else if err := a.pm.DeletePod(ctx, podName); err != nil {
+		slog.Warn("k8s: failed to delete Pod", "pod", podName, "error", err)
+	}
+	if afterDelete != nil {
+		afterDelete(ctx)
+	}
 }
 
 // journaledClear runs clearReusedWorkspace once per run across agent restarts

@@ -437,11 +437,26 @@ func TestZombieAgent_StopsAndKeepsPod(t *testing.T) {
 	assert.Equal(t, wantCount(), e.stdoutLines(runID), "every line stored exactly once, in order")
 	assert.Equal(t, b.id, e.run(runID).ClaimedBy)
 
+	// A's journal writes after it is let loose: at least one must have been
+	// refused. A 200 (alreadyFinalized) is acceptable only for a write that
+	// reached the controller after B had finished the run, which is the case
+	// here by the time the run is Succeeded; so a 200 is allowed only when
+	// refusals were also seen, and which case happened is asserted.
+	refused, accepted := 0, 0
 	for _, r := range a.http.Passed()[httpMark:] {
 		assert.False(t, strings.HasSuffix(r.URL, "/finish"), "the zombie must not finish the run: %+v", r)
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL, "/journal") {
-			assert.Contains(t, []int{http.StatusForbidden, http.StatusConflict}, r.Status, "a journal write by the old owner is refused: %+v", r)
+			switch r.Status {
+			case http.StatusForbidden, http.StatusConflict:
+				refused++
+			case http.StatusOK:
+				accepted++
+			}
 		}
+	}
+	require.Positive(t, refused, "the old owner's next journal write is refused (403/409); accepted(200 alreadyFinalized)=%d", accepted)
+	if accepted > 0 {
+		assert.Equal(t, api.RunSucceeded, e.run(runID).Status, "a 200 for the old owner is alreadyFinalized, only possible once B has finished")
 	}
 	for _, r := range a.kube.Passed()[kubeMark:] {
 		assert.False(t, r.Method == http.MethodDelete && strings.Contains(r.URL, "/pods/"), "the zombie must not delete a pod: %+v", r)

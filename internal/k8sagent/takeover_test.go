@@ -471,6 +471,13 @@ type rebindFixture struct {
 
 func newRebindFixture(t *testing.T, claim api.ClaimResponse, agentID string) *rebindFixture {
 	t.Helper()
+	return newRebindFixtureWith(t, claim, agentID, podReadyFor(claim.RunID))
+}
+
+// newRebindFixtureWith is newRebindFixture with a chosen pod-ready record and
+// extra journal rows after it.
+func newRebindFixtureWith(t *testing.T, claim api.ClaimResponse, agentID string, rec *podReadyRecord, extra ...api.JournalEntry) *rebindFixture {
+	t.Helper()
 	s := newTakeoverServer(t)
 	s.owner = agentID
 	cs := lockCluster(t, vcfg("data", "exclusive", "1Gi"))
@@ -483,7 +490,7 @@ func newRebindFixture(t *testing.T, claim api.ClaimResponse, agentID string) *re
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}, metav1.CreateOptions{})
 	require.NoError(t, err)
-	s.setJournal(t, claim, podReadyFor(runID))
+	s.setJournal(t, claim, rec, extra...)
 
 	ex := &hookExec{}
 	a := &K8sAgent{
@@ -625,7 +632,7 @@ func TestAdoptScopePods_KeepsRecordedDeletesExtra(t *testing.T) {
 		podBindings: newPodBindingSet(),
 	}
 	j := agentlib.NewJournal(agentlib.NewClientJournalTransport(a.client, a.cfg.AgentID), runID, 1,
-		[]api.JournalEntry{{Seq: 1, Key: "scope/" + scopeKeyLabel(keyA), Kind: "scope", Payload: rec}}, nil, context.Background())
+		[]api.JournalEntry{{Seq: 1, Key: "scope/" + scopeKeyLabel(keyA) + "/1", Kind: "scope", Payload: rec}}, nil, context.Background())
 	b := newK8sBackend(a, runID, "job", "ucd-run-"+runID[:16], "/workspace", nil, metav1.Now())
 	b.journal = j
 
@@ -667,4 +674,213 @@ func TestSidecarPump_SinceByNameOverridesSince(t *testing.T) {
 	assert.Equal(t, base, p.sinceFor("cache"))
 	p.sinceByName = nil
 	assert.Equal(t, base, p.sinceFor("db"))
+}
+
+// wipeClaim is a claim that asks for its workspace volume to be wiped.
+func wipeClaim() api.ClaimResponse {
+	c := durableClaim(resumeRunID)
+	c.CleanWorkspace = true
+	return c
+}
+
+func wipeRecord() *podReadyRecord {
+	rec := podReadyFor(resumeRunID)
+	rec.RootVolume = true
+	return rec
+}
+
+func (h *hookExec) ran(script string) []int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var at []int
+	for i, s := range h.scripts {
+		if s == script {
+			at = append(at, i)
+		}
+	}
+	return at
+}
+
+func jr(seq int64, key, kind, payload string) api.JournalEntry {
+	return api.JournalEntry{Seq: seq, Key: key, Kind: kind, Payload: json.RawMessage(payload)}
+}
+
+// TestResumeRun_WipeAlreadyDoneIsNotRepeated: a takeover must not wipe what the
+// steps wrote. The journal holds the wipe's result row, so no clear exec runs.
+func TestResumeRun_WipeAlreadyDoneIsNotRepeated(t *testing.T) {
+	f := newRebindFixtureWith(t, wipeClaim(), "k8s-new", wipeRecord(),
+		jr(2, "run/workspace-cleared", "run", `{"intent":null}`),
+		jr(3, "run/workspace-cleared#r", "result", `{"value":{},"error":""}`))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	f.a.resumeRun(ctx, resumeRunID, 1)
+
+	assert.Empty(t, f.ex.ran(clearWorkspaceScript("/workspace", nil)), "the completed wipe is not run again")
+	f.ex.mu.Lock()
+	assert.Len(t, f.ex.scripts, 1, "only the step ran: %v", f.ex.scripts)
+	f.ex.mu.Unlock()
+	assert.Equal(t, string(api.RunSucceeded), f.s.status(resumeRunID))
+}
+
+// TestResumeRun_WipeCutOffRunsAgainBeforeAnyStep: only the intent row exists, so
+// the wipe may not have finished; it runs again, and before the first step.
+func TestResumeRun_WipeCutOffRunsAgainBeforeAnyStep(t *testing.T) {
+	f := newRebindFixtureWith(t, wipeClaim(), "k8s-new", wipeRecord(),
+		jr(2, "run/workspace-cleared", "run", `{"intent":null}`))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	f.a.resumeRun(ctx, resumeRunID, 1)
+
+	assert.Equal(t, []int{0}, f.ex.ran(clearWorkspaceScript("/workspace", nil)), "the wipe is the first exec")
+	f.ex.mu.Lock()
+	assert.Len(t, f.ex.scripts, 2, "wipe, then the step: %v", f.ex.scripts)
+	f.ex.mu.Unlock()
+	assert.Equal(t, string(api.RunSucceeded), f.s.status(resumeRunID))
+}
+
+// TestResumeRun_NoWipeWhenNotRequested: a root volume is wiped only on request.
+func TestResumeRun_NoWipeWhenNotRequested(t *testing.T) {
+	f := newRebindFixtureWith(t, durableClaim(resumeRunID), "k8s-new", wipeRecord())
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	f.a.resumeRun(ctx, resumeRunID, 1)
+	assert.Empty(t, f.ex.ran(clearWorkspaceScript("/workspace", nil)))
+}
+
+// TestResumeRun_PooledPodWithoutPoolIsDeleted: a pooled record on an agent with
+// no pool must not dereference it at teardown; the pod is deleted instead.
+func TestResumeRun_PooledPodWithoutPoolIsDeleted(t *testing.T) {
+	rec := podReadyFor(resumeRunID)
+	rec.Pooled = true
+	f := newRebindFixtureWith(t, durableClaim(resumeRunID), "k8s-new", rec)
+	require.Nil(t, f.a.pool)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	f.a.resumeRun(ctx, resumeRunID, 1)
+
+	assert.Equal(t, string(api.RunSucceeded), f.s.status(resumeRunID))
+	assert.Empty(t, f.podNames(t))
+}
+
+func adoptFixture(t *testing.T, runID string, pods []*corev1.Pod, entries []api.JournalEntry) (*k8sBackend, *fake.Clientset) {
+	t.Helper()
+	cs := fake.NewSimpleClientset()
+	for _, p := range pods {
+		_, err := cs.CoreV1().Pods(testVolNS).Create(context.Background(), p, metav1.CreateOptions{})
+		require.NoError(t, err)
+	}
+	s := newTakeoverServer(t)
+	a := &K8sAgent{
+		cfg:         Config{AgentID: "k8s-new", AgentName: "agent1", Namespace: testVolNS},
+		client:      s.client(),
+		pm:          NewPodManager(cs, testVolNS, "img"),
+		podBindings: newPodBindingSet(),
+	}
+	j := agentlib.NewJournal(agentlib.NewClientJournalTransport(a.client, a.cfg.AgentID), runID, 1, entries, nil, context.Background())
+	b := newK8sBackend(a, runID, "job", claimPodName(runID), "/workspace", nil, metav1.Now())
+	b.journal = j
+	return b, cs
+}
+
+func scopeRow(t *testing.T, key string, n int, pod string) api.JournalEntry {
+	t.Helper()
+	rec, _ := json.Marshal(scopeRecord{Pod: pod})
+	return api.JournalEntry{Seq: int64(n), Key: scopeRecordKey(scopeKeyLabel(key), n), Kind: "scope", Payload: rec}
+}
+
+// TestAdoptScopePods_NewestRecordedAttemptWins: attempt 1 was abandoned and its
+// pod is gone; attempt 2 made the live pod. It must be adopted, not deleted.
+func TestAdoptScopePods_NewestRecordedAttemptWins(t *testing.T) {
+	const runID = "run-adopt-00000002"
+	key := scopeKey(api.ClaimStep{ScopeID: "lint"})
+	b, cs := adoptFixture(t, runID,
+		[]*corev1.Pod{scopePodFor("scope-second", runID, key, corev1.PodRunning)},
+		[]api.JournalEntry{scopeRow(t, key, 1, "scope-first"), scopeRow(t, key, 2, "scope-second")})
+
+	require.NoError(t, b.adoptScopePods(context.Background()))
+
+	b.scopesMu.Lock()
+	e := b.scopes[key]
+	b.scopesMu.Unlock()
+	require.NotNil(t, e)
+	assert.Equal(t, "scope-second", e.name)
+	_, err := cs.CoreV1().Pods(testVolNS).Get(context.Background(), "scope-second", metav1.GetOptions{})
+	assert.NoError(t, err, "the live pod of the newest attempt is kept")
+}
+
+// TestAdoptScopePods_OlderRecordedAttemptIsDeleted: both attempts' pods exist;
+// only the newest is kept.
+func TestAdoptScopePods_OlderRecordedAttemptIsDeleted(t *testing.T) {
+	const runID = "run-adopt-00000003"
+	key := scopeKey(api.ClaimStep{ScopeID: "lint"})
+	b, cs := adoptFixture(t, runID,
+		[]*corev1.Pod{scopePodFor("scope-first", runID, key, corev1.PodRunning), scopePodFor("scope-second", runID, key, corev1.PodRunning)},
+		[]api.JournalEntry{scopeRow(t, key, 1, "scope-first"), scopeRow(t, key, 2, "scope-second")})
+
+	require.NoError(t, b.adoptScopePods(context.Background()))
+
+	b.scopesMu.Lock()
+	e := b.scopes[key]
+	b.scopesMu.Unlock()
+	require.NotNil(t, e)
+	assert.Equal(t, "scope-second", e.name)
+	_, err := cs.CoreV1().Pods(testVolNS).Get(context.Background(), "scope-first", metav1.GetOptions{})
+	assert.Error(t, err, "the older recorded pod is deleted")
+}
+
+// TestNextScopeRecordKey_ContinuesAfterRecordedAttempts: a successor numbers its
+// attempts after the ones the lost owner journaled, and counts up from there.
+func TestNextScopeRecordKey_ContinuesAfterRecordedAttempts(t *testing.T) {
+	const runID = "run-adopt-00000004"
+	key := scopeKey(api.ClaimStep{ScopeID: "lint"})
+	hash := scopeKeyLabel(key)
+	b, _ := adoptFixture(t, runID, nil, []api.JournalEntry{scopeRow(t, key, 1, "p1"), scopeRow(t, key, 2, "p2")})
+	assert.Equal(t, scopeRecordKey(hash, 3), b.nextScopeRecordKey(hash))
+	assert.Equal(t, scopeRecordKey(hash, 4), b.nextScopeRecordKey(hash))
+	assert.Equal(t, scopeRecordKey(scopeKeyLabel("other"), 1), b.nextScopeRecordKey(scopeKeyLabel("other")))
+}
+
+// TestBuildAndCreate_ReplacesOwnLeftoverPod: a zombie created the run's pod
+// after a requeue deleted it. A fresh claim of the run removes that leftover
+// (it carries the run's label) and creates its own pod.
+func TestBuildAndCreate_ReplacesOwnLeftoverPod(t *testing.T) {
+	const runID = "run-resume-000000A"
+	cs := fake.NewSimpleClientset()
+	_, err := cs.CoreV1().Pods(testVolNS).Create(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: claimPodName(runID), Namespace: testVolNS,
+		Labels: map[string]string{labelRunID: runID}, Annotations: map[string]string{"leftover": "yes"},
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	a := &K8sAgent{cfg: Config{AgentID: "k8s-new", Namespace: testVolNS, PodImage: "img", ShimImage: "shim"}, pm: NewPodManager(cs, testVolNS, "img")}
+
+	res, err := a.buildAndCreate(context.Background(), api.ClaimResponse{RunID: runID}, SidecarSpec{}, nil, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, claimPodName(runID), res.pod.Name)
+	got, err := cs.CoreV1().Pods(testVolNS).Get(context.Background(), claimPodName(runID), metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.NotContains(t, got.Annotations, "leftover", "the pod is the new claim's, not the leftover")
+}
+
+// TestBuildAndCreate_NeverTouchesForeignPodOfSameName: the name comes from a
+// truncated run ID, so a pod of another run can collide; it is neither deleted
+// nor adopted, and the claim fails with the create error.
+func TestBuildAndCreate_NeverTouchesForeignPodOfSameName(t *testing.T) {
+	const runID = "run-resume-000000B"
+	cs := fake.NewSimpleClientset()
+	_, err := cs.CoreV1().Pods(testVolNS).Create(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: claimPodName(runID), Namespace: testVolNS, Labels: map[string]string{labelRunID: "run-resume-0000009"},
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	a := &K8sAgent{cfg: Config{AgentID: "k8s-new", Namespace: testVolNS, PodImage: "img", ShimImage: "shim"}, pm: NewPodManager(cs, testVolNS, "img")}
+
+	_, err = a.buildAndCreate(context.Background(), api.ClaimResponse{RunID: runID}, SidecarSpec{}, nil, nil)
+
+	require.Error(t, err)
+	got, gerr := cs.CoreV1().Pods(testVolNS).Get(context.Background(), claimPodName(runID), metav1.GetOptions{})
+	require.NoError(t, gerr)
+	assert.Equal(t, "run-resume-0000009", got.Labels[labelRunID])
 }

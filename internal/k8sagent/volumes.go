@@ -604,6 +604,22 @@ func (a *K8sAgent) buildAndCreate(ctx context.Context, c api.ClaimResponse, side
 		applyWorkspaceLimit(pod, limit)
 	}
 	made, err := a.pm.CreatePod(ctx, pod)
+	if apierrors.IsAlreadyExists(err) && a.removeOwnPod(ctx, c.RunID, pod.Name) {
+		// The name is deterministic, so a pod of this very run can already be
+		// there: a lost agent that was still creating it when the run was
+		// requeued, say. It is the run's own and never ran a step for THIS claim,
+		// so it is removed (removeOwnPod deletes only a pod carrying this run's
+		// label, never a foreign one) and the create is retried until the old pod
+		// is gone, bounded.
+		for i := 0; i < 20 && apierrors.IsAlreadyExists(err); i++ {
+			select {
+			case <-ctx.Done():
+				i = 20
+			case <-time.After(500 * time.Millisecond):
+				made, err = a.pm.CreatePod(ctx, pod)
+			}
+		}
+	}
 	if err != nil {
 		if len(vols) > 0 {
 			// A create that timed out client-side may still have succeeded
@@ -630,12 +646,12 @@ func (a *K8sAgent) buildAndCreate(ctx context.Context, c api.ClaimResponse, side
 // must never be deleted from here. Absence is the normal case (the create did not
 // land) and is silent; a pod that is there and cannot be removed may still mount
 // the run's volumes, which is worth a warning.
-func (a *K8sAgent) removeOwnPod(ctx context.Context, runID, name string) {
+func (a *K8sAgent) removeOwnPod(ctx context.Context, runID, name string) (removed bool) {
 	pods, err := a.pm.ListPods(ctx, labelRunID+"="+runID)
 	if err != nil {
 		slog.Warn("k8s: could not look for a pod left by a failed create; it may still mount the run's volumes until the pod GC removes it",
 			"pod", name, "error", err)
-		return
+		return false
 	}
 	for i := range pods.Items {
 		if pods.Items[i].Name != name {
@@ -644,8 +660,11 @@ func (a *K8sAgent) removeOwnPod(ctx context.Context, runID, name string) {
 		if err := a.pm.DeletePod(ctx, name); err != nil && !apierrors.IsNotFound(err) {
 			slog.Warn("k8s: could not remove a pod left by a failed create; it may still mount the run's volumes until the pod GC removes it",
 				"pod", name, "error", err)
+			continue
 		}
+		removed = true
 	}
+	return removed
 }
 
 // workspaceMount is the container path of a claim's workspace, resolved the way
