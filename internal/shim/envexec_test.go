@@ -14,6 +14,9 @@ import (
 // UCD_ENVEXEC_HELPER is set the binary prints its environment / argv instead
 // of running tests, so RunEnv is exercised portably without any external tool.
 func TestMain(m *testing.M) {
+	if helperMain() {
+		return
+	}
 	switch os.Getenv("UCD_ENVEXEC_HELPER") {
 	case "dump":
 		for _, a := range os.Args[1:] {

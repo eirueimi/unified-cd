@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -290,5 +291,88 @@ func TestRun_EnvModeMissingCommand127(t *testing.T) {
 	code := run([]string{"env", "A=1", "--", "definitely-not-a-command-xyz"}, strings.NewReader(""), &out, &errOut)
 	if code != 127 {
 		t.Fatalf("exit code = %d, want 127 (stderr: %s)", code, errOut.String())
+	}
+}
+
+func TestRun_ExecDetachedUsage(t *testing.T) {
+	for _, args := range [][]string{
+		{"exec-detached"},
+		{"exec-detached", "--dir", "/x"},        // no command
+		{"exec-detached", "--dir", "/x", "--"},  // empty command
+		{"exec-detached", "--", "echo"},         // no --dir
+		{"exec-detached", "--bogus", "--", "x"}, // unknown flag
+	} {
+		var out, errOut bytes.Buffer
+		if code := run(args, strings.NewReader(""), &out, &errOut); code != 2 {
+			t.Errorf("run(%v) = %d, want 2 (stderr: %s)", args, code, errOut.String())
+		}
+	}
+}
+
+func TestRun_FollowSignalStatusUsage(t *testing.T) {
+	for _, args := range [][]string{
+		{"follow"},
+		{"follow", "--dir", "/x", "--stdout-from", "nope"},
+		{"follow", "--dir", "/x", "--stderr-from", "-1"},
+		{"signal", "--dir", "/x"},
+		{"signal", "--dir", "/x", "HUP"},
+		{"signal", "TERM"},
+		{"status"},
+		{"__supervise", "--dir", "/x"},
+	} {
+		var out, errOut bytes.Buffer
+		if code := run(args, strings.NewReader(""), &out, &errOut); code != 2 {
+			t.Errorf("run(%v) = %d, want 2 (stderr: %s)", args, code, errOut.String())
+		}
+	}
+}
+
+func TestRun_StatusMissingAndExited(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "nope")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"status", "--dir", dir}, strings.NewReader(""), &out, &errOut); code != 0 || out.String() != "missing\n" {
+		t.Fatalf("missing: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	d2 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(d2, "exit"), []byte("9"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := run([]string{"status", "--dir", d2}, strings.NewReader(""), &out, &errOut); code != 0 || out.String() != "exited 9\n" {
+		t.Fatalf("exited: code=%d out=%q", code, out.String())
+	}
+}
+
+func TestRun_FollowDrainsFromOffsets(t *testing.T) {
+	d := t.TempDir()
+	for name, content := range map[string]string{"stdout": "abc\ndef\n", "stderr": "e1\ne2\n", "exit": "0"} {
+		if err := os.WriteFile(filepath.Join(d, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errOut bytes.Buffer
+	code := run([]string{"follow", "--dir", d, "--stdout-from", "4", "--stderr-from", "3"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || out.String() != "def\n" || errOut.String() != "e2\n" {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+}
+
+func TestRun_FollowMissingDirExitsOne(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := run([]string{"follow", "--dir", filepath.Join(t.TempDir(), "nope")}, strings.NewReader(""), &out, &errOut)
+	if code != 1 {
+		t.Fatalf("code = %d, want 1", code)
+	}
+}
+
+func TestRun_ExecDetachedAttachOnlyMissingExitsThree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("detached steps are unix-only")
+	}
+	var out, errOut bytes.Buffer
+	dir := filepath.Join(t.TempDir(), "steps", "k")
+	code := run([]string{"exec-detached", "--dir", dir, "--attach-only", "--", "true"}, strings.NewReader(""), &out, &errOut)
+	if code != 3 {
+		t.Fatalf("code = %d, want 3 (stderr: %s)", code, errOut.String())
 	}
 }
