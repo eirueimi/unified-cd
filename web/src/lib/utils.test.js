@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { matchesFilter, buildJobTree, flattenJobTree, collapseCarriageReturns, folderPaths, compareJobs, loadSort, saveSort, fmtDuration } from './utils.js';
+import { matchesFilter, buildJobTree, flattenJobTree, collapseCarriageReturns, folderPaths, compareJobs, loadSort, saveSort, fmtDuration, runDurationMs } from './utils.js';
 
 describe('matchesFilter', () => {
   it('matches on partial match', () => {
@@ -187,5 +187,20 @@ describe('fmtDuration', () => {
     expect(fmtDuration(3600000 + 120000)).toBe('1h 02m');
     expect(fmtDuration(-1)).toBe('');
     expect(fmtDuration(NaN)).toBe('');
+  });
+});
+
+describe('runDurationMs', () => {
+  it('returns null for a missing run or timestamps', () => {
+    expect(runDurationMs(null)).toBeNull();
+    expect(runDurationMs({})).toBeNull();
+    expect(runDurationMs({ startedAt: '2026-01-01T00:00:00Z' })).toBeNull();
+    expect(runDurationMs({ finishedAt: '2026-01-01T00:00:00Z' })).toBeNull();
+  });
+  it('returns null for unparsable timestamps', () => {
+    expect(runDurationMs({ startedAt: 'nope', finishedAt: '2026-01-01T00:00:00Z' })).toBeNull();
+  });
+  it('returns milliseconds for valid timestamps', () => {
+    expect(runDurationMs({ startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:01:05Z' })).toBe(65000);
   });
 });

@@ -1,6 +1,6 @@
 # Job list: sortable columns and a clearer recent-runs toggle
 
-Status: draft for owner review (2026-12-11). Small change.
+Status: approved by owner (2026-12-11). Small change.
 
 ## Intent
 
@@ -42,7 +42,7 @@ folders.
 
 ## Data
 
-`GET /api/jobs` does not carry run information. Each `api.Job` gains an
+`GET /api/v1/jobs` does not carry run information. Each `api.Job` gains an
 optional `lastRun` object, filled in `listJobsDecorated`:
 
 ```json
@@ -50,6 +50,9 @@ optional `lastRun` object, filled in `listJobsDecorated`:
 ```
 
 - Absent when the job has no run in the `runs` table.
+- The API path is `/api/v1/jobs`.
+- `startedAt` maps to the run's `claimed_at`; `finishedAt` maps to its
+  `updated_at`, set only for terminal statuses.
 - One query for all jobs (for example `DISTINCT ON (job_name) … ORDER BY
   job_name, created_at DESC`, or a lateral join), using the existing
   `runs_job_name_created_idx (job_name, created_at DESC)`. Not one query per

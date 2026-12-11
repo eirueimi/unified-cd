@@ -71,9 +71,20 @@
     finally { loading = false; }
   }
 
+  // Re-fetch the job list in place (no loading flag, no state reset) so
+  // lastRun stays consistent with the live badges.
+  async function reloadJobs() {
+    try { jobs = await apiFetch('/api/v1/jobs'); } catch (_) { /* keep stale data */ }
+  }
+
+  let activeIds = null;
   async function refreshActive() {
     try {
       const runs = await apiFetch('/api/v1/runs/active');
+      const ids = runs.map((r) => r.id).sort().join(',');
+      const changed = activeIds !== null && ids !== activeIds;
+      activeIds = ids;
+      if (changed) await reloadJobs();
       const byJob = {};
       for (const r of runs) {
         if (!byJob[r.jobName]) byJob[r.jobName] = [];

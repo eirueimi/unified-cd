@@ -120,15 +120,23 @@ func TestAPI_ListJobs_LastRun(t *testing.T) {
 		StartedAt  *string `json:"startedAt"`
 		FinishedAt *string `json:"finishedAt"`
 	}
-	require.Contains(t, got[0], "lastRun")
-	require.NoError(t, json.Unmarshal(got[0]["lastRun"], &withRun))
+	byName := map[string]map[string]json.RawMessage{}
+	for _, j := range got {
+		var name string
+		require.NoError(t, json.Unmarshal(j["name"], &name))
+		byName[name] = j
+	}
+	require.Contains(t, byName, "a")
+	require.Contains(t, byName, "b")
+	require.Contains(t, byName["a"], "lastRun")
+	require.NoError(t, json.Unmarshal(byName["a"]["lastRun"], &withRun))
 	assert.Equal(t, run.ID, withRun.ID)
 	assert.Equal(t, string(run.Status), withRun.Status)
 	assert.NotEmpty(t, withRun.CreatedAt)
 	assert.Nil(t, withRun.StartedAt)
 	assert.Nil(t, withRun.FinishedAt)
 
-	assert.NotContains(t, got[1], "lastRun")
+	assert.NotContains(t, byName["b"], "lastRun")
 }
 
 func TestAPI_GetJob_ReturnsInputs(t *testing.T) {

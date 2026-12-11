@@ -286,4 +286,63 @@ describe('JobList — sorting', () => {
     await vi.waitFor(() => expect(container.textContent).not.toContain('abcdef12'));
     expect(btn.getAttribute('aria-expanded')).toBe('false');
   });
+
+  it('clicking the job row (not the button) toggles the panel; name link has the expected href', async () => {
+    global.fetch = vi.fn((url) => {
+      const u = String(url);
+      if (u.includes('/api/v1/runs/active')) return jsonResponse([]);
+      if (u.includes('/api/v1/runs?')) return jsonResponse([{ id: 'abcdef123456', status: 'Succeeded', createdAt: '2026-01-01T00:00:00Z' }]);
+      if (u.includes('/api/v1/jobs')) {
+        return jsonResponse([{ name: 'my job', leaf: 'my job', path: '', updatedAt: '2026-07-01T00:00:00Z' }]);
+      }
+      return jsonResponse({});
+    });
+    const { container, getByText, getByRole } = render(JobList);
+    await vi.waitFor(() => getByText('my job'));
+    expect(getByText('my job').getAttribute('href')).toBe('#/jobs/my%20job');
+
+    const cell = container.querySelector('tbody td.meta');
+    await fireEvent.click(cell);
+    await vi.waitFor(() => expect(container.textContent).toContain('abcdef12'));
+    expect(getByRole('button', { name: 'Recent runs' }).getAttribute('aria-expanded')).toBe('true');
+    await fireEvent.click(cell);
+    await vi.waitFor(() => expect(container.textContent).not.toContain('abcdef12'));
+  });
+});
+
+describe('JobList — refresh on active-run change', () => {
+  it('re-fetches jobs when an active run finishes, keeping the sort', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      let jobsCalls = 0, activeCalls = 0;
+      global.fetch = vi.fn((url) => {
+        const u = String(url);
+        if (u.includes('/api/v1/runs/active')) {
+          return jsonResponse(++activeCalls === 1
+            ? [{ id: 'r1', jobName: 'alpha', status: 'Running', createdAt: '2026-01-01T00:00:00Z' }]
+            : []);
+        }
+        if (u.includes('/api/v1/jobs')) {
+          jobsCalls++;
+          const lastRun = activeCalls < 2
+            ? { id: 'r1', status: 'Running', createdAt: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:00Z' }
+            : { id: 'r1', status: 'Succeeded', createdAt: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:01:05Z' };
+          return jsonResponse([{ name: 'alpha', leaf: 'alpha', path: '', updatedAt: '2026-07-01T00:00:00Z', lastRun }]);
+        }
+        return jsonResponse({});
+      });
+      localStorage.setItem('ucd.joblist.sort', JSON.stringify({ key: 'updated', dir: 'desc' }));
+      const { container } = render(JobList);
+      await vi.waitFor(() => expect(container.textContent).toContain('Running'));
+      expect(container.textContent).not.toContain('1m 05s');
+
+      await vi.advanceTimersByTimeAsync(5000);
+      await vi.waitFor(() => expect(container.textContent).toContain('Succeeded'));
+      expect(container.textContent).toContain('1m 05s');
+      expect(jobsCalls).toBe(2);
+      expect(JSON.parse(localStorage.getItem('ucd.joblist.sort'))).toEqual({ key: 'updated', dir: 'desc' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
