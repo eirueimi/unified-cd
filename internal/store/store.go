@@ -322,6 +322,14 @@ type Store interface {
 	// agent — e.g. it was cancelled in the interim — in which case there is
 	// nothing to requeue and nothing stranded.
 	RequeueClaimedRun(ctx context.Context, runID, agentID string) (requeued bool, err error)
+	// AppendRunJournal appends entries to a durable run's journal atomically.
+	// Errors: ErrRunFinalized (run not Running), ErrJournalEpoch, ErrJournalSeq,
+	// ErrJournalConflict. A repeated key with an identical payload is skipped.
+	AppendRunJournal(ctx context.Context, runID string, epoch int, entries []JournalEntry) error
+	// GetRunJournal returns the run's claim epoch and its journal ordered by seq.
+	GetRunJournal(ctx context.Context, runID string) (epoch int, entries []JournalEntry, err error)
+	// SetAgentTakeoverGroup stores the agent's takeover group; "" stores NULL.
+	SetAgentTakeoverGroup(ctx context.Context, agentID, group string) error
 	MarkRunRunning(ctx context.Context, runID string) error
 	MarkRunFinished(ctx context.Context, runID string, status api.RunStatus) error
 	// FinishRun is like MarkRunFinished but reports whether the run actually
@@ -852,6 +860,9 @@ type Session struct {
 type ClaimedRun struct {
 	api.Run
 	Spec []byte
+	// Durable is true when the claiming agent advertises the durable
+	// capability and has a takeover group; the run is then journaled.
+	Durable bool
 }
 
 // RunPodBinding is the Kubernetes Pod (by name and UID) a run's row in

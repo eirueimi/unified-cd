@@ -115,6 +115,12 @@ type Run struct {
 	// JobLabels and JobAnnotations snapshot the job's metadata at run creation.
 	JobLabels      map[string]string `json:"jobLabels,omitempty"`
 	JobAnnotations map[string]string `json:"jobAnnotations,omitempty"`
+	// Durable marks a run journaled for takeover by another agent of the same
+	// group; ClaimEpoch counts takeovers; TakeoverAfter is set while the run
+	// awaits a takeover.
+	Durable       bool       `json:"durable,omitempty"`
+	ClaimEpoch    int        `json:"claimEpoch,omitempty"`
+	TakeoverAfter *time.Time `json:"takeoverAfter,omitempty"`
 }
 
 // ClaimRunMeta is the run-level metadata an agent receives with a claim.

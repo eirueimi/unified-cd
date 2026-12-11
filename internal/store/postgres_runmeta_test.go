@@ -157,9 +157,11 @@ func TestMigration034_BackfillsTrigger(t *testing.T) {
 	var isNull bool
 	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT trigger IS NULL FROM runs WHERE id = $1`, oldID).Scan(&isNull))
 	assert.True(t, isNull, "insert without trigger leaves NULL")
-	got, err := pg.GetRun(ctx, oldID)
-	require.NoError(t, err)
-	assert.Equal(t, "", got.Trigger)
+	// Read the column directly: GetRun selects columns added by later migrations,
+	// which do not exist at schema version 34.
+	var got string
+	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT COALESCE(trigger, '') FROM runs WHERE id = $1`, oldID).Scan(&got))
+	assert.Equal(t, "", got)
 
 	require.NoError(t, (&Postgres{}).MigrateTo(dsn, 33))
 	var n int

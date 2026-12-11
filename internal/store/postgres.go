@@ -556,7 +556,7 @@ func JobNotFoundError() error {
 var ErrArchiveIncomplete = errors.New("archive does not cover all of the run's logs")
 
 func (p *Postgres) GetRun(ctx context.Context, id string) (*api.Run, error) {
-	const q = `SELECT id, job_name, status, params, created_at, updated_at, triggered_by, claimed_by, display_name, COALESCE(trigger, ''), job_labels, job_annotations, scheduled_at FROM runs WHERE id = $1`
+	const q = `SELECT id, job_name, status, params, created_at, updated_at, triggered_by, claimed_by, display_name, COALESCE(trigger, ''), job_labels, job_annotations, scheduled_at, durable, claim_epoch, takeover_after FROM runs WHERE id = $1`
 	var r api.Run
 	var paramsOut, labelsOut, annotationsOut []byte
 	var status string
@@ -564,7 +564,7 @@ func (p *Postgres) GetRun(ctx context.Context, id string) (*api.Run, error) {
 	var displayName *string
 	err := p.pool.QueryRow(ctx, q, id).
 		Scan(&r.ID, &r.JobName, &status, &paramsOut, &r.CreatedAt, &r.UpdatedAt, &r.TriggeredBy, &claimedBy, &displayName,
-			&r.Trigger, &labelsOut, &annotationsOut, &r.ScheduledAt)
+			&r.Trigger, &labelsOut, &annotationsOut, &r.ScheduledAt, &r.Durable, &r.ClaimEpoch, &r.TakeoverAfter)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, RunNotFoundError(id)
 	}
@@ -1085,10 +1085,18 @@ func (p *Postgres) claimNextRun(ctx context.Context, agentID string, agentLabels
 		    LIMIT 1
 		    FOR UPDATE OF r SKIP LOCKED
 		)
-		UPDATE runs r SET claimed_by = $1, claimed_at = NOW(), updated_at = NOW(), status = 'Running'
-		FROM picked WHERE r.id = picked.id
+		UPDATE runs r SET claimed_by = $1, claimed_at = NOW(), updated_at = NOW(), status = 'Running',
+		       -- A run is durable only when the claiming agent advertises the
+		       -- capability AND has a takeover group; the group is stamped on
+		       -- the run because the agent row can be deleted before takeover.
+		       durable = (a.takeover_group IS NOT NULL AND 'durable' = ANY(COALESCE(a.capabilities, '{}'))),
+		       takeover_group = a.takeover_group,
+		       claim_epoch = 0,
+		       takeover_after = NULL
+		FROM picked LEFT JOIN agents a ON a.id = $1
+		WHERE r.id = picked.id
 		RETURNING r.id, r.job_name, r.status, r.params, r.spec, r.created_at, r.updated_at,
-		          r.triggered_by, r.display_name, COALESCE(r.trigger, ''), r.job_labels, r.job_annotations, r.scheduled_at;
+		          r.triggered_by, r.display_name, COALESCE(r.trigger, ''), r.job_labels, r.job_annotations, r.scheduled_at, r.durable;
 	`
 	var cr ClaimedRun
 	var status string
@@ -1096,7 +1104,7 @@ func (p *Postgres) claimNextRun(ctx context.Context, agentID string, agentLabels
 	var displayName *string
 	err := p.pool.QueryRow(ctx, q, agentID, agentLabels, detached, busyVolumes, dsl.LegacyAgentCapabilities()).
 		Scan(&cr.ID, &cr.JobName, &status, &paramsOut, &cr.Spec, &cr.CreatedAt, &cr.UpdatedAt,
-			&cr.TriggeredBy, &displayName, &cr.Trigger, &labelsOut, &annotationsOut, &cr.ScheduledAt)
+			&cr.TriggeredBy, &displayName, &cr.Trigger, &labelsOut, &annotationsOut, &cr.ScheduledAt, &cr.Durable)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -1116,9 +1124,10 @@ func (p *Postgres) claimNextRun(ctx context.Context, agentID string, agentLabels
 	return &cr, nil
 }
 
-// RequeueClaimedRun reverses exactly the three columns claimNextRun's UPDATE
-// wrote (status, claimed_by, claimed_at), so the run goes back to the queue in
-// the state it was picked from. Nothing else is written between the claim and
+// RequeueClaimedRun reverses exactly the columns claimNextRun's UPDATE wrote
+// (status, claimed_by, claimed_at and the durable state: durable, takeover_group,
+// claim_epoch, takeover_after) and deletes the run's journal, so the run goes
+// back to the queue in the state it was picked from. Nothing else is written between the claim and
 // a caller's decision to requeue: the run's concurrency slot was taken at
 // Pending -> Queued and is untouched here, its planned steps were written at
 // creation, and no step has reported, so the run loses nothing by going back.
@@ -1127,13 +1136,28 @@ func (p *Postgres) claimNextRun(ctx context.Context, agentID string, agentLabels
 // never take a run away from an agent that is already executing it, and never
 // resurrects a run that was cancelled in the interim.
 func (p *Postgres) RequeueClaimedRun(ctx context.Context, runID, agentID string) (bool, error) {
-	ct, err := p.pool.Exec(ctx, `
-		UPDATE runs SET status = 'Queued', claimed_by = NULL, claimed_at = NULL, updated_at = NOW()
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("requeue claimed run: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	ct, err := tx.Exec(ctx, `
+		UPDATE runs SET status = 'Queued', claimed_by = NULL, claimed_at = NULL, updated_at = NOW(),
+		       durable = false, claim_epoch = 0, takeover_after = NULL, takeover_group = NULL
 		WHERE id = $1 AND status = 'Running' AND claimed_by = $2`, runID, agentID)
 	if err != nil {
 		return false, fmt.Errorf("requeue claimed run: %w", err)
 	}
-	return ct.RowsAffected() > 0, nil
+	if ct.RowsAffected() == 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM run_journal WHERE run_id = $1`, runID); err != nil {
+		return false, fmt.Errorf("requeue claimed run: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("requeue claimed run: %w", err)
+	}
+	return true, nil
 }
 
 func (p *Postgres) MarkRunRunning(ctx context.Context, runID string) error {
@@ -1229,6 +1253,10 @@ WHERE id = $2 AND status NOT IN ('Succeeded', 'Failed', 'Cancelled')
 	if _, err := tx.Exec(ctx,
 		`UPDATE named_lock_slots SET run_id = NULL, acquired_at = NULL WHERE run_id = $1`,
 		runID); err != nil {
+		return false, err
+	}
+	// The journal is working state for takeover, not history.
+	if _, err := tx.Exec(ctx, `DELETE FROM run_journal WHERE run_id = $1`, runID); err != nil {
 		return false, err
 	}
 
