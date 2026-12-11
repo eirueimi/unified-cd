@@ -18,6 +18,7 @@ import (
 	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/eirueimi/unified-cd/internal/dsl"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -552,6 +553,16 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	if err != nil {
 		if masterTerminal {
 			slog.Info("k8s: run became terminal before pod ready; abandoning", "runId", c.RunID, "pod", podName)
+			return
+		}
+		// Unauthorized means this agent has lost its own identity: its bound
+		// service account token is revoked the moment its pod object is deleted
+		// (kubectl delete --grace-period=0 --force), which is a moment before the
+		// kubelet kills the process. That is agent loss, not a pod that failed to
+		// start, so a durable run is left for takeover (which requeues it, since
+		// nothing has run) instead of being failed.
+		if j.Enabled() && apierrors.IsUnauthorized(err) {
+			slog.Warn("k8s: agent identity revoked while waiting for the run pod; leaving the run for takeover", "runId", c.RunID, "error", err)
 			return
 		}
 		fail(fmt.Sprintf("k8s: run pod did not become ready: %v", err))

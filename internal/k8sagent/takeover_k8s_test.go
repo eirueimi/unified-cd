@@ -445,7 +445,10 @@ func TestZombieAgent_StopsAndKeepsPod(t *testing.T) {
 	refused, accepted := 0, 0
 	for _, r := range a.http.Passed()[httpMark:] {
 		assert.False(t, strings.HasSuffix(r.URL, "/finish"), "the zombie must not finish the run: %+v", r)
-		if r.Method == http.MethodPost && strings.HasSuffix(r.URL, "/journal") {
+		// The old owner stops at its first refused write, which is either a
+		// journal write or (as often) a step log write: both are guarded by the
+		// same claimed_by check, so either one shows the refusal.
+		if r.Method == http.MethodPost && (strings.HasSuffix(r.URL, "/journal") || strings.HasSuffix(r.URL, "/logs/bulk")) {
 			switch r.Status {
 			case http.StatusForbidden, http.StatusConflict:
 				refused++
@@ -454,7 +457,7 @@ func TestZombieAgent_StopsAndKeepsPod(t *testing.T) {
 			}
 		}
 	}
-	require.Positive(t, refused, "the old owner's next journal write is refused (403/409); accepted(200 alreadyFinalized)=%d", accepted)
+	require.Positive(t, refused, "the old owner's next write is refused (403/409); accepted(200 alreadyFinalized)=%d", accepted)
 	if accepted > 0 {
 		assert.Equal(t, api.RunSucceeded, e.run(runID).Status, "a 200 for the old owner is alreadyFinalized, only possible once B has finished")
 	}
