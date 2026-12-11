@@ -205,3 +205,13 @@ func TestAgentTerminationGracePeriod(t *testing.T) {
 	_, hasStrategy := dep["spec"].(map[string]any)["strategy"]
 	assert.False(t, hasStrategy)
 }
+
+// Every replica shares one agentName, which names the takeover group durable
+// runs are handed over within; a user-supplied name wins over the default.
+func TestAgentConfig_DefaultAgentName(t *testing.T) {
+	cfg := agentConfig(t, Render(t, "unified-cd"))
+	assert.Equal(t, "unified-cd-k8s-agent", cfg["agentName"])
+
+	cfg = agentConfig(t, Render(t, "unified-cd", "agent.config.agentName=x"))
+	assert.Equal(t, "x", cfg["agentName"])
+}

@@ -271,6 +271,12 @@ the agent reaches its own cluster with its ServiceAccount.
   value always wins, including `false`, `0` and `""`. A list you supply
   replaces the computed list entirely (for example
   `agentAuth.kubernetesEnrollmentPolicies`, or the agent `labels`).
+- **Agent name and durable runs.** The chart sets `agentName:
+  unified-cd-k8s-agent` in the computed agent config, which puts every replica
+  in one takeover group so a run survives the loss of the agent that runs it.
+  Set `agent.config.agentName` to use another name, or
+  `agent.config.durableRuns: false` to turn durable runs off. Keep the name
+  stable: it also prefixes the PVCs of named volumes.
 - **The artifact sidecar needs no Secret.** It asks the controller for presigned
   object URLs with a projected ServiceAccount token, so neither the chart nor
   `agent.config` sets any sidecar credentials. `sidecarS3SecretName` and

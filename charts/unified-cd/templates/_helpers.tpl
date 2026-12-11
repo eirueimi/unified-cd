@@ -264,6 +264,7 @@ labels:
 namespace: {{ .Values.jobNamespace.name | quote }}
 maxConcurrent: 5
 podImage: golang:1.24-alpine
+agentName: unified-cd-k8s-agent
 {{- end -}}
 
 {{/*

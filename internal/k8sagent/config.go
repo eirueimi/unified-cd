@@ -82,6 +82,13 @@ type Config struct {
 	// and not from any one process. Two agents in one namespace need two names.
 	AgentName string `yaml:"agentName,omitempty"`
 
+	// DurableRuns turns durable runs on or off. Unset means on (it still needs
+	// agentName, which names the takeover group): the agent journals its runs
+	// so another agent of the same configuration can take one over when this
+	// one is lost. false keeps runs non-durable. Env: UNIFIED_K8S_DURABLE_RUNS
+	// (true/false; overrides the file).
+	DurableRuns *bool `yaml:"durableRuns,omitempty"`
+
 	// MinFreeDisk is the free-space headroom a named volume must have before
 	// this agent claims runs that mount it (percent of the volume, a size, a
 	// byte count, or off). Unset means 1%; an explicit 0/"off" disables the
@@ -104,6 +111,12 @@ type Config struct {
 	// may use. It has the same keys as jobPodPolicy and the same most-restrictive
 	// zero value: the operator of this agent decides what template content runs.
 	PodTemplatePolicy JobPodPolicy `yaml:"podTemplatePolicy,omitempty"`
+}
+
+// DurableEnabled reports whether this agent advertises durable runs: not turned
+// off, and named (agentName identifies the takeover group).
+func (c *Config) DurableEnabled() bool {
+	return (c.DurableRuns == nil || *c.DurableRuns) && c.AgentName != ""
 }
 
 // defaultShimImage is the default value of Config.ShimImage: the k8s-agent's
@@ -431,6 +444,13 @@ func (c *Config) Validate() error {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.MaxDetachedConcurrent = n
 		}
+	}
+	if v := os.Getenv("UNIFIED_K8S_DURABLE_RUNS"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("UNIFIED_K8S_DURABLE_RUNS %q: want true or false", v)
+		}
+		c.DurableRuns = &b
 	}
 	if v := os.Getenv("UNIFIED_K8S_SIDECAR_S3_SECRET_MODE"); v != "" {
 		c.SidecarS3SecretMode = v

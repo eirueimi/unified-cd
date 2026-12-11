@@ -2,6 +2,7 @@ package k8sagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -107,8 +108,27 @@ type K8sAgent struct {
 // older controller (which sends only the template name) must be refused. That
 // controller rejects the registration with `unknown capability: podtemplate`,
 // which enforces "upgrade the controller first".
-func k8sAgentCapabilities() []string {
-	return []string{dsl.CapPod, dsl.CapContainer, dsl.CapPodTemplate}
+//
+// durable is added when the agent journals its runs for takeover
+// (Config.DurableEnabled). A controller that predates durable runs refuses the
+// unknown capability, which enforces "upgrade the controller first" the same
+// way podtemplate does.
+func k8sAgentCapabilities(durable bool) []string {
+	caps := []string{dsl.CapPod, dsl.CapContainer, dsl.CapPodTemplate}
+	if durable {
+		caps = append(caps, dsl.CapDurable)
+	}
+	return caps
+}
+
+// takeoverAgentName is the agent name sent to the controller to place this
+// agent in a takeover group: the configured agentName when durable runs are
+// enabled, "" (not eligible) otherwise.
+func (a *K8sAgent) takeoverAgentName() string {
+	if !a.cfg.DurableEnabled() {
+		return ""
+	}
+	return a.cfg.AgentName
 }
 
 // NewK8sAgent creates a new K8sAgent.
@@ -139,7 +159,8 @@ func (a *K8sAgent) Run(ctx context.Context) error {
 		// stamped from the same release tag), so `GET /api/v1/agents` shows a
 		// version for k8s agents too instead of an empty string.
 		Version:      agentlib.Version,
-		Capabilities: k8sAgentCapabilities(),
+		Capabilities: k8sAgentCapabilities(a.cfg.DurableEnabled()),
+		AgentName:    a.takeoverAgentName(),
 		// No volumes and VolumesKnown false: the controller has not told this
 		// agent its set yet; the first heartbeat follows immediately.
 	}); err != nil {
@@ -291,7 +312,8 @@ func (a *K8sAgent) k8sClaimLoop(ctx, runCtx context.Context, labels []string, se
 			// Always send the capability set, volumes or not: a heartbeat can
 			// recreate this agent's row without it, and this poll is what puts
 			// pod back so the row can claim the runs only this agent can run.
-			req.Capabilities = k8sAgentCapabilities()
+			req.Capabilities = k8sAgentCapabilities(a.cfg.DurableEnabled())
+			req.AgentName = a.takeoverAgentName()
 			resp, err = a.client.Claim(ctx, a.cfg.AgentID, "30s", labels, req)
 		}
 		if err != nil {
@@ -357,8 +379,29 @@ func (a *K8sAgent) k8sClaimLoop(ctx, runCtx context.Context, labels []string, se
 func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	slog.Info("k8s: executing Run", "runId", c.RunID, "job", c.JobName)
 
+	// j journals a durable run (nil otherwise; every Journal method is then a
+	// no-op). A fresh claim builds it with nil entries: the controller already
+	// wrote seq 0 (the claim snapshot), so appending starts at seq 1. ctx is the
+	// run context, which ends with the agent's drain timeout or shutdown; the
+	// journal stops then, and a stopped journal means the run is left for a
+	// takeover: this agent writes nothing more for it and tears nothing down.
+	var j *agentlib.Journal
+	if c.Durable {
+		j = agentlib.NewJournal(agentlib.NewClientJournalTransport(a.client, a.cfg.AgentID), c.RunID, c.ClaimEpoch, nil, nil, ctx)
+	}
+	// fail reports a claim that could not begin executing, unless the journal
+	// has stopped (taken over, or this agent is going away): the new owner
+	// decides what happens to the run then.
+	fail := func(reason string) {
+		if j.Stopped() {
+			slog.Info("k8s: durable run left for takeover", "runId", c.RunID, "reason", reason)
+			return
+		}
+		a.failRun(ctx, c.RunID, reason)
+	}
+
 	if c.Native {
-		a.failRun(ctx, c.RunID, "native: true jobs are host-only; the k8s agent cannot run them")
+		fail("native: true jobs are host-only; the k8s agent cannot run them")
 		return
 	}
 
@@ -366,7 +409,7 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	// may exec into the artifact sidecar (it holds the object-store
 	// credentials) or the exited shim init container.
 	if name, ctr, bad := forbiddenTargetStep(c); bad {
-		a.failRun(ctx, c.RunID, fmt.Sprintf("k8s: step %q targets container %q, which is reserved for the agent (the artifact sidecar holds the object-store credentials; ucd-shim has exited before steps run); no step may run in it. Re-apply the job with container: %q or a podTemplate container", name, ctr, dsl.PrimaryContainerName))
+		fail(fmt.Sprintf("k8s: step %q targets container %q, which is reserved for the agent (the artifact sidecar holds the object-store credentials; ucd-shim has exited before steps run); no step may run in it. Re-apply the job with container: %q or a podTemplate container", name, ctr, dsl.PrimaryContainerName))
 		return
 	}
 	// The pod policies (podpolicy.go): podTemplatePolicy on the controller's
@@ -374,13 +417,13 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	// any volume lock and BuildPod: a reused pod is handed out without BuildPod,
 	// and a refused run must neither wait for nor take a volume.
 	if err := a.checkClaimPodPolicy(c.PodTemplate); err != nil {
-		a.failRun(ctx, c.RunID, err.Error())
+		fail(err.Error())
 		return
 	}
 	// Job-chosen mount paths are mounted into the artifact sidecar too; no
 	// jobPodPolicy setting allows a path over its binaries or credentials.
 	if err := CheckClaimMountPaths(c.PodTemplate, a.workspaceMount(c.PodTemplate), c.Volumes); err != nil {
-		a.failRun(ctx, c.RunID, err.Error())
+		fail(err.Error())
 		return
 	}
 
@@ -397,13 +440,14 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	// is the backstop for a claim that arrives with both anyway, and it must
 	// fail rather than quietly run without the volumes it was routed for.
 	if usePool && len(c.Volumes) > 0 {
-		a.failRun(ctx, c.RunID, "k8s: spec.volumes cannot be combined with podTemplate.reuse: a reused pod keeps the volumes it was created with, which contradicts a volume's lifecycle")
+		fail("k8s: spec.volumes cannot be combined with podTemplate.reuse: a reused pod keeps the volumes it was created with, which contradicts a volume's lifecycle")
 		return
 	}
 
 	var pooledPod *PooledPod
 	var podName string
 	podReady := false
+	var podUID string
 	var volumePaths map[string]string
 	var volumeMounts []PodVolume
 	rootVolume := false
@@ -412,11 +456,12 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 		pp, err := a.pool.ClaimPod(ctx, c.RunID, c.PodTemplate, a.cfg.PodImage,
 			SidecarSpec{Image: a.cfg.SidecarImage, ControllerURL: a.cfg.Server}, a.cfg.ShimImage)
 		if err != nil {
-			a.failRun(ctx, c.RunID, fmt.Sprintf("k8s: failed to acquire Pod: %v", err))
+			fail(fmt.Sprintf("k8s: failed to acquire Pod: %v", err))
 			return
 		}
 		pooledPod = pp
 		podName = pp.PodName
+		podUID = pp.PodUID
 		// Record the run/Pod binding as soon as the Pod is known — CreatePod
 		// (inside pool.ClaimPod, above) already returned, so pp.PodUID is the
 		// real API-server UID, not a placeholder. Deliberately BEFORE
@@ -427,6 +472,11 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 		// request would be answered 409 binding-pending.
 		a.podBindings.Add(c.RunID, api.PodBinding{PodName: pp.PodName, PodUID: pp.PodUID})
 		defer func() {
+			// Taken over, or this agent is going away with the run left for
+			// takeover: the pod belongs to the run's next owner.
+			if j.Stopped() {
+				return
+			}
 			teardownCtx, cancelTeardown := a.claimPodTeardownContext(ctx)
 			defer cancelTeardown()
 			if !podReady {
@@ -448,17 +498,23 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 				slog.Info("k8s: run became terminal while waiting for its volumes; abandoning", "runId", c.RunID)
 				return
 			}
-			a.failRun(ctx, c.RunID, err.Error())
+			fail(err.Error())
 			return
 		}
 		created := claimed.pod
 		volumePaths, rootVolume, volumeMounts = claimed.volumePaths, claimed.rootVolume, claimed.mounts
 		podName = created.Name
+		podUID = string(created.UID)
 		releaseVolumes := claimed.release
 		// See the pooled branch's identical call above for why this happens
 		// here rather than after awaitPodRunning.
 		a.podBindings.Add(c.RunID, api.PodBinding{PodName: created.Name, PodUID: string(created.UID)})
 		defer func() {
+			// See the pooled branch: no delete and no volume release once the
+			// run is left for takeover (the next owner re-takes the locks).
+			if j.Stopped() {
+				return
+			}
 			teardownCtx, cancelTeardown := a.claimPodTeardownContext(ctx)
 			defer cancelTeardown()
 			if err := a.pm.DeletePod(teardownCtx, podName); err != nil {
@@ -479,7 +535,7 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 			slog.Info("k8s: run became terminal before pod ready; abandoning", "runId", c.RunID, "pod", podName)
 			return
 		}
-		a.failRun(ctx, c.RunID, fmt.Sprintf("k8s: run pod did not become ready: %v", err))
+		fail(fmt.Sprintf("k8s: run pod did not become ready: %v", err))
 		return
 	}
 	podReady = true
@@ -487,15 +543,34 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	// Where the pod mounted the workspace: resolved exactly as BuildPod did, so
 	// the backend, the volume paths and any wipe name the same directory.
 	mountPath := a.workspaceMount(c.PodTemplate)
+	mounted := mountedVolumes(mountPath, volumeMounts)
+
+	// Durability starts here: once this row exists a takeover agent re-binds to
+	// the pod instead of discarding it and requeueing the run. On a replayed
+	// claim the recorded row wins.
+	if _, err := agentlib.JournalRecord(ctx, j, "run/pod-ready", "run", func() podReadyRecord {
+		return podReadyRecord{
+			PodName: podName, PodUID: podUID, Pooled: usePool, MountPath: mountPath,
+			VolumePaths: volumePaths, Volumes: mounted, ClaimSince: claimSince.Time,
+		}
+	}); err != nil {
+		if !j.Stopped() {
+			fail(fmt.Sprintf("k8s: could not journal the run pod: %v", err))
+		}
+		return
+	}
 
 	// A reused pod outlives its runs, so its workspace holds the previous
 	// run's files. The default workspace is ephemeral (a fresh pod's emptyDir
 	// is), so clear it before every run, whatever cleanWorkspace says.
 	if usePool {
-		if err := a.clearReusedWorkspace(ctx, podName, c, mountPath, nil); err != nil {
+		if err := a.journaledClear(ctx, j, podName, c, mountPath, nil); err != nil {
+			if j.Stopped() {
+				return
+			}
 			// Do not hand a dirty pod back to the idle pool: delete it.
 			podReady = false
-			a.failRun(ctx, c.RunID, fmt.Sprintf("k8s: could not clear the reused Pod's workspace: %v", err))
+			fail(fmt.Sprintf("k8s: could not clear the reused Pod's workspace: %v", err))
 			return
 		}
 	} else if rootVolume && agentlib.ClaimWantsClean(c) {
@@ -505,8 +580,11 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 		// root: that is the workspace. The agent-wide clean flag never reaches
 		// here, and a fresh emptyDir needs no clearing. Volumes mounted
 		// below the root are other volumes, and are not wiped.
-		if err := a.clearReusedWorkspace(ctx, podName, c, mountPath, mountedVolumes(mountPath, volumeMounts)); err != nil {
-			a.failRun(ctx, c.RunID, fmt.Sprintf("k8s: could not clear the workspace volume: %v", err))
+		if err := a.journaledClear(ctx, j, podName, c, mountPath, mounted); err != nil {
+			if j.Stopped() {
+				return
+			}
+			fail(fmt.Sprintf("k8s: could not clear the workspace volume: %v", err))
 			return
 		}
 	}
@@ -530,9 +608,10 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	backend := newK8sBackend(a, c.RunID, c.JobName, podName, mountPath, dsl.SidecarContainerNames(c.PodTemplate), claimSince)
 	backend.podTmpl = c.PodTemplate
 	backend.volumePaths = volumePaths
-	backend.volumes = mountedVolumes(mountPath, volumeMounts)
+	backend.volumes = mounted
+	backend.journal = j
 
-	agentlib.RunClaim(ctx, a.client, a.cfg.AgentID, c, backend)
+	agentlib.RunClaimDurable(ctx, a.client, a.cfg.AgentID, c, backend, j)
 
 	// Measure again now the run is over. The reading above is the headroom the
 	// run started with (after a requested wipe it is always near-full), and a
@@ -541,7 +620,34 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	// volume release are deferred above and have not run. WithoutCancel so a
 	// cancelled or timed-out run is measured too; measureVolumes adds its own
 	// bound. A dead container just fails the exec and caches nothing.
-	a.measureVolumes(context.WithoutCancel(ctx), podName, firstStepContainer(c), mountPath, volumeMounts)
+	if !j.Stopped() {
+		a.measureVolumes(context.WithoutCancel(ctx), podName, firstStepContainer(c), mountPath, volumeMounts)
+	}
+}
+
+// podReadyRecord is the payload of the journaled `run/pod-ready` row: what a
+// takeover agent needs to re-bind to the run's pod. It is written once the pod
+// is Running, before the workspace is touched or any step starts.
+type podReadyRecord struct {
+	PodName     string                   `json:"podName"`
+	PodUID      string                   `json:"podUid"`
+	Pooled      bool                     `json:"pooled"`
+	MountPath   string                   `json:"mountPath"`
+	VolumePaths map[string]string        `json:"volumePaths,omitempty"`
+	Volumes     []agentlib.MountedVolume `json:"volumes,omitempty"`
+	ClaimSince  time.Time                `json:"claimSince"`
+}
+
+// journaledClear runs clearReusedWorkspace once per run across agent restarts
+// (journal key `run/workspace-cleared`). Clearing is idempotent, so a clear that
+// was cut off is simply run again (ReplayRerun); a clear that completed is not
+// repeated, which matters because a takeover must not wipe files steps wrote.
+func (a *K8sAgent) journaledClear(ctx context.Context, j *agentlib.Journal, podName string, c api.ClaimResponse, mountPath string, vols []agentlib.MountedVolume) error {
+	_, _, err := agentlib.JournalDo(ctx, j, "run/workspace-cleared", "run", agentlib.ReplayRerun, nil,
+		func(ctx context.Context, _ json.RawMessage) (struct{}, error) {
+			return struct{}{}, a.clearReusedWorkspace(ctx, podName, c, mountPath, vols)
+		})
+	return err
 }
 
 // clearReusedWorkspace empties mountPath in a reused pooled pod, or in a

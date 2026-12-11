@@ -1,6 +1,8 @@
 package k8sagent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"sort"
 
@@ -20,6 +22,34 @@ const scopeMountPath = "/workspace"
 // ScopeID/MatrixKey pair and another pair whose concatenation happens to
 // coincide.
 func scopeKey(step api.ClaimStep) string { return step.ScopeID + "\x00" + step.MatrixKey }
+
+// scopeKeyLabelKey and scopeKeyAnnotation carry a scope pod's scopeKey so a
+// takeover agent can re-adopt the pod by label. The label holds a hash because
+// the key contains characters a label value cannot; the annotation holds the key
+// itself.
+const (
+	scopeKeyLabelKey   = "unified-cd/scopeKey"
+	scopeKeyAnnotation = "unified-cd/scopeKey"
+)
+
+// scopeKeyLabel is the label value for a scopeKey: the first 40 hex characters
+// of its SHA-256 (fits the 63-character label limit).
+func scopeKeyLabel(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])[:40]
+}
+
+// stampScopeKey labels and annotates pod with its scope's key.
+func stampScopeKey(pod *corev1.Pod, key string) {
+	if pod.Labels == nil {
+		pod.Labels = map[string]string{}
+	}
+	if pod.Annotations == nil {
+		pod.Annotations = map[string]string{}
+	}
+	pod.Labels[scopeKeyLabelKey] = scopeKeyLabel(key)
+	pod.Annotations[scopeKeyAnnotation] = key
+}
 
 // buildScopePod builds a dedicated, isolated pod for a uses-level
 // runsIn.image scope: a "step" container running the scope image (kept

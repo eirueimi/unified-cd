@@ -5,9 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/eirueimi/unified-cd/internal/dsl"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -337,4 +339,52 @@ func TestPodPool_ClaimPod_DeleteOnUpdateConflict(t *testing.T) {
 	pool.mu.Lock()
 	assert.Empty(t, pool.pods[key], "stale pod entry was removed from pool when it was popped")
 	pool.mu.Unlock()
+}
+
+type fakeRunGetter struct{ run api.Run }
+
+func (f fakeRunGetter) GetRun(context.Context, string) (api.Run, error) { return f.run, nil }
+
+// inUsePooledPod creates an in-use pooled pod owned by runID in the fake client.
+func inUsePooledPod(t *testing.T, fakeClient *fake.Clientset, runID string) *corev1.Pod {
+	t.Helper()
+	key := poolKey(nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage)
+	pod, _ := BuildPod(runID, "default", nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage, nil)
+	pod.Annotations = map[string]string{
+		annoPoolTemplate: "golang",
+		annoPoolKey:      key,
+		annoPoolStatus:   poolStatusInUse,
+		annoPoolRunID:    runID,
+	}
+	created, err := fakeClient.CoreV1().Pods("default").Create(context.Background(), pod, metav1.CreateOptions{})
+	require.NoError(t, err)
+	return created
+}
+
+func TestPoolRestore_KeepsInUsePodOfRunningDurableRun(t *testing.T) {
+	fakeClient := fake.NewSimpleClientset()
+	pm := NewPodManager(fakeClient, "default", "golang:1.24-alpine")
+	pool := NewPodPool(fakeClient, "default", pm)
+	created := inUsePooledPod(t, fakeClient, "run-durable")
+
+	require.NoError(t, pool.Restore(context.Background(), fakeRunGetter{api.Run{ID: "run-durable", Status: api.RunRunning, Durable: true}}))
+
+	got, err := fakeClient.CoreV1().Pods("default").Get(context.Background(), created.Name, metav1.GetOptions{})
+	require.NoError(t, err, "a durable run's pod is left for takeover")
+	assert.Equal(t, poolStatusInUse, got.Annotations[annoPoolStatus], "left untouched, still in use")
+	claimed, err := pool.ClaimPod(context.Background(), "run-new", nil, "golang:1.24-alpine", SidecarSpec{}, testShimImage)
+	require.NoError(t, err)
+	assert.NotEqual(t, created.Name, claimed.PodName, "an in-use pod is not handed to another run")
+}
+
+func TestPoolRestore_DeletesInUsePodOfRunningNonDurableRun(t *testing.T) {
+	fakeClient := fake.NewSimpleClientset()
+	pm := NewPodManager(fakeClient, "default", "golang:1.24-alpine")
+	pool := NewPodPool(fakeClient, "default", pm)
+	created := inUsePooledPod(t, fakeClient, "run-plain")
+
+	require.NoError(t, pool.Restore(context.Background(), fakeRunGetter{api.Run{ID: "run-plain", Status: api.RunRunning}}))
+
+	_, err := fakeClient.CoreV1().Pods("default").Get(context.Background(), created.Name, metav1.GetOptions{})
+	require.Error(t, err, "a non-durable run's pod is deleted as before")
 }

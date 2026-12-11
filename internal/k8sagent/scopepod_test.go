@@ -1,6 +1,10 @@
 package k8sagent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+
+	"github.com/eirueimi/unified-cd/internal/api"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -136,4 +140,22 @@ func TestBuildScopePodDisablesServiceAccountTokenAutomount(t *testing.T) {
 		nil, SidecarSpec{}, testShimImage, corev1.ResourceRequirements{})
 	require.NotNil(t, pod.Spec.AutomountServiceAccountToken)
 	assert.False(t, *pod.Spec.AutomountServiceAccountToken)
+}
+
+func TestBuildScopePod_ScopeKeyLabelAndAnnotation(t *testing.T) {
+	pod := buildScopePod("run123", "ci", "scope:build", "golang:1.22", nil, SidecarSpec{}, testShimImage, corev1.ResourceRequirements{})
+	step := api.ClaimStep{ScopeID: "scope:build", MatrixKey: "os=linux"}
+	stampScopeKey(pod, scopeKey(step))
+
+	sum := sha256.Sum256([]byte(scopeKey(step)))
+	want := hex.EncodeToString(sum[:])[:40]
+	assert.Equal(t, want, pod.Labels["unified-cd/scopeKey"])
+	assert.Equal(t, want, scopeKeyLabel(scopeKey(step)))
+	assert.Equal(t, scopeKey(step), pod.Annotations["unified-cd/scopeKey"])
+	assert.Equal(t, "scope:build", pod.Annotations["unified-cd/scopeId"], "existing annotation kept")
+	assert.Equal(t, "run123", pod.Labels["unified-cd/runId"], "existing label kept")
+	assert.Len(t, pod.Labels["unified-cd/scopeKey"], 40, "fits a label value")
+
+	other := scopeKeyLabel(scopeKey(api.ClaimStep{ScopeID: "scope:build", MatrixKey: "os=mac"}))
+	assert.NotEqual(t, want, other, "matrix variants get distinct labels")
 }

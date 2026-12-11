@@ -213,6 +213,11 @@ type k8sBackend struct {
 	sidecarNames []string
 	claimSince   metav1.Time
 	sidecarPump  *k8sSidecarPump
+
+	// journal is the run's journal for a durable claim (nil otherwise): scope
+	// pod creation is recorded in it so a takeover agent can re-adopt the pods.
+	// Set once, before the backend is handed to RunClaimDurable.
+	journal *agentlib.Journal
 }
 
 // newK8sBackend constructs the ExecBackend for one claim's executeRun call,
@@ -230,6 +235,11 @@ func newK8sBackend(a *K8sAgent, runID, jobName, podName, mountPath string, sidec
 		scopeCancel:  scopeCancel,
 		sidecarNames: sidecarNames, claimSince: claimSince,
 	}
+}
+
+// scopeRecord is the payload of a journaled `scope/<labelHash>` row.
+type scopeRecord struct {
+	Pod string `json:"pod"`
 }
 
 // detachedRunner is implemented by executors that can run a step under the
@@ -884,6 +894,7 @@ func (b *k8sBackend) createScopePod(ctx context.Context, step api.ClaimStep, env
 	pod := buildScopePod(b.runID, b.a.cfg.Namespace, step.ScopeID, step.ScopeImage, envMap,
 		SidecarSpec{Image: b.a.cfg.SidecarImage, ControllerURL: b.a.cfg.Server}, b.a.cfg.ShimImage, resources)
 	applyScopeWorkspaceLimit(pod, b.a.cfg)
+	stampScopeKey(pod, key)
 	// attemptStart marks the beginning of the whole creation attempt
 	// (CreatePod through WaitForPodRunning), not just the Running-wait below
 	// — see the "pod creation abandoned after %s" message this feeds, which
@@ -920,6 +931,15 @@ func (b *k8sBackend) createScopePod(ctx context.Context, step api.ClaimStep, env
 	b.scopesMu.Lock()
 	e.name = name
 	b.scopesMu.Unlock()
+	// Journal the creation (durable runs): a takeover agent finds the pod by
+	// its scopeKey label, and this row says it existed. A journal that has
+	// stopped (run taken over, agent going away) is not an error here: the
+	// outcome of this attempt belongs to whoever owns the run now.
+	if _, jerr := agentlib.JournalRecord(ctx, b.journal, "scope/"+scopeKeyLabel(key), "scope", func() scopeRecord {
+		return scopeRecord{Pod: name}
+	}); jerr != nil && !b.journal.Stopped() {
+		slog.Warn("k8s: failed to journal scope pod", "scopeKey", key, "pod", name, "error", jerr)
+	}
 	// Do NOT apply PodStartTimeout again here. scopeCreateContext already
 	// bounds this whole attempt by it, so a second WithTimeout would never be
 	// the earlier deadline and would only make the failure message below
