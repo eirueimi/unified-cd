@@ -167,6 +167,7 @@ nav:
       - Configuration Reference: reference/configuration.md
       - Field Reference: reference/field-reference.md
       - JSON Schema and Editor Setup: reference/json-schema.md
+      - Licenses and Third-Party Notices: reference/licenses.md
   - Troubleshooting:
       - Symptom Index: troubleshooting/index.md
       - Runs and Scheduling: troubleshooting/runs-and-scheduling.md

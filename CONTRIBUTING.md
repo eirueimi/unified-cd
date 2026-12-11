@@ -9,6 +9,11 @@ unified-cd is licensed under the [Apache License, Version 2.0](https://github.co
 submitting a contribution, you agree that it is provided under the same license
 (Apache-2.0 §5, "inbound = outbound").
 
+Third-party notices for release artifacts live in `THIRD_PARTY_LICENSES`, which is
+generated. After changing `go.mod`/`go.sum` or a `package-lock.json` in `web/` or
+`editors/vscode/`, run `make third-party-licenses` and commit the result; CI fails
+when it is stale.
+
 ## Developer Certificate of Origin (DCO)
 
 To keep the provenance of every contribution clear, this project uses the

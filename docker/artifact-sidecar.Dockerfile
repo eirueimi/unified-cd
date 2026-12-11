@@ -20,6 +20,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
 # keeps the sidecar container alive with `unified-sidecar idle` instead of
 # `sleep infinity`.
 FROM gcr.io/distroless/static-debian12
+# See docs/reference/licenses.md for the licenses of the OS packages in this image.
+LABEL org.opencontainers.image.source="https://github.com/eirueimi/unified-cd" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.base.name="gcr.io/distroless/static-debian12"
+COPY LICENSE NOTICE THIRD_PARTY_LICENSES /usr/share/doc/unified-cd/
 COPY --from=build /out/unified-sidecar /usr/local/bin/unified-sidecar
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 ENTRYPOINT ["/usr/local/bin/unified-sidecar"]

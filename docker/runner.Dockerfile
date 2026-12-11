@@ -6,6 +6,11 @@
 # which works because release-docker.yml tags this image with the release tag like
 # every other image.
 FROM debian:12-slim
+# See docs/reference/licenses.md for the licenses of the OS packages in this image.
+LABEL org.opencontainers.image.source="https://github.com/eirueimi/unified-cd" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.base.name="docker.io/library/debian:12-slim"
+COPY LICENSE NOTICE THIRD_PARTY_LICENSES /usr/share/doc/unified-cd/
 
 ARG TARGETARCH
 

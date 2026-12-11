@@ -263,4 +263,8 @@ requests require a [DCO](https://developercertificate.org/) sign-off
 ## License
 
 Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE)
-for attribution.
+for attribution and [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) for the licenses
+and notices of bundled third-party software (regenerate with
+`make third-party-licenses`). Container images also contain OS packages under
+their own licenses; see
+[Licenses and Third-Party Notices](docs/reference/licenses.md).

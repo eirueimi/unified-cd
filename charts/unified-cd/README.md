@@ -37,6 +37,12 @@ refuses to render an Ingress while these credentials are in use
 database password; use the production values`). A Secret you create by hand with
 development values cannot be detected, so do not expose one either.
 
+**Licensing of the bundled stores.** The trial Garage image (`dxflrs/garage`) is
+licensed under AGPL-3.0 and PostgreSQL under the PostgreSQL License. Both are
+pulled by your cluster from their upstream registries; unified-cd does not
+rebuild or redistribute them, and their licenses apply to you as the operator.
+See [Licenses and Third-Party Notices](../../docs/reference/licenses.md).
+
 ### Production
 
 Production needs your own PostgreSQL and S3-compatible object store, two

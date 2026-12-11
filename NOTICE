@@ -6,3 +6,15 @@ contributors.
 
 Licensed under the Apache License, Version 2.0. See the LICENSE file for the
 full license text.
+
+Third-party software
+--------------------
+
+This product includes third-party software under its own licenses. The license
+texts, copyright notices and the upstream NOTICE files that Apache License 2.0
+section 4(d) requires us to propagate (for example those of minio-go,
+prometheus/client_golang, yaml, spdystream, randfill and go-oidc) are
+reproduced in the THIRD_PARTY_LICENSES file, which is distributed together with
+this NOTICE in every release archive and container image. THIRD_PARTY_LICENSES
+is generated from the exact dependency versions of each release, so it is kept
+in one place rather than copied into this file.

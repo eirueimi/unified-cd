@@ -41,6 +41,32 @@ jobs:
       - name: Scan tree
         run: gitleaks dir --redact --no-banner .
 
+  # THIRD_PARTY_LICENSES is generated (scripts/thirdparty, `make
+  # third-party-licenses`) from go.sum and the npm lockfiles. Regenerate it and
+  # fail when the committed copy is stale, i.e. after a dependency change that
+  # did not refresh the notices. Uses only already-locked actions; node and npm
+  # come preinstalled on ubuntu-latest.
+  third-party-licenses:
+    name: Third-party licenses up to date
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4.4.0
+      - uses: actions/setup-go@v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Regenerate THIRD_PARTY_LICENSES
+        run: make third-party-licenses
+      - name: Fail if the committed file is stale
+        run: |
+          if ! git diff --exit-code -- THIRD_PARTY_LICENSES; then
+            echo "::error title=THIRD_PARTY_LICENSES is stale::run 'make third-party-licenses' and commit the result"
+            exit 1
+          fi
+
   unit:
     name: Unit tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
