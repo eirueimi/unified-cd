@@ -120,3 +120,17 @@ func TestUntrackedWriter(t *testing.T) {
 type nopWriter struct{}
 
 func (nopWriter) Write(b []byte) (int, error) { return len(b), nil }
+
+func TestLogPusher_FlushShipsUnterminatedUntrackedLine(t *testing.T) {
+	p, cap := newOffsetPusher(t)
+	p.TrackOffsets("k", 10)
+	_, _ = p.Untracked().Write([]byte("diag"))
+	assert.Empty(t, cap.lines())
+	p.Flush(context.Background())
+
+	got := cap.lines()
+	require.Len(t, got, 1)
+	assert.Equal(t, "diag", got[0].Line)
+	assert.Empty(t, got[0].StreamKey)
+	assert.Zero(t, got[0].EndOffset)
+}

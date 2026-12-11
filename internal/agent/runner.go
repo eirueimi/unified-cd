@@ -400,8 +400,15 @@ func (u untrackedLogWriter) Write(b []byte) (int, error) {
 	defer cancel()
 	// Keep emission order: tracked complete lines already buffered go first.
 	p.flushCompleteLinesLocked(fctx)
-	drained := len(p.pending) == 0
-	lines := splitLines(complete)
+	p.shipUntrackedLocked(fctx, complete)
+	return len(b), nil
+}
+
+// shipUntrackedLocked ships text (newline-separated lines) as untracked lines:
+// no StreamKey/EndOffset, offset untouched. Caller must hold p.mu and must
+// already have flushed the tracked lines that precede it.
+func (p *LogPusher) shipUntrackedLocked(ctx context.Context, text string) {
+	lines := splitLines(text)
 	now := time.Now().UTC()
 	reqs := make([]api.LogAppendRequest, 0, len(lines))
 	for _, line := range lines {
@@ -412,12 +419,20 @@ func (u untrackedLogWriter) Write(b []byte) (int, error) {
 			RunID: p.runID, StepIndex: p.stepIndex, Stream: p.stream, Timestamp: now, Line: line,
 		})
 	}
+	p.sendOrQueueLocked(ctx, reqs, len(p.pending) == 0)
+}
+
+// sendOrQueueLocked sends reqs, or queues them behind the backlog when an
+// older batch is still pending (drained is false) or the send fails. Sending
+// past a queued batch would reorder the stored log. Both the tracked flush
+// and the untracked path go through here so that ordering rule lives in one
+// place. Caller must hold p.mu.
+func (p *LogPusher) sendOrQueueLocked(ctx context.Context, reqs []api.LogAppendRequest, drained bool) {
 	if !drained {
 		p.appendPendingLocked(pendingBatch{reqs: reqs})
-	} else if err := p.client.AppendLogBulk(fctx, p.agentID, p.runID, p.stepIndex, reqs); err != nil {
+	} else if err := p.client.AppendLogBulk(ctx, p.agentID, p.runID, p.stepIndex, reqs); err != nil {
 		p.appendPendingLocked(pendingBatch{reqs: reqs})
 	}
-	return len(b), nil
 }
 
 // StartAutoFlush ships buffered lines every `every` until ctx is cancelled, so
@@ -583,6 +598,12 @@ func (p *LogPusher) Flush(ctx context.Context) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.flushLocked(ctx)
+	// A final untracked line written without a newline is still a line.
+	if p.ubuf.Len() > 0 {
+		rest := p.ubuf.String()
+		p.ubuf.Reset()
+		p.shipUntrackedLocked(ctx, rest)
+	}
 	if len(p.pending) == 0 {
 		return
 	}
@@ -654,13 +675,7 @@ func (p *LogPusher) flushLocked(ctx context.Context) {
 				}
 				reqs = append(reqs, req)
 			}
-			if !drained {
-				// A batch older than this one is still queued; sending now
-				// would reorder the stored log.
-				p.appendPendingLocked(pendingBatch{reqs: reqs})
-			} else if err := p.client.AppendLogBulk(ctx, p.agentID, p.runID, p.stepIndex, reqs); err != nil {
-				p.appendPendingLocked(pendingBatch{reqs: reqs})
-			}
+			p.sendOrQueueLocked(ctx, reqs, drained)
 		}
 	}
 
@@ -696,6 +711,9 @@ func (p *LogPusher) flushLocked(ctx context.Context) {
 }
 
 // appendPendingLocked appends a pending batch and discards old batches if the cap is exceeded.
+// Evicting the oldest batch can drop keyed (StreamKey/EndOffset) batches; a
+// later, higher EndOffset then makes the controller skip those bytes. This is
+// accepted: the dropped-lines marker reports the loss.
 // At least one (the latest) batch is always retained even if it alone exceeds the cap.
 func (p *LogPusher) appendPendingLocked(b pendingBatch) {
 	p.pending = append(p.pending, b)
