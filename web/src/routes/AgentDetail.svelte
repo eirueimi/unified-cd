@@ -3,6 +3,7 @@
   import { apiFetch, grants } from '../lib/api.js';
   import { allows } from '../lib/authz.js';
   import { statusBadge, statusLabel, fmtRelative } from '../lib/utils.js';
+  import { locale } from '../lib/i18n.js';
   import { fmtBytes, isOnline, isK8sAgent, volumeRows } from '../lib/volumes.js';
 
   export let params;
@@ -73,7 +74,7 @@
     <div><div class="meta">Hostname</div><div style="font-family:monospace;font-size:0.85rem">{agent.hostname}</div></div>
     <div><div class="meta">OS</div><div>{agent.os}</div></div>
     <div><div class="meta">Version</div><div style="font-family:monospace;font-size:0.85rem">{agent.version || '—'}</div></div>
-    <div><div class="meta">Last seen</div><div>{fmtRelative(agent.lastSeenAt)}</div></div>
+    <div><div class="meta">Last seen</div><div>{fmtRelative(agent.lastSeenAt, $locale)}</div></div>
   </div>
 
   {#if (agent.labels || []).length > 0}
@@ -106,7 +107,7 @@
             <td data-label="Used"><span>{#if isK8sAgent(agent)}{fmtBytes(r.usedBytes)}{#if r.overSize} <span class="vol-blocked" title="Used exceeds the declared size">⚠</span>{/if}{:else}—{/if}</span></td>
             <td data-label="Size"><span>{r.size ?? '—'}</span></td>
             <td data-label="Disk free" class:vol-blocked={r.claimBlocked}><span>{r.freeBytes != null && r.totalBytes != null ? fmtBytes(r.freeBytes) + ' / ' + fmtBytes(r.totalBytes) : '—'}</span></td>
-            <td data-label="Measured" class="meta"><span>{r.measuredAt ? fmtRelative(r.measuredAt) : '—'}</span></td>
+            <td data-label="Measured" class="meta"><span>{r.measuredAt ? fmtRelative(r.measuredAt, $locale) : '—'}</span></td>
           </tr>
         {/each}
       </tbody>
@@ -143,8 +144,8 @@
             <tr style="cursor:pointer" on:click={() => window.location.hash = '/runs/' + r.id}>
               <td><a href="#/runs/{r.id}" style="font-family:monospace;font-size:0.8rem">{r.id.slice(0,8)}…</a></td>
               <td>{r.jobName}</td>
-              <td><span class={statusBadge(r.status)}>{statusLabel(r.status)}</span></td>
-              <td class="meta">{fmtRelative(r.createdAt)}</td>
+              <td><span class={statusBadge(r.status)}>{statusLabel(r.status, $locale)}</span></td>
+              <td class="meta">{fmtRelative(r.createdAt, $locale)}</td>
             </tr>
           {/each}
         </tbody>

@@ -1,14 +1,19 @@
 import { get } from 'svelte/store';
-import { locale, translate, translateIn } from './i18n.js';
+import { locale, translateIn } from './i18n.js';
 export function statusBadge(status) {
   const map = { Succeeded: 'badge-success', Running: 'badge-running', Failed: 'badge-failed', Pending: 'badge-pending', Queued: 'badge-queued', Cancelled: 'badge-cancelled' };
   return 'badge ' + (map[status] || 'badge-pending');
 }
-const LOCALE_TAGS = { en: 'en-US', ja: 'ja-JP' };
+// English uses the browser's own English locale (e.g. en-GB) when it has one.
+function dateLocale(lang) {
+  if (lang === 'ja') return 'ja-JP';
+  const nav = typeof navigator !== 'undefined' ? navigator.language : '';
+  return nav && nav.toLowerCase().startsWith('en') ? nav : 'en-US';
+}
 
 export function fmtTime(ts, lang = get(locale)) {
   if (!ts) return '';
-  return new Date(ts).toLocaleString(LOCALE_TAGS[lang] || lang);
+  return new Date(ts).toLocaleString(dateLocale(lang));
 }
 export function fmtRelative(ts, lang = get(locale)) {
   if (!ts) return '';
@@ -24,8 +29,8 @@ export function fmtRelative(ts, lang = get(locale)) {
 const KNOWN_STATUSES = ['Pending', 'Queued', 'Running', 'Succeeded', 'Failed', 'Cancelled', 'Skipped', 'WaitingApproval'];
 // statusLabel returns the translated display label for a run/step status.
 // The status value itself (and statusBadge classes) stay English.
-export function statusLabel(status) {
-  return KNOWN_STATUSES.includes(status) ? translate('status.' + status) : status;
+export function statusLabel(status, lang = get(locale)) {
+  return KNOWN_STATUSES.includes(status) ? translateIn(lang, 'status.' + status) : status;
 }
 // Git and similar tools redraw progress in place with carriage returns
 // ("50%\r60%\r100%, done."), so a whole progress sequence arrives as one

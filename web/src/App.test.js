@@ -114,6 +114,16 @@ describe('App — logged-in header', () => {
     unmount();
   });
 
+  it('renders Japanese from the first paint when the browser prefers ja', () => {
+    vi.spyOn(navigator, 'languages', 'get').mockReturnValue(['ja-JP', 'en']);
+    currentUser.set({ email: 'user@example.com' });
+    authReady.set(true);
+    const { unmount } = render(App);
+    expect(screen.getByText('ログアウト')).toBeInTheDocument();
+    unmount();
+    vi.restoreAllMocks();
+  });
+
   it('has a Language select that switches the header to Japanese without reload', async () => {
     currentUser.set({ email: 'user@example.com' });
     authReady.set(true);

@@ -23,6 +23,9 @@
   import AgentVolumeList from "./routes/AgentVolumeList.svelte";
   import PodTemplateList from "./routes/PodTemplateList.svelte";
 
+  // Resolve the language before the first render so there is no flash of English.
+  initLocale();
+
   const routes = {
     "/": JobList,
     "/jobs/:name": JobDetail,
@@ -51,7 +54,6 @@
       restorePostLoginHash();
     });
     initTheme();
-    initLocale();
   });
 
   // Navigation is hidden for resources the caller can see nowhere; while the
@@ -78,7 +80,7 @@
 </script>
 
 <nav>
-  <span class="brand">⚡ unified-cd</span>
+  <span class="brand">⚡ {$t('app.brand')}</span>
   <a href="#/">{$t('app.navJobs')}</a>
   {#if allows($grants, 'agent.read')}<a href="#/agents">{$t('app.navAgents')}</a>{/if}
   {#if allows($grants, 'agentvolume.read')}<a href="#/volumes">{$t('app.navVolumes')}</a>{/if}
@@ -121,9 +123,7 @@
   <span class="meta" style="font-size:0.75rem">{$serverURL}</span>
 </nav>
 {#if $authReady}
-  {#key $locale}
-    <Router {routes} />
-  {/key}
+  <Router {routes} />
 {:else}
   <div class="container"><div class="loading">{$t('common.loading')}</div></div>
 {/if}

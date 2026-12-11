@@ -44,8 +44,8 @@ function applyLang(lang) {
 export function initLocale() {
   let lang = readStored();
   if (lang === null) {
+    // Derived from the browser; persisted only on an explicit setLocale().
     lang = browserLocale();
-    saveLocale(lang);
   }
   locale.set(lang);
   applyLang(lang);

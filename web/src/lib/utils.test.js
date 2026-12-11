@@ -213,6 +213,9 @@ describe('statusLabel', () => {
     expect(statusLabel('Succeeded')).toBe('成功');
     expect(statusLabel('WaitingApproval')).toBe('承認待ち');
   });
+  it('accepts an explicit lang', () => {
+    expect(statusLabel('Failed', 'ja')).toBe('失敗');
+  });
   it('returns unknown statuses raw', () => {
     locale.set('ja');
     expect(statusLabel('Weird')).toBe('Weird');
@@ -236,7 +239,8 @@ describe('fmtRelative', () => {
 describe('fmtTime', () => {
   it('formats per locale', () => {
     const ts = '2026-12-11T01:02:03Z';
-    expect(fmtTime(ts, 'en')).toBe(new Date(ts).toLocaleString('en-US'));
+    const nav = navigator.language.toLowerCase().startsWith('en') ? navigator.language : 'en-US';
+    expect(fmtTime(ts, 'en')).toBe(new Date(ts).toLocaleString(nav));
     expect(fmtTime(ts, 'ja')).toBe(new Date(ts).toLocaleString('ja-JP'));
     expect(fmtTime('')).toBe('');
   });

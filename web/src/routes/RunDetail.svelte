@@ -6,6 +6,7 @@
   import { apiFetch, token, serverURL, stderrPlain, grants, ApiError } from "../lib/api.js";
   import { allows, requiresText } from "../lib/authz.js";
   import { statusBadge, statusLabel, fmtTime, collapseCarriageReturns } from "../lib/utils.js";
+  import { locale } from '../lib/i18n.js';
 
   export let params;
   $: runID = params.id;
@@ -1274,7 +1275,7 @@
       {/if}
       <div>
         <div class="meta">Status</div>
-        <span class={statusBadge(run.status)}>{statusLabel(run.status)}</span>
+        <span class={statusBadge(run.status)}>{statusLabel(run.status, $locale)}</span>
       </div>
       <div>
         <div class="meta">Triggered by</div>
@@ -1288,7 +1289,7 @@
       {/if}
       <div>
         <div class="meta">Created</div>
-        <div>{fmtTime(run.createdAt)}</div>
+        <div>{fmtTime(run.createdAt, $locale)}</div>
       </div>
       {#if run.params && Object.keys(run.params).length}
         <div style="grid-column:1/-1">
@@ -1358,7 +1359,7 @@
                   tabindex="0"
                   on:keydown={(e) => e.key === 'Enter' && selectStep(s.index)}
                 >
-                  <span class={statusBadge(s.status)}>{statusLabel(s.status)}</span>
+                  <span class={statusBadge(s.status)}>{statusLabel(s.status, $locale)}</span>
                   <span class="step-name">{s.name}</span>
                   {#if s.kind}<span class="step-kind meta">[{s.kind}]{#if s.matrix} matrix{/if}</span>{/if}
                   {#if s.childRunId}
@@ -1408,7 +1409,7 @@
                 tabindex="0"
                 on:keydown={(e) => e.key === 'Enter' && selectStep(s0.index)}
               >
-                <span class={statusBadge(s0.status)}>{statusLabel(s0.status)}</span>
+                <span class={statusBadge(s0.status)}>{statusLabel(s0.status, $locale)}</span>
                 <span class="step-name">{s0.name}</span>
                 {#if s0.kind}<span class="step-kind meta">[{s0.kind}]{#if s0.matrix} matrix{/if}</span>{/if}
                 {#if s0.childRunId}

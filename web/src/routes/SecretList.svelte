@@ -3,6 +3,7 @@
   import AuthSetup from '../components/AuthSetup.svelte';
   import { apiFetch } from '../lib/api.js';
   import { fmtTime } from '../lib/utils.js';
+  import { locale } from '../lib/i18n.js';
 
   let secrets = [], loading = true, error = '';
 
@@ -38,7 +39,7 @@
           <td>{s.name}</td>
           <td><span class={scopeBadge[s.scope] || 'badge badge-pending'}>{s.scope}</span></td>
           <td class="meta">{s.scopeRef || '—'}</td>
-          <td class="meta">{fmtTime(s.createdAt)}</td>
+          <td class="meta">{fmtTime(s.createdAt, $locale)}</td>
         </tr>
       {/each}
     </tbody>

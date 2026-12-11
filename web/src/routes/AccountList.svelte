@@ -4,6 +4,7 @@
   import { apiFetch, grants, currentUser } from '../lib/api.js';
   import { allows } from '../lib/authz.js';
   import { fmtTime } from '../lib/utils.js';
+  import { locale } from '../lib/i18n.js';
 
   let accounts = [], loading = true, error = '', actionError = '';
 
@@ -77,7 +78,7 @@ Its PATs and sessions are deleted with it. A deleted account is not blocked: the
           <td class="meta">{a.kind}</td>
           <td class="meta">{a.disabled ? 'Disabled' : 'Active'}</td>
           <td class="meta">{a.patCount ?? 0}</td>
-          <td class="meta">{a.lastSeenAt ? fmtTime(a.lastSeenAt) : '—'}</td>
+          <td class="meta">{a.lastSeenAt ? fmtTime(a.lastSeenAt, $locale) : '—'}</td>
           <td>
             {#if a.kind === 'human'}
               {#if a.disabled}

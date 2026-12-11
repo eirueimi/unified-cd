@@ -4,6 +4,7 @@
   import { apiFetch, grants } from '../lib/api.js';
   import { allows } from '../lib/authz.js';
   import { fmtRelative } from '../lib/utils.js';
+  import { locale } from '../lib/i18n.js';
 
   // The API never returns credentials, but strip any userinfo defensively so a
   // credential-bearing URL (or error text) can never be rendered.
@@ -80,7 +81,7 @@
               <span class="meta">—</span>
             {/if}
           </td>
-          <td class="meta">{s.lastSyncedAt ? fmtRelative(s.lastSyncedAt) : '—'}</td>
+          <td class="meta">{s.lastSyncedAt ? fmtRelative(s.lastSyncedAt, $locale) : '—'}</td>
           <td><code class="meta">{s.lastCommit ? s.lastCommit.slice(0, 7) : '—'}</code></td>
           <td>
             {#if canSync}

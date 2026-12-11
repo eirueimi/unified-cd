@@ -3,6 +3,7 @@
   import AuthSetup from '../components/AuthSetup.svelte';
   import { apiFetch } from '../lib/api.js';
   import { fmtRelative } from '../lib/utils.js';
+  import { locale } from '../lib/i18n.js';
 
   let templates = [], loading = true, error = '';
 
@@ -50,7 +51,7 @@
           </td>
           <td data-label="Containers"><span>{containerNames(t).join(', ') || '—'}</span></td>
           <td data-label="Service account"><span>{t.spec?.template?.serviceAccountName || '—'}</span></td>
-          <td data-label="Updated" class="meta"><span>{t.updatedAt ? fmtRelative(t.updatedAt) : '—'}</span></td>
+          <td data-label="Updated" class="meta"><span>{t.updatedAt ? fmtRelative(t.updatedAt, $locale) : '—'}</span></td>
         </tr>
       {/each}
     </tbody>

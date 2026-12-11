@@ -4,6 +4,7 @@
   import { apiFetch, grants, currentUser } from '../lib/api.js';
   import { allows, requiresText } from '../lib/authz.js';
   import { fmtTime } from '../lib/utils.js';
+  import { locale } from '../lib/i18n.js';
 
   let tokens = [], loading = true, error = '', createError = '';
   let newName = '', newExpiry = '', newRole = '', newAccount = '';
@@ -137,8 +138,8 @@
           <td class="meta">{t.account || '—'}</td>
           {#if canManage}<td class="meta">{t.owner || '—'}</td>{/if}
           <td class="meta">{t.role || (t.permissions ? t.permissions.join(', ') : '')}</td>
-          <td class="meta">{fmtTime(t.createdAt)}</td>
-          <td class="meta">{t.expiresAt ? fmtTime(t.expiresAt) : 'No expiry'}</td>
+          <td class="meta">{fmtTime(t.createdAt, $locale)}</td>
+          <td class="meta">{t.expiresAt ? fmtTime(t.expiresAt, $locale) : 'No expiry'}</td>
           <td>
             <button class="btn btn-danger" on:click={() => remove(t.id)}>Delete</button>
           </td>

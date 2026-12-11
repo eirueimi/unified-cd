@@ -4,6 +4,7 @@
   import { apiFetch, grants } from '../lib/api.js';
   import { allows } from '../lib/authz.js';
   import { fmtRelative } from '../lib/utils.js';
+  import { locale } from '../lib/i18n.js';
   import { fmtBytes, aggregateVolume } from '../lib/volumes.js';
 
   let decls = [], agents = [], loading = true, error = '', agentsError = '';
@@ -108,7 +109,7 @@
                           </td>
                           <td data-label="Used"><span>{fmtBytes(a.usedBytes)}</span></td>
                           <td data-label="Disk free" class:vol-blocked={a.claimBlocked}><span>{a.freeBytes != null && a.totalBytes != null ? fmtBytes(a.freeBytes) + ' / ' + fmtBytes(a.totalBytes) : '—'}</span></td>
-                          <td data-label="Measured" class="meta"><span>{a.measuredAt ? fmtRelative(a.measuredAt) : '—'}</span></td>
+                          <td data-label="Measured" class="meta"><span>{a.measuredAt ? fmtRelative(a.measuredAt, $locale) : '—'}</span></td>
                         </tr>
                       {/each}
                     </tbody>

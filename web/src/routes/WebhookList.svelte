@@ -3,6 +3,7 @@
   import AuthSetup from '../components/AuthSetup.svelte';
   import { apiFetch } from '../lib/api.js';
   import { fmtTime } from '../lib/utils.js';
+  import { locale } from '../lib/i18n.js';
 
   let webhooks = [], loading = true, error = '';
 
@@ -41,7 +42,7 @@
             <code class="meta" style="font-size:0.8rem">/webhook/{w.name}</code>
             <button class="btn" style="padding:0.15rem 0.4rem;font-size:0.75rem;margin-left:0.25rem" on:click={() => copyEndpoint(w.name)}>copy</button>
           </td>
-          <td class="meta">{fmtTime(w.updatedAt)}</td>
+          <td class="meta">{fmtTime(w.updatedAt, $locale)}</td>
         </tr>
       {/each}
     </tbody>

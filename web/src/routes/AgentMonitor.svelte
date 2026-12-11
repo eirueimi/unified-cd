@@ -3,6 +3,7 @@
   import AuthSetup from '../components/AuthSetup.svelte';
   import { apiFetch } from '../lib/api.js';
   import { fmtRelative } from '../lib/utils.js';
+  import { locale } from '../lib/i18n.js';
 
   let agents = [], loading = true, error = '', timer;
 
@@ -42,7 +43,7 @@
             {/if}
           </td>
           <td><span class={isOnline(a.lastSeenAt) ? 'badge badge-success' : 'badge badge-failed'}>{isOnline(a.lastSeenAt) ? 'Online' : 'Offline'}</span></td>
-          <td class="meta">{fmtRelative(a.lastSeenAt)}</td>
+          <td class="meta">{fmtRelative(a.lastSeenAt, $locale)}</td>
         </tr>
       {/each}
     </tbody>

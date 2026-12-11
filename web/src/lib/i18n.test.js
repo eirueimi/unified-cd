@@ -85,10 +85,11 @@ describe('initLocale / setLocale', () => {
     expect(get(locale)).toBe('ja');
   });
 
-  it('picks ja when ja precedes en', () => {
+  it('picks ja when ja precedes en, without persisting', () => {
     setLangs(['ja-JP', 'en']);
     initLocale();
     expect(get(locale)).toBe('ja');
+    expect(localStorage.getItem('ucd.locale')).toBeNull();
   });
 
   it('picks en when en precedes ja', () => {

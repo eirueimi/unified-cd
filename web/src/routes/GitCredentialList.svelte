@@ -3,6 +3,7 @@
   import AuthSetup from '../components/AuthSetup.svelte';
   import { apiFetch } from '../lib/api.js';
   import { fmtTime } from '../lib/utils.js';
+  import { locale } from '../lib/i18n.js';
 
   let creds = [], loading = true, error = '';
 
@@ -47,7 +48,7 @@
               none
             {/if}
           </td>
-          <td class="meta">{fmtTime(c.createdAt)}</td>
+          <td class="meta">{fmtTime(c.createdAt, $locale)}</td>
         </tr>
       {/each}
     </tbody>
