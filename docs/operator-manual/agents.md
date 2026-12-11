@@ -613,13 +613,13 @@ it stays on the legacy baseline until it restarts and re-registers; during a
 rolling upgrade, upgrade the Kubernetes agents too.
 
 An unknown capability string in an agent's registration request (anything
-other than `native`, `container`, `pod`, `securitycontext` or `podtemplate`) is rejected with
+other than `native`, `container`, `pod`, `securitycontext`, `podtemplate` or `hostcompat`) is rejected with
 `400` — the agent is not recorded, rather than silently accepted with a
 capability set that would never match anything. A controller that predates
 `securitycontext` rejects a new standard agent's registration this way
 (`400 unknown capability: securitycontext`), and a controller that predates
 [PodTemplate](../user-guide/resources/pod-template.md) rejects a new standard or Kubernetes agent
-with `400 unknown capability: podtemplate`. A 4xx is a permanent error, so the agent
+with `400 unknown capability: podtemplate`. A controller that predates `hostcompat` rejects a new standard agent that has a container runtime with `400 unknown capability: hostcompat`. A 4xx is a permanent error, so the agent
 logs `permanent error, giving up retry` (`status=400`) and exits; restart it after the
 controller is upgraded (or let your service manager do so). Upgrade the controller first,
 then the agents. The [host-agent securityContext migration
@@ -629,7 +629,8 @@ startup probe and the `0777` workspace change.
 A host agent from before `hostcompat` never claims a job that sets `hostCompatible` and would drop
 something. While the host agents are being upgraded the run stays `Queued` with `no registered agent
 provides capability hostcompat; upgrade the host agents to run jobs that set
-podTemplate.hostCompatible`. Upgrade the controller first, then the agents.
+podTemplate.hostCompatible`. Upgrade the controller first: a controller from before `hostcompat` rejects a
+new host agent's registration with `400 unknown capability: hostcompat` (see above), and the agent exits.
 
 **If no registered agent can satisfy a job's inferred capability and
 selector**, the run stays `Queued` indefinitely rather than failing — see
