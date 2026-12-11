@@ -11,7 +11,7 @@ spec:
     - name: flaky
       retry:
         attempts: 3
-        backoff: 60s
+        backoff: 120s
       run: |
         n=$(cat .attempt 2>/dev/null || echo 0)
         n=$((n + 1))

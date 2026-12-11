@@ -496,6 +496,13 @@ jobs:
           # until the port-forward is up. The value is never echoed.
           init_before=$(kubectl -n "$NS" get secret unified-cd-initial-admin-token -o jsonpath='{.data.UNIFIED_INITIAL_ADMIN_TOKEN}')
           [ -n "$init_before" ] || { echo "initial admin token secret is empty"; exit 1; }
+          # Recorded before ANY helm upgrade (the durable-runs step upgrades
+          # first, the next step upgrades again), so every upgrade is checked
+          # against the original values. Kept in files, never echoed.
+          (umask 077
+           printf '%s' "$init_before" > "$RUNNER_TEMP/init_before"
+           kubectl -n "$NS" get secret unified-cd-controller-kek -o jsonpath='{.data.kek}' > "$RUNNER_TEMP/kek_before")
+          [ -s "$RUNNER_TEMP/kek_before" ] || { echo "KEK secret is empty"; exit 1; }
           init_token=$(printf '%s' "$init_before" | base64 -d)
           echo "::add-mask::$init_token"
           admin_pat=""
@@ -697,14 +704,19 @@ jobs:
           set -euo pipefail
           helm upgrade unified-cd charts/unified-cd -n "$NS" --reuse-values \
             --set agent.config.maxConcurrent=10 --wait --timeout 10m
+          [ "$(cat "$RUNNER_TEMP/kek_before")" = "$(kubectl -n "$NS" get secret unified-cd-controller-kek -o jsonpath='{.data.kek}')" ] \
+            || { echo "KEK changed across the first helm upgrade"; exit 1; }
+          [ "$(cat "$RUNNER_TEMP/init_before")" = "$(kubectl -n "$NS" get secret unified-cd-initial-admin-token -o jsonpath='{.data.UNIFIED_INITIAL_ADMIN_TOKEN}')" ] \
+            || { echo "initial admin token changed across the first helm upgrade"; exit 1; }
           scripts/e2e/durable-runs.sh
       - name: Upgrade keeps the KEK; uninstall keeps the KEK and the job namespace
         shell: bash
         run: |
           set -euo pipefail
-          init_before=$(kubectl -n "$NS" get secret unified-cd-initial-admin-token -o jsonpath='{.data.UNIFIED_INITIAL_ADMIN_TOKEN}')
-          kek_before=$(kubectl -n "$NS" get secret unified-cd-controller-kek -o jsonpath='{.data.kek}')
-          [ -n "$kek_before" ]
+          # The values recorded by the Assert step, before any upgrade.
+          init_before=$(cat "$RUNNER_TEMP/init_before")
+          kek_before=$(cat "$RUNNER_TEMP/kek_before")
+          [ -n "$kek_before" ] && [ -n "$init_before" ]
 
           # An upgrade must neither fail nor regenerate the KEK.
           helm upgrade unified-cd charts/unified-cd -n "$NS" --reuse-values \

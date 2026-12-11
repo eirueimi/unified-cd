@@ -12,9 +12,9 @@
 #   JOB_NS          namespace the job pods run in (default: ci)
 #   TIMEOUT_FINISH  seconds to wait for every run to finish (default: 900)
 #
-# Needs bash, curl, kubectl, node. Every network call is time-bounded. Exits
+# Needs bash 4+ (associative arrays), curl, kubectl, node. Every network call is time-bounded. Exits
 # non-zero after printing "scenario <letter>: <what failed>" for each failure.
-set -euo pipefail
+set -Eeuo pipefail
 
 NS=${NS:?set NS to the chart install namespace}
 UCD_TOKEN_FILE=${UCD_TOKEN_FILE:?set UCD_TOKEN_FILE to a file holding an admin PAT}
@@ -32,11 +32,15 @@ FAILED=()
 cleanup() {
   [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null || true
   if [ -n "$NODE_LABELLED" ]; then
-    kubectl label node "$NODE_LABELLED" ucd-e2e/release- --overwrite >/dev/null 2>&1 || true
+    kc label node "$NODE_LABELLED" ucd-e2e/release- --overwrite >/dev/null 2>&1 || true
   fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
+
+# kc: every kubectl call is bounded (the long-running port-forward and the
+# rollout/wait calls carry their own limits).
+kc() { kubectl --request-timeout=20s "$@"; }
 
 [ -s "$UCD_TOKEN_FILE" ] || { echo "token file $UCD_TOKEN_FILE is empty or missing"; exit 2; }
 TOKEN=$(cat "$UCD_TOKEN_FILE")
@@ -45,8 +49,10 @@ TOKEN=$(cat "$UCD_TOKEN_FILE")
 
 # js EXPR: evaluate EXPR with `d` bound to the JSON document on stdin; strings
 # print bare, everything else as JSON.
+# Empty or invalid input, or an expression that throws, prints one line to
+# stderr and fails (no stack trace); the ERR trap then names the scenario.
 js() {
-  node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{const d=s.trim()===""?null:JSON.parse(s);const r=eval(process.argv[1]);console.log(r===undefined?"":typeof r==="string"?r:JSON.stringify(r))})' "$1"
+  node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{const d=s.trim()===""?null:JSON.parse(s);const r=eval(process.argv[1]);console.log(r===undefined?"":typeof r==="string"?r:JSON.stringify(r))}catch(e){console.error("js: "+e.message+" (input: "+s.slice(0,80).replace(/\n/g," ")+")");process.exit(3)}})' "$1"
 }
 
 start_pf() {
@@ -61,11 +67,33 @@ api() {
   local m=$1 p=$2
   shift 2
   if [ -z "$PF_PID" ] || ! kill -0 "$PF_PID" 2>/dev/null; then start_pf; fi
-  curl -fsS --connect-timeout 3 --max-time 15 -X "$m" -H "Authorization: Bearer $TOKEN" "$@" "$BASE$p"
+  # A GET is retried (the port-forward can drop a connection); a POST is not,
+  # since a lost response must not trigger a run twice.
+  local tries=1 i
+  [ "$m" = GET ] && tries=3
+  for i in $(seq 1 "$tries"); do
+    curl -fsS --connect-timeout 3 --max-time 15 -X "$m" -H "Authorization: Bearer $TOKEN" "$@" "$BASE$p" && return 0
+    [ "$i" -lt "$tries" ] && sleep 2
+  done
+  return 1
 }
 
 # apic: api that returns empty output instead of failing, for polling.
 apic() { api "$@" 2>/dev/null || true; }
+
+# CUR names the scenario (or phase) being worked on, for the ERR trap below.
+CUR=setup
+
+# Any command that fails outside a condition (a transient API failure in an
+# assignment, say) prints the scenario letter and the state instead of
+# exiting silently.
+on_err() { # on_err LINE COMMAND
+  trap - ERR
+  fail "$CUR" "command failed at line $1: $2"
+  dump_state
+  exit 1
+}
+trap 'on_err "$LINENO" "$BASH_COMMAND"' ERR
 
 fail() { # fail LETTER MESSAGE
   echo "scenario $1: $2"
@@ -79,16 +107,17 @@ die() { # die LETTER MESSAGE: a failure after which nothing else can be judged
 }
 
 dump_state() {
+  set +e
   echo "== runs"
   for l in a b c d e f g h i; do
     id=$(run_of "$l")
     [ -n "$id" ] || continue
-    echo "-- $l $id: $(apic GET "/api/v1/runs/$id" | js '`${d.status} claimedBy=${d.claimedBy} epoch=${d.claimEpoch} takeoverAfter=${d.takeoverAfter}`')"
+    echo "-- $l $id: $(apic GET "/api/v1/runs/$id" | js '`${d.status} claimedBy=${d.claimedBy} epoch=${d.claimEpoch} takeoverAfter=${d.takeoverAfter}`' 2>/dev/null)"
     apic GET "/api/v1/runs/$id/steps" | js 'd.map(x=>`   ${x.index} ${x.name} ${x.variant||""} ${x.status}`).join("\n")' || true
   done
-  kubectl -n "$NS" get pods -o wide || true
-  kubectl -n "$JOB_NS" get pods -o wide || true
-  kubectl -n "$NS" logs deployment/unified-cd-controller --tail=80 || true
+  kc -n "$NS" get pods -o wide || true
+  kc -n "$JOB_NS" get pods -o wide || true
+  kc -n "$NS" logs deployment/unified-cd-controller --tail=80 || true
 }
 
 declare -A RUN
@@ -119,7 +148,7 @@ logs() {
   sed -i '/^$/d' "$out"
 }
 
-run_status() { apic GET "/api/v1/runs/$1" | js 'd.status'; }
+run_status() { apic GET "/api/v1/runs/$1" | js 'd.status' 2>/dev/null || true; }
 log_has() { # log_has RUN PATTERN: the run's log contains a line matching the ERE
   local f="$WORK/poll-$1.log"
   logs "$1" "$f"
@@ -129,7 +158,7 @@ log_has() { # log_has RUN PATTERN: the run's log contains a line matching the ER
 # ---- setup -------------------------------------------------------------------
 
 echo "== controller: UNIFIED_TAKEOVER_TIMEOUT=10m"
-kubectl -n "$NS" set env deployment/unified-cd-controller UNIFIED_TAKEOVER_TIMEOUT=10m >/dev/null
+kc -n "$NS" set env deployment/unified-cd-controller UNIFIED_TAKEOVER_TIMEOUT=10m >/dev/null
 kubectl -n "$NS" rollout status deployment/unified-cd-controller --timeout=5m
 kubectl -n "$NS" wait --for=condition=Available deployment/unified-cd-controller --timeout=5m
 start_pf
@@ -157,11 +186,12 @@ done
 # ---- 1. trigger every scenario concurrently and wait for the target states ----
 
 # The node label that releases the Pending pod of (h) must be absent now.
-NODE=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
-kubectl label node "$NODE" ucd-e2e/release- >/dev/null 2>&1 || true
+NODE=$(kc get nodes -o jsonpath='{.items[0].metadata.name}')
+kc label node "$NODE" ucd-e2e/release- >/dev/null 2>&1 || true
 
 echo "== trigger"
 for l in $LETTERS; do
+  CUR=$l
   RUN[$l]=$(api POST /api/v1/runs -H 'Content-Type: application/json' -d "{\"jobName\":\"$(job_of "$l")\"}" | js 'd.id') \
     || die "$l" "triggering $(job_of "$l") failed"
   [ -n "${RUN[$l]}" ] || die "$l" "no run id for $(job_of "$l")"
@@ -183,11 +213,12 @@ in_state() {
        [ -n "$child" ] && [ "$(run_status "$child")" = Running ] ;;
     g) [ "$(apic GET "/api/v1/runs/$id/approvals" | js 'd.filter(a=>a.status==="Pending").length')" = 1 ] ;;
     h) [ -n "$(apic GET "/api/v1/runs/$id" | js 'd.claimedBy||""')" ] \
-       && [ "$(kubectl -n "$JOB_NS" get pods -l "unified-cd/runId=$id" -o jsonpath='{.items[0].status.phase}' 2>/dev/null)" = Pending ] ;;
+       && [ "$(kc -n "$JOB_NS" get pods -l "unified-cd/runId=$id" -o jsonpath='{.items[0].status.phase}' 2>/dev/null)" = Pending ] ;;
     i) logs "$id" "$f"; grep -q 'val-' "$f" ;;
   esac
 }
 
+CUR=wait
 echo "== wait until every run is in its target state at the same time"
 ready=""
 deadline=$((SECONDS + 300))
@@ -204,14 +235,16 @@ done
 
 declare -A OWNER_BEFORE
 OWNERS=""
+CUR=kill
 for l in $LETTERS; do
+  CUR=$l
   OWNER_BEFORE[$l]=$(api GET "/api/v1/runs/${RUN[$l]}" | js 'd.claimedBy||""')
   OWNERS="$OWNERS ${OWNER_BEFORE[$l]}"
 done
 # Agent IDs are not pod names; the agent registers its hostname (= pod name).
 AGENT_PODS=""
 for id in $(printf '%s\n' $OWNERS | sort -u); do
-  pod=$(api GET /api/v1/agents | js "(d.find(a=>a.id==='$id')||{}).hostname||''")
+  pod=$(api GET /api/v1/agents | ID="$id" js '(d.find(a=>a.id===process.env.ID)||{}).hostname||""')
   [ -n "$pod" ] || die setup "no agent record for owner $id"
   AGENT_PODS="$AGENT_PODS $pod"
 done
@@ -233,7 +266,7 @@ trap 'kill $SAMPLER_PID 2>/dev/null || true; cleanup' EXIT
 KILLED_AT=$(date +%s)
 for pod in $AGENT_PODS; do
   echo "== force-deleting pod $pod"
-  kubectl -n "$NS" delete pod "$pod" --grace-period=0 --force --wait=false
+  kc -n "$NS" delete pod "$pod" --grace-period=0 --force --wait=false
 done
 
 # ---- 3. release the node label; approve (g) after the takeover ---------------
@@ -251,7 +284,7 @@ G_STEP=$(api GET "/api/v1/runs/${RUN[g]}/approvals" | js 'd.find(a=>a.status==="
 [ -n "$G_STEP" ] || die g "approval is no longer pending after takeover"
 
 echo "== label node $NODE ucd-e2e/release=yes"
-kubectl label node "$NODE" ucd-e2e/release=yes --overwrite >/dev/null
+kc label node "$NODE" ucd-e2e/release=yes --overwrite >/dev/null
 NODE_LABELLED=$NODE
 
 api POST "/api/v1/runs/${RUN[g]}/approvals/$G_STEP" -H 'Content-Type: application/json' \
@@ -273,7 +306,9 @@ done
 kill "$SAMPLER_PID" 2>/dev/null || true
 [ -f "$HOLD_FILE" ] && H_QUEUED_SEEN=1
 
+CUR=final
 for l in $LETTERS; do
+  CUR=$l
   id=${RUN[$l]}
   st=$(run_status "$id")
   if [ "$st" != Succeeded ]; then
@@ -295,7 +330,7 @@ for l in $LETTERS; do
   epoch=$(api GET "/api/v1/runs/$id" | js 'd.claimEpoch||0')
   owner=$(api GET "/api/v1/runs/$id" | js 'd.claimedBy||""')
   case $l in
-    h) : ;;
+    h) [ "$epoch" = 0 ] || fail h "claimEpoch is $epoch: the run was taken over, expected a requeue (epoch 0) because no step had run" ;;
     *) [ "$epoch" -ge 1 ] || fail "$l" "claimEpoch is $epoch: the run was never taken over" ;;
   esac
   echo "   $l: claimEpoch=$epoch owner=$owner (before the kill: ${OWNER_BEFORE[$l]})"
@@ -306,6 +341,7 @@ count() { # count LETTER REGEX: lines of the final log matching REGEX
 }
 
 # (a) the long step's stdout is exactly 1..600.
+CUR=a
 seq 1 600 >"$WORK/want-a"
 awk -F'\t' '$1 == 0 && $2 == "stdout" { print $3 }' "$WORK/final-a.log" >"$WORK/got-a"
 if ! diff -q "$WORK/want-a" "$WORK/got-a" >/dev/null; then
@@ -313,12 +349,14 @@ if ! diff -q "$WORK/want-a" "$WORK/got-a" >/dev/null; then
 fi
 
 # (b) each member started and ended once.
+CUR=b
 for n in 1 2 3; do
   [ "$(count b "(^|	)start $n\$")" = 1 ] || fail b "member $n: 'start $n' appears $(count b "(^|	)start $n\$") times"
   [ "$(count b "(^|	)end $n\$")" = 1 ] || fail b "member $n: 'end $n' appears $(count b "(^|	)end $n\$") times"
 done
 
 # (c) succeeded on attempt 3, each attempt ran once, two backoffs.
+CUR=c
 [ "$(count c '	attempt [0-9]+$')" = 3 ] || fail c "expected exactly 3 attempt lines, got $(count c '	attempt [0-9]+$')"
 for n in 1 2 3; do
   [ "$(count c "	attempt $n\$")" = 1 ] || fail c "'attempt $n' appears $(count c "	attempt $n\$") times"
@@ -326,14 +364,17 @@ done
 [ "$(count c 'retry [0-9]/3 after')" = 2 ] || fail c "expected 2 retry separators, got $(count c 'retry [0-9]/3 after')"
 
 # (d) the hook ran once, to the end.
+CUR=d
 [ "$(count d '	post-start$')" = 1 ] || fail d "'post-start' appears $(count d '	post-start$') times"
 [ "$(count d '	post-done$')" = 1 ] || fail d "'post-done' appears $(count d '	post-done$') times"
 
 # (e) the finally step ran once, to the end.
+CUR=e
 [ "$(count e '	fin-start$')" = 1 ] || fail e "'fin-start' appears $(count e '	fin-start$') times"
 [ "$(count e '	fin-done$')" = 1 ] || fail e "'fin-done' appears $(count e '	fin-done$') times"
 
 # (f) exactly one child run, once finished, and the parent continued.
+CUR=f
 children=0
 for cid in $(api GET "/api/v1/runs?jobName=e2e-call-child" | js 'd.map(r=>r.id).join(" ")'); do
   [ "$(api GET "/api/v1/runs/$cid" | js '(d.calledBy||d.parent||{}).parentRunId||""')" = "${RUN[f]}" ] && children=$((children + 1))
@@ -344,12 +385,14 @@ total_children=$(api GET "/api/v1/runs?jobName=e2e-call-child" | js 'd.length')
 [ "$(count f '	child-done$')" -le 1 ] || fail f "child log not once"
 
 # (g) the approval was decided once and the run continued.
+CUR=g
 [ "$(count g '	approved-and-continued$')" = 1 ] || fail g "'approved-and-continued' appears $(count g '	approved-and-continued$') times"
 [ "$(count g '	built$')" = 1 ] || fail g "'built' appears $(count g '	built$') times"
 decided=$(api GET "/api/v1/runs/${RUN[g]}/approvals" | js 'd.filter(a=>a.status==="Approved").length')
 [ "$decided" = 1 ] || fail g "expected one Approved approval, found $decided"
 
 # (h) requeued: the run went Queued again (or was re-claimed by another agent), and ran its step once.
+CUR=h
 h_owner=$(api GET "/api/v1/runs/${RUN[h]}" | js 'd.claimedBy||""')
 if [ -z "$H_QUEUED_SEEN" ] && [ "$h_owner" = "${OWNER_BEFORE[h]}" ]; then
   fail h "never went back to Queued and was not re-claimed by another agent"
@@ -358,6 +401,7 @@ echo "   h: Queued observed=${H_QUEUED_SEEN:-no} owner before=${OWNER_BEFORE[h]}
 [ "$(count h '	scheduled-after-release$')" = 1 ] || fail h "'scheduled-after-release' appears $(count h '	scheduled-after-release$') times"
 
 # (i) the secret never appears in the log and the dependent step saw the output.
+CUR=i
 if grep -qF "$SECRET_VALUE" "$WORK/final-i.log"; then fail i "the secret value appears in the run log"; fi
 if apic GET "/api/v1/runs/${RUN[i]}/logs/archive" | grep -qF "$SECRET_VALUE"; then fail i "the secret value appears in the log archive"; fi
 outlen=$(grep -oE 'outlen=[0-9]+' "$WORK/final-i.log" | head -1 | cut -d= -f2)
@@ -367,7 +411,7 @@ echo "   i: outlen=${outlen:-none} (raw 'val-'+secret would be $(( ${#SECRET_VAL
 
 # (a) the mutex was released: no holder is left for e2e, and a new run of a job with
 # the same mutex starts at once.
-holders=$(kubectl -n "$NS" exec deploy/postgres -- psql -U unified -d unified -Atc "select count(*) from mutex_holders where mutex_name='e2e'" 2>/dev/null || echo "?")
+holders=$(timeout 30 kubectl -n "$NS" exec deploy/postgres -- psql -U unified -d unified -Atc "select count(*) from mutex_holders where mutex_name='e2e'" 2>/dev/null || echo "?")
 [ "$holders" = 0 ] || fail a "mutex 'e2e' still has $holders holder row(s) after the run finished"
 api POST /api/v1/runs -H 'Content-Type: application/json' -d '{"jobName":"e2e-long-step"}' -o "$WORK/probe.json" \
   && PROBE=$(js 'd.id' <"$WORK/probe.json") || PROBE=""

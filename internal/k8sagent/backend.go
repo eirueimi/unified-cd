@@ -332,6 +332,9 @@ func (b *k8sBackend) RunNamedContainer(ctx context.Context, step api.ClaimStep, 
 func (b *k8sBackend) EnsureScope(ctx context.Context, step api.ClaimStep, env []string) (agentlib.ScopeHandle, error) {
 	name, err := b.ensureScopePod(ctx, step, env)
 	if err != nil {
+		// A revoked agent identity is agent loss, not a scope failure (see
+		// leaveIfRevoked): the journal stops and the step stays open.
+		b.leaveIfRevoked(err)
 		return agentlib.ScopeHandle{}, err
 	}
 	return wrapK8sScope(name), nil

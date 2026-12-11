@@ -18,7 +18,6 @@ import (
 	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/eirueimi/unified-cd/internal/dsl"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -425,6 +424,20 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 		}
 		a.failRun(ctx, c.RunID, reason)
 	}
+	// leaveForTakeover is the one rule for an Unauthorized reply from the API
+	// server on a durable run: this agent has lost its identity (its pod was
+	// deleted), which is agent loss, not a fault of the run. The journal is
+	// marked lost so that nothing more is reported and no pod is torn down;
+	// the successor requeues the run (nothing ran yet) or re-binds to the pod
+	// (journaled as ready). It reports whether the run was left.
+	leaveForTakeover := func(err error) bool {
+		if !j.Enabled() || !isIdentityRevoked(err) {
+			return false
+		}
+		slog.Warn("k8s: agent credentials revoked; leaving the run for takeover", "runId", c.RunID, "error", err)
+		j.MarkLost()
+		return true
+	}
 
 	if c.Native {
 		fail("native: true jobs are host-only; the k8s agent cannot run them")
@@ -482,6 +495,9 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 		pp, err := a.pool.ClaimPod(ctx, c.RunID, c.PodTemplate, a.cfg.PodImage,
 			SidecarSpec{Image: a.cfg.SidecarImage, ControllerURL: a.cfg.Server}, a.cfg.ShimImage)
 		if err != nil {
+			if leaveForTakeover(err) {
+				return
+			}
 			fail(fmt.Sprintf("k8s: failed to acquire Pod: %v", err))
 			return
 		}
@@ -524,6 +540,9 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 				slog.Info("k8s: run became terminal while waiting for its volumes; abandoning", "runId", c.RunID)
 				return
 			}
+			if leaveForTakeover(err) {
+				return
+			}
 			fail(err.Error())
 			return
 		}
@@ -561,8 +580,7 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 		// kubelet kills the process. That is agent loss, not a pod that failed to
 		// start, so a durable run is left for takeover (which requeues it, since
 		// nothing has run) instead of being failed.
-		if j.Enabled() && apierrors.IsUnauthorized(err) {
-			slog.Warn("k8s: agent identity revoked while waiting for the run pod; leaving the run for takeover", "runId", c.RunID, "error", err)
+		if leaveForTakeover(err) {
 			return
 		}
 		fail(fmt.Sprintf("k8s: run pod did not become ready: %v", err))
@@ -594,7 +612,7 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	// run's files; a workspace volume may be wiped when the job asks. See
 	// clearWorkspaceIfRequested for the rule, shared with a takeover.
 	if err := a.clearWorkspaceIfRequested(ctx, j, c, podName, mountPath, usePool, rootVolume, mounted); err != nil {
-		if j.Stopped() {
+		if j.Stopped() || leaveForTakeover(err) {
 			return
 		}
 		if usePool {

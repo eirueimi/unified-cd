@@ -15,9 +15,9 @@ nothing run, logged or reported twice.
 |---|---|---|
 | a | `long-step` | a `seq 1 600` step with `sleep 1`; the job holds `concurrency: {mutex: e2e}` |
 | b | `matrix-parallel` | a matrix stage with 3 members running |
-| c | `retry-backoff` | in the 60 s backoff of `retry: {attempts: 3, backoff: 60s}` |
-| d | `post-hook` | inside a 60 s `post:` hook |
-| e | `finally` | inside a 60 s `finally:` step |
+| c | `retry-backoff` | in the backoff of `retry: {attempts: 3, backoff: 120s}` |
+| d | `post-hook` | inside a 120 s `post:` hook |
+| e | `finally` | inside a 120 s `finally:` step |
 | f | `call-parent`, `call-child` | a `call:` step waiting on a 90 s child run |
 | g | `approval` | waiting for approval (approved through the API after the takeover) |
 | h | `pending-pod` | claim pod Pending (`nodeSelector: {ucd-e2e/release: "yes"}`); the script labels the node afterwards |
@@ -28,7 +28,7 @@ exactly `1..600`; (b)-(e) each marker line appears exactly once; (c) shows
 attempts 1, 2 and 3 once each (the steps API does not expose an attempt count,
 so the log is the evidence); (f) the parent has exactly one child run; (g) one
 approval, decided once; (h) went back to Queued or was claimed by another
-agent, and its step ran once; (i) the secret value is in neither the log nor the
+agent with `claimEpoch` still 0 (a requeue, not a takeover), and its step ran once; (i) the secret value is in neither the log nor the
 log archive and the dependent step saw the output; (a) leaves no
 `mutex_holders` row for `e2e` and a new run with that mutex starts.
 
@@ -40,7 +40,7 @@ port-forward on `18081`, and removes the node label on exit.
 You need a chart install whose controller and agent are built from the tree
 under test, with at least two agent replicas and `agent.config.maxConcurrent=10`
 (nine runs plus a child are in flight at once), a kind (or any) cluster with a
-single schedulable node, and `bash`, `curl`, `kubectl` and `node` on `PATH`.
+single schedulable node, and `bash` 4 or newer (it uses associative arrays; stock macOS bash 3.2 is too old), `curl`, `kubectl` and `node` on `PATH`. Every `kubectl` call is bounded by `--request-timeout=20s`.
 
 ```bash
 # 1. Build and load the images (see the helm job in .github/workflows/ci.yml for the full list

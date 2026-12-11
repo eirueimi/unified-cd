@@ -99,8 +99,18 @@ func (r *detachedRun) wait(ctx context.Context, st *stall, cause error) (ok bool
 		st.since = r.tm.now()
 		st.backoff = r.tm.retryDelay
 	}
+	// Credentials the API server no longer accepts mean the agent itself is
+	// going away; retrying for the stall budget would only delay the end of
+	// the attempt (the caller marks the journal lost and the step stays open).
+	if isIdentityRevoked(cause) {
+		return false, fmt.Errorf("agent credentials revoked: %w", cause)
+	}
 	if r.tm.podLost != nil {
-		if lost, perr := r.tm.podLost(ctx); perr == nil && lost {
+		lost, perr := r.tm.podLost(ctx)
+		if perr != nil && isIdentityRevoked(perr) {
+			return false, fmt.Errorf("agent credentials revoked: %w", perr)
+		}
+		if perr == nil && lost {
 			return false, fmt.Errorf("lost contact with detached step: the pod or its container is gone: %w", causeOrUnknown(cause))
 		}
 	}
