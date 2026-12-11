@@ -62,7 +62,7 @@ describe('JobDetail in Japanese', () => {
     const note = await screen.findByTestId('ignored-on-host');
     expect(note.textContent).toContain('ホストエージェントでは次の設定は無視されます:');
     expect(note.textContent).toContain('podTemplate "gpu" sets nodeSelector');
-    expect(await screen.findByText('まだ実行がありません。')).toBeInTheDocument();
+    expect(await screen.findByText('実行はまだありません。')).toBeInTheDocument();
     expect(screen.getByText('履歴')).toBeInTheDocument();
   });
 });

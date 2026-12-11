@@ -472,6 +472,10 @@ The UI lets you:
 - Monitor agent status
 - See which agents hold which AgentVolumes, whether they are ready, and the disk headroom under them
 
+### Language
+
+The UI is available in English and Japanese. Use the language selector in the header to switch; the choice is saved in your browser (local storage key `ucd.locale`) and applies immediately. On your first visit the UI uses your browser's language (Japanese if it is listed before English, otherwise English). Only the UI chrome is translated: messages produced by the server (API errors, log output), job and run names, YAML, and other content you write stay as they are, in English where the server produced them.
+
 ---
 
 ## Next Steps

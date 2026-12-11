@@ -18,7 +18,13 @@ web/                         # Svelte + Vite project
     ├── lib/
     │   ├── api.js           # Svelte stores, apiFetch
     │   ├── theme.js         # theme (light/dark) store + toggle
+    │   ├── i18n.js          # locale store, t(), translate(), setLocale()
     │   └── utils.js         # statusBadge, fmtTime, etc.
+    ├── locales/
+    │   ├── en.json          # source strings
+    │   ├── ja.json          # Japanese translation (must mirror en.json)
+    │   ├── parity.test.js   # key and placeholder parity
+    │   └── literals.test.js # forbids hard-coded UI text
     ├── components/
     │   └── AuthSetup.svelte # Bearer token / OIDC SSO input
     └── routes/
@@ -166,6 +172,58 @@ Hash routing via `svelte-spa-router` (`#/` format).
 1. Create `web/src/routes/MyPage.svelte`
 2. Add the path to the `routes` object in `web/src/App.svelte`
 3. If a nav link is needed, add `<a href="#/my-page">` to `<nav>`
+
+## Localization
+
+The UI ships in English (the source language) and Japanese. The language is
+chosen from, in order: the saved choice (`localStorage` key `ucd.locale`, set
+by the language selector in the header), the browser language (`ja` if a `ja*`
+tag precedes any `en*` tag in `navigator.languages`), then English.
+
+### Adding or changing a string
+
+1. Add the key to **both** `web/src/locales/en.json` and `web/src/locales/ja.json`,
+   nested by screen (`jobList.filterPlaceholder`, `runDetail.cancelConfirm`; shared
+   labels go under `common`).
+2. In markup use the `t` store: `{$t('jobList.title')}`, also inside attributes
+   (`placeholder={$t('...')}`). Import it with `import { t } from '../lib/i18n.js'`.
+   In plain JS (`lib/`, event handlers that run outside markup) use
+   `translate('key', params)`. Format helpers take the language as an optional
+   last argument; components pass `$locale` so values re-render on a switch
+   (`fmtTime(ts, $locale)`, `fmtRelative`, `statusLabel`, `fmtDuration`).
+3. Placeholders are named: `"requiresOn": "requires {permission} on {job}"`, called
+   as `$t('x.requiresOn', { permission, job })`. Both languages must use the same
+   placeholder names.
+4. Plurals are an object with an `other` form (and `one` where the language needs
+   it), selected by a numeric `count` parameter:
+   `"runs": { "one": "{count} run", "other": "{count} runs" }`. Japanese needs only `other`.
+5. Lookup falls back from the current language to English, then to the raw key;
+   a raw key reaching the screen is a bug.
+
+Use the Japanese glossary so one concept has one term: Job ジョブ, Run 実行,
+Step ステップ, Stage ステージ, Agent エージェント, Queued 待機中, Running 実行中,
+Succeeded 成功, Failed 失敗, Cancelled キャンセル, Approve/Approval 承認,
+Token トークン, Secret シークレット, Folder フォルダー. Sentences use the
+です・ます form; labels and buttons are plain nouns or verbs.
+
+What stays untranslated: server-produced text (API errors, logs), user content
+(job names, YAML), and technical identifiers (capability and permission names
+such as `run.trigger`, resource kinds such as `PodTemplate`). Status labels
+translate for display only; status values, CSS classes and filters keep the
+English enum values.
+
+### Tests that enforce this
+
+- `web/src/locales/parity.test.js`: both files have the same keys, the same
+  placeholders per key, and an `other` form in every plural.
+- `web/src/locales/literals.test.js`: fails on English text left in `.svelte`
+  markup (text nodes and `placeholder`/`title`/`aria-label` values) and on literal
+  strings passed to `confirm()`, `alert()`, `prompt()` or assigned to
+  `document.title`. If a literal is genuinely not translatable (a symbol, a
+  protocol name), add it to the small `ALLOWED` list at the top of that file
+  with a comment saying why.
+- Per-screen `*.l10n.test.js` files render screens in Japanese. The test setup
+  resets the locale to English before each test.
 
 ## API Calls
 
