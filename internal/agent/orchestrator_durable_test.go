@@ -1207,3 +1207,32 @@ func uniqueStrings(in []string) []string {
 	}
 	return out
 }
+
+// An agent that dies right after journaling a step's report intent
+// ("<StepKey>/report", before "#r") must not send the report (it is stopping),
+// and the successor sends it exactly once. This is the sequential case the
+// equivalence test steps around (its death points avoid report windows).
+func TestDurable_DeathAfterReportIntentSendsReportOnce(t *testing.T) {
+	h := newDurableHarness(t)
+	c := h.begin(simpleDurableClaim("run-intent",
+		api.ClaimStep{Name: "one", Run: "echo one"},
+		api.ClaimStep{Name: "two", Run: "echo two"}))
+
+	h.stepsSurviveDeath.Store(true) // make a report the dying agent wrongly sends visible
+	first := newFakeDurableBackend()
+	h.runUntil(c, first, onJournalKey("main/s0/report"))
+	_, haveIntent := h.entry("main/s0/report")
+	_, haveResult := h.entry("main/s0/report#r")
+	require.True(t, haveIntent, "the dying agent journaled the report intent")
+	require.False(t, haveResult, "and died before the result row")
+	assert.Equal(t, []string{"Running"}, h.stepStatuses(0), "a stopping agent must not send the terminal report")
+
+	h.takeover()
+	second := first.nextAgent()
+	h.resume(c, second)
+
+	assert.Equal(t, []string{"Running", "Succeeded"}, h.stepStatuses(0), "step one: running once, terminal report exactly once across both agents")
+	assert.Equal(t, 1, countOf(h.stepStatuses(0), "Succeeded"))
+	assert.Equal(t, []string{"two"}, second.ranSteps(), "the finished step one is not run again")
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}

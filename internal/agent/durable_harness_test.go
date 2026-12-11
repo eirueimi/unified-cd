@@ -80,6 +80,8 @@ type durableHarness struct {
 	// dead is set when stopAt kills the agent: every later request of that
 	// agent is refused, like the writes of a process that no longer exists.
 	dead atomic.Bool
+	// stepsSurviveDeath: see the steps handler.
+	stepsSurviveDeath atomic.Bool
 }
 
 func newDurableHarness(t *testing.T) *durableHarness {
@@ -166,7 +168,15 @@ func newDurableHarness(t *testing.T) *durableHarness {
 		_ = json.NewEncoder(w).Encode(resp)
 	})
 	handle("POST /api/v1/agents/{agent}/steps", func(w http.ResponseWriter, r *http.Request) {
-		if !ownerOnly(w, r) {
+		// stepsSurviveDeath lets a killed agent's step reports through while it
+		// is still the owner (before takeover), so a test can see a report that
+		// a stopping agent wrongly sends; by default a dead agent writes nothing.
+		if h.stepsSurviveDeath.Load() {
+			if r.PathValue("agent") != func() string { h.mu.Lock(); defer h.mu.Unlock(); return h.owner }() {
+				http.Error(w, "not the claiming agent", http.StatusForbidden)
+				return
+			}
+		} else if !ownerOnly(w, r) {
 			return
 		}
 		var req api.StepReportRequest
