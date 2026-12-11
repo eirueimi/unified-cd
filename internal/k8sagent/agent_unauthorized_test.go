@@ -4,6 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -180,4 +184,148 @@ func TestK8sBackend_EnsureScope_Unauthorized(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, durable, b.journal.Stopped(), "durable=%v: the journal stops only for a durable run", durable)
 	}
+}
+
+// The cache and artifact sidecar execs follow the same rule as step execs: a
+// durable run is left for takeover; without a journal the outcome is what it
+// always was (a cache miss only warns, a failed upload fails the run).
+func TestExecuteRun_UnauthorizedSidecarExec(t *testing.T) {
+	prevInitial, prevMax := agentlib.RetryInitialWait, agentlib.RetryMaxWait
+	agentlib.RetryInitialWait, agentlib.RetryMaxWait = time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { agentlib.RetryInitialWait, agentlib.RetryMaxWait = prevInitial, prevMax })
+
+	cases := []struct {
+		name           string
+		step           api.ClaimStep
+		wantNonDurable string
+	}{
+		{"cache restore", api.ClaimStep{Index: 0, StageIndex: 0, Name: "deps", Cache: &dsl.CacheStep{Key: "go-mod", Path: "vendor"}}, "Succeeded"},
+		{"artifact upload", api.ClaimStep{Index: 0, StageIndex: 0, Name: "publish", UploadArtifact: &api.UploadArtifactStep{Name: "app", Path: "bin/app"}}, "Failed"},
+		{"artifact download", api.ClaimStep{Index: 0, StageIndex: 0, Name: "fetch", DownloadArtifact: &api.DownloadArtifactStep{Name: "app", DestDir: "dl"}}, "Failed"},
+	}
+	for _, tc := range cases {
+		for _, durable := range []bool{true, false} {
+			name := tc.name + "/non-durable"
+			if durable {
+				name = tc.name + "/durable"
+			}
+			t.Run(name, func(t *testing.T) {
+				agentID, runID := "k8s-unauth-sc", "run-unauth-sc"
+				s := newDurableServer(t, agentID, runID)
+				pm := &fakePM{}
+				a := &K8sAgent{
+					cfg:    Config{AgentID: agentID, Namespace: "ci", PodImage: "img", ShimImage: "shim", AgentName: "agent-a", SidecarImage: "sidecar"},
+					client: s.client, pm: pm, exec: unauthorizedExec{}, podBindings: newPodBindingSet(),
+				}
+				c := durableClaim(runID)
+				c.Durable = durable
+				c.Stages = []api.ClaimStage{{Step: &tc.step}}
+
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				a.executeRun(ctx, c)
+
+				s.mu.Lock()
+				finished := statusStrings(s.finished)
+				s.mu.Unlock()
+				pm.mu.Lock()
+				deleted := append([]string(nil), pm.deleted...)
+				pm.mu.Unlock()
+				if durable {
+					assert.Empty(t, finished, "a durable run is left for its successor")
+					assert.Empty(t, deleted, "the pod is kept for the successor")
+					return
+				}
+				require.Equal(t, []string{tc.wantNonDurable}, finished)
+			})
+		}
+	}
+}
+
+// A run left for takeover must also disappear from the active-run list the
+// agent reports on its heartbeat. The controller reconciles each heartbeat
+// against the runs it believes this agent owns
+// (internal/controller/api_agent.go, ListReconcilableRunIDsByAgent then
+// orphanRun for every run missing from req.ActiveRunIDs), so a run that was
+// left but is still listed would be stuck under a live agent, while one that is
+// not listed is put up for takeover even if the agent survives (a false
+// positive Unauthorized).
+func TestClaimLoop_RevokedIdentityDropsRunFromHeartbeat(t *testing.T) {
+	const agentID, runID = "k8s-unauth-hb", "run-unauth-hb"
+	var claims atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/agents/"+agentID+"/claim", func(w http.ResponseWriter, r *http.Request) {
+		drainRequestBody(r)
+		if claims.Add(1) == 1 {
+			orchestrateWriteJSON(w, durableClaim(runID))
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+		orchestrateWriteJSON(w, api.ClaimResponse{})
+	})
+	var finishes atomic.Int32
+	mux.HandleFunc("POST /api/v1/agents/"+agentID+"/runs/"+runID+"/finish", func(w http.ResponseWriter, _ *http.Request) {
+		finishes.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	activeRuns := agentlib.NewRunSet()
+	exec := &listedExec{runID: runID, active: activeRuns}
+	a := &K8sAgent{
+		cfg:    Config{AgentID: agentID, Namespace: "ci", PodImage: "img", ShimImage: "shim", AgentName: "agent-a"},
+		client: agentlib.NewClient(srv.URL, "tok"), pm: &fakePM{}, exec: exec, podBindings: newPodBindingSet(),
+	}
+	done := make(chan struct{})
+	a.dispatch = func(ctx context.Context, c api.ClaimResponse) {
+		a.executeRun(ctx, c)
+		close(done)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var wg sync.WaitGroup
+	go a.k8sClaimLoop(ctx, context.Background(), nil, nil, &wg, activeRuns, false)
+
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the run was not dispatched")
+	}
+	cancel()
+	// The claim goroutine's deferred activeRuns.Remove runs after dispatch returns.
+	require.Eventually(t, func() bool { return len(activeRuns.Snapshot()) == 0 }, 5*time.Second, 10*time.Millisecond,
+		"the run is still in the active set after it was left for takeover")
+
+	assert.True(t, exec.sawListed.Load(), "while it ran, the run was listed on the heartbeat")
+	hb := a.buildHeartbeat(activeRuns.Snapshot)()
+	require.NotNil(t, hb)
+	assert.NotContains(t, hb.ActiveRunIDs, runID, "the next heartbeat must not list the run")
+	assert.Zero(t, finishes.Load(), "the run was left, not finished")
+}
+
+// listedExec records whether the run was in the active set when the first exec
+// ran, then fails with Unauthorized.
+type listedExec struct {
+	runID     string
+	active    *agentlib.RunSet
+	sawListed atomic.Bool
+}
+
+func (l *listedExec) record() {
+	for _, id := range l.active.Snapshot() {
+		if id == l.runID {
+			l.sawListed.Store(true)
+		}
+	}
+}
+func (l *listedExec) ExecStep(context.Context, string, string, string, []string, []string, io.Writer, io.Writer) (int, error) {
+	l.record()
+	return -1, unauthorized("exec")
+}
+func (l *listedExec) ExecStepArgv(context.Context, string, string, []string, io.Writer, io.Writer) (int, error) {
+	l.record()
+	return -1, unauthorized("exec")
 }

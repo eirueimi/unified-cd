@@ -1230,6 +1230,8 @@ func (b *k8sBackend) sidecarExecArgv(ctx context.Context, targetPod, container s
 	stderrPusher.SetMasker(b.masker)
 	ec, err := b.a.exec.ExecStepArgv(ctx, targetPod, container, argv, io.Discard, stderrPusher)
 	stderrPusher.Flush(ctx)
+	// Revoked credentials are agent loss, not a failed cache/artifact step.
+	b.leaveIfRevoked(err)
 	return ec, err
 }
 
@@ -1249,6 +1251,7 @@ func (b *k8sBackend) sidecarExecArgvCapturingStdout(ctx context.Context, targetP
 	var stdout bytes.Buffer
 	ec, err := b.a.exec.ExecStepArgv(ctx, targetPod, container, argv, &stdout, stderrPusher)
 	stderrPusher.Flush(ctx)
+	b.leaveIfRevoked(err)
 	return ec, stdout.String(), err
 }
 
