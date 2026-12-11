@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import AuthSetup from '../components/AuthSetup.svelte';
   import { apiFetch } from '../lib/api.js';
-  import { fmtTime, fmtRelative, statusBadge, buildJobTree, flattenJobTree, folderPaths } from '../lib/utils.js';
+  import { fmtTime, fmtRelative, fmtDuration, statusBadge, buildJobTree, flattenJobTree, folderPaths, loadSort, saveSort } from '../lib/utils.js';
 
   let jobs = [], loading = true, error = '';
   let filterQuery = '';
@@ -28,7 +28,28 @@
   let expanded = loadExpanded();
   $: tree = buildJobTree(jobs);
   $: collapsed = new Set(folderPaths(tree).filter((p) => !expanded.has(p)));
-  $: rows = flattenJobTree(tree, collapsed, filterQuery);
+  let sort = loadSort();
+  $: rows = flattenJobTree(tree, collapsed, filterQuery, sort);
+
+  const COLUMNS = [
+    { key: 'name', label: 'Name' },
+    { key: 'lastRun', label: 'Last run' },
+    { key: 'duration', label: 'Duration' },
+    { key: 'updated', label: 'Updated' },
+  ];
+  // Clicking the active column reverses it; a newly chosen column starts
+  // ascending for Name and descending (newest / longest / worst-first) otherwise.
+  function setSort(key) {
+    sort = sort.key === key
+      ? { key, dir: sort.dir === 'asc' ? 'desc' : 'asc' }
+      : { key, dir: key === 'name' ? 'asc' : 'desc' };
+    saveSort(sort);
+  }
+  function lastRunDuration(job) {
+    const r = job.lastRun;
+    if (!r || !r.startedAt || !r.finishedAt) return '';
+    return fmtDuration(new Date(r.finishedAt).getTime() - new Date(r.startedAt).getTime());
+  }
 
   $: runningJobs = jobs
     .filter((j) => activeRunsByJob[j.name]?.length)
@@ -134,12 +155,23 @@
     <div class="empty">No jobs match "{filterQuery}".</div>
   {:else}
   <table>
-    <thead><tr><th>Name</th><th>Updated</th><th></th></tr></thead>
+    <thead>
+      <tr>
+        {#each COLUMNS as c (c.key)}
+          <th aria-sort={sort.key === c.key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}>
+            <button type="button" class="sort-btn" on:click={() => setSort(c.key)}>
+              {c.label}{#if sort.key === c.key}<span aria-hidden="true"> {sort.dir === 'asc' ? '▲' : '▼'}</span>{/if}
+            </button>
+          </th>
+        {/each}
+        <th></th>
+      </tr>
+    </thead>
     <tbody>
       {#each rows as row (row.kind === 'folder' ? 'D:' + row.path : 'J:' + row.job.name)}
         {#if row.kind === 'folder'}
           <tr style="cursor:pointer" on:click={() => toggleFolder(row.path)}>
-            <td colspan="3" style="padding-left:{0.75 + row.depth * 1.4}rem">
+            <td colspan="5" style="padding-left:{0.75 + row.depth * 1.4}rem">
               <span class="meta">{collapsed.has(row.path) && !filterQuery ? '▸' : '▾'}</span>
               📁 {row.name}
             </td>
@@ -177,12 +209,19 @@
                 <div class="meta" style="font-size:0.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40rem">{row.job.description}</div>
               {/if}
             </td>
+            <td class="meta">
+              {#if row.job.lastRun}
+                <span class={statusBadge(row.job.lastRun.status)}>{row.job.lastRun.status}</span>
+                {fmtRelative(row.job.lastRun.createdAt)}
+              {/if}
+            </td>
+            <td class="meta">{lastRunDuration(row.job)}</td>
             <td class="meta">{fmtTime(row.job.updatedAt)}</td>
             <td><a href="#/jobs/{encodeURIComponent(row.job.name)}" class="btn" on:click|stopPropagation>Runs →</a></td>
           </tr>
           {#if expandedJob === row.job.name}
             <tr>
-              <td colspan="3" style="padding:0">
+              <td colspan="5" style="padding:0">
                 <div style="background:var(--bg-elev);border-top:1px solid var(--border);padding:0.5rem 1rem">
                   {#if expandedLoading}
                     <div class="meta" style="padding:0.25rem 0">Loading...</div>
@@ -214,3 +253,15 @@
   {/if}
   {/if}
 </div>
+
+<style>
+  .sort-btn {
+    background: none;
+    border: none;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+  }
+  .sort-btn:hover { text-decoration: underline; }
+</style>

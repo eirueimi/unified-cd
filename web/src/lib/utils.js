@@ -47,10 +47,11 @@ export function buildJobTree(jobs) {
 }
 
 // flattenJobTree produces ordered display rows. Folders come before their
-// sibling jobs, both sorted by name. A folder is open when the query is
+// sibling jobs and are always sorted by name; jobs follow `sort`
+// ({key, dir}, default name ascending). A folder is open when the query is
 // non-empty (search auto-expands) or its path is not in `collapsed`. With a
 // query, only matching jobs and their ancestor folders are emitted.
-export function flattenJobTree(root, collapsed, query) {
+export function flattenJobTree(root, collapsed, query, sort) {
   const rows = [];
   const q = (query || '').toLowerCase();
   const jobMatches = (j) => !q || j.name.toLowerCase().includes(q);
@@ -64,7 +65,7 @@ export function flattenJobTree(root, collapsed, query) {
       const open = q ? true : !collapsed.has(f.path);
       if (open) walk(f, depth + 1);
     }
-    for (const j of [...node.jobs].filter(jobMatches).sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const j of [...node.jobs].filter(jobMatches).sort((a, b) => compareJobs(a, b, sort))) {
       rows.push({ kind: 'job', job: j, depth });
     }
   }
@@ -84,4 +85,73 @@ export function folderPaths(root) {
   }
   walk(root);
   return paths;
+}
+
+export const SORT_KEYS = ['name', 'updated', 'lastRun', 'status', 'duration'];
+const DEFAULT_SORT = { key: 'name', dir: 'asc' };
+// Ascending status order; descending reverses it. Never-run jobs always last.
+const STATUS_ORDER = ['Failed', 'Cancelled', 'Running', 'Queued', 'Pending', 'Succeeded'];
+
+function timeOf(ts) {
+  const t = ts ? new Date(ts).getTime() : NaN;
+  return Number.isNaN(t) ? null : t;
+}
+
+// sortValue returns a number for the key, or null when the job has no value
+// (never run, no finished run). Null values sort after all others.
+function sortValue(job, key) {
+  const r = job.lastRun;
+  switch (key) {
+    case 'updated': return timeOf(job.updatedAt);
+    case 'lastRun': return r ? timeOf(r.createdAt) : null;
+    case 'status': {
+      if (!r) return null;
+      const i = STATUS_ORDER.indexOf(r.status);
+      return i < 0 ? STATUS_ORDER.length : i;
+    }
+    case 'duration': {
+      const s = r && timeOf(r.startedAt), f = r && timeOf(r.finishedAt);
+      return s == null || f == null ? null : f - s;
+    }
+    default: return null;
+  }
+}
+
+// compareJobs orders two jobs by sort = {key, dir}. Jobs without a value for
+// the key come last in both directions; ties break by name ascending.
+export function compareJobs(a, b, sort) {
+  const { key, dir } = sort || DEFAULT_SORT;
+  const sign = dir === 'desc' ? -1 : 1;
+  if (key !== 'name') {
+    const av = sortValue(a, key), bv = sortValue(b, key);
+    if (av == null && bv != null) return 1;
+    if (av != null && bv == null) return -1;
+    if (av != null && av !== bv) return (av - bv) * sign;
+    return a.name.localeCompare(b.name);
+  }
+  return a.name.localeCompare(b.name) * sign;
+}
+
+const SORT_STORAGE_KEY = 'ucd.joblist.sort';
+export function loadSort() {
+  try {
+    const v = JSON.parse(localStorage.getItem(SORT_STORAGE_KEY));
+    if (v && SORT_KEYS.includes(v.key) && (v.dir === 'asc' || v.dir === 'desc')) {
+      return { key: v.key, dir: v.dir };
+    }
+  } catch { /* fall through to default */ }
+  return { ...DEFAULT_SORT };
+}
+export function saveSort(sort) {
+  try { localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify({ key: sort.key, dir: sort.dir })); } catch { /* ignore */ }
+}
+
+// fmtDuration renders milliseconds compactly: 5s, 1m 05s, 1h 02m.
+export function fmtDuration(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return s + 's';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + 'm ' + String(s % 60).padStart(2, '0') + 's';
+  return Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
 }

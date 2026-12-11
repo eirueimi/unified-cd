@@ -184,3 +184,69 @@ describe('JobList — collapse-by-default and pinned Running section (Task 2)', 
     expect(container.textContent).not.toContain('Running');
   });
 });
+
+describe('JobList — sorting', () => {
+  function mockJobs() {
+    global.fetch = vi.fn((url) => {
+      const u = String(url);
+      if (u.includes('/api/v1/runs/active')) return jsonResponse([]);
+      if (u.includes('/api/v1/jobs')) {
+        return jsonResponse([
+          { name: 'alpha', leaf: 'alpha', path: '', updatedAt: '2026-07-01T00:00:00Z',
+            lastRun: { id: 'r1', status: 'Succeeded', createdAt: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:01:05Z' } },
+          { name: 'bravo', leaf: 'bravo', path: '', updatedAt: '2026-07-02T00:00:00Z',
+            lastRun: { id: 'r2', status: 'Failed', createdAt: '2026-03-01T00:00:00Z' } },
+          { name: 'charlie', leaf: 'charlie', path: '', updatedAt: '2026-07-03T00:00:00Z' },
+        ]);
+      }
+      return jsonResponse({});
+    });
+  }
+  const names = (container) =>
+    [...container.querySelectorAll('tbody a:not(.btn)')].map((a) => a.textContent.trim());
+  const header = (container, label) =>
+    [...container.querySelectorAll('th')].find((th) => th.textContent.includes(label));
+
+  it('sorts by Last run (newest first, then reversed), persists and restores', async () => {
+    mockJobs();
+    const { container, getByRole, unmount } = render(JobList);
+    await vi.waitFor(() => expect(names(container)).toEqual(['alpha', 'bravo', 'charlie']));
+    expect(header(container, 'Name').getAttribute('aria-sort')).toBe('ascending');
+
+    await fireEvent.click(getByRole('button', { name: /Last run/ }));
+    expect(names(container)).toEqual(['bravo', 'alpha', 'charlie']);
+    expect(header(container, 'Last run').getAttribute('aria-sort')).toBe('descending');
+    expect(JSON.parse(localStorage.getItem('ucd.joblist.sort'))).toEqual({ key: 'lastRun', dir: 'desc' });
+
+    await fireEvent.click(getByRole('button', { name: /Last run/ }));
+    expect(names(container)).toEqual(['alpha', 'bravo', 'charlie']);
+    expect(header(container, 'Last run').getAttribute('aria-sort')).toBe('ascending');
+    await fireEvent.click(getByRole('button', { name: /Last run/ }));
+    unmount();
+
+    mockJobs();
+    const again = render(JobList);
+    await vi.waitFor(() => expect(names(again.container)).toEqual(['bravo', 'alpha', 'charlie']));
+    expect(header(again.container, 'Last run').getAttribute('aria-sort')).toBe('descending');
+  });
+
+  it('first click on Name toggles from the default ascending to descending', async () => {
+    mockJobs();
+    const { container, getByRole } = render(JobList);
+    await vi.waitFor(() => expect(names(container)).toHaveLength(3));
+    await fireEvent.click(getByRole('button', { name: /Duration/ }));
+    expect(header(container, 'Duration').getAttribute('aria-sort')).toBe('descending');
+    await fireEvent.click(getByRole('button', { name: /^Name/ }));
+    expect(names(container)).toEqual(['alpha', 'bravo', 'charlie']);
+    await fireEvent.click(getByRole('button', { name: /^Name/ }));
+    expect(names(container)).toEqual(['charlie', 'bravo', 'alpha']);
+  });
+
+  it('shows last run badge and compact duration', async () => {
+    mockJobs();
+    const { container } = render(JobList);
+    await vi.waitFor(() => expect(container.textContent).toContain('1m 05s'));
+    expect(container.textContent).toContain('Succeeded');
+    expect(container.textContent).toContain('Failed');
+  });
+});
