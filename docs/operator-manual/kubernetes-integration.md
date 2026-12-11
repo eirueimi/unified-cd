@@ -996,7 +996,18 @@ Every Pod this agent builds — job Pods, scope Pods (from a `uses:`-level
   code under `/.ucd/steps/<execKey>/`. `/.ucd/steps` is created world-writable with the sticky
   bit so a step running as any user can create its own directory, which is mode `0700` (other
   users in the Pod cannot read it). The files hold the **raw, unmasked** output (masking happens in
-  the agent before logs are sent), live on the Pod's `emptyDir`, and are deleted with the Pod.
+  the agent before logs are sent) and live on the Pod's `ucd-tools` `emptyDir` until the run ends.
+  A per-run Pod is deleted at the end of the run and takes them with it. A pooled Pod
+  (`podTemplate.reuse`) outlives the run, so the agent removes everything under `/.ucd/steps`
+  (in the first step's container) before returning the Pod to the idle pool; if that fails (an
+  exec error, or an entry it is not allowed to remove because a step ran as another user), the Pod
+  is deleted instead of being pooled, and the agent logs `could not remove the run's step
+  directories from a pooled Pod; deleting it instead of returning it to the pool`.
+  **Sizing:** every step's full output stays on node ephemeral storage for the whole run, in an
+  `emptyDir` that has no `sizeLimit` and is not covered by `workspaceSizeLimit`. A run whose
+  steps write a lot of output (verbose builds, large test logs) needs that much node ephemeral
+  storage on top of its workspace; if you set `ephemeral-storage` requests in the pod template,
+  include the expected step output. A node that runs out evicts the Pod.
   Scope Pods have their own `/.ucd`. See [Durable runs and Spot nodes](#durable-runs-and-spot-nodes).
 - `shimImage` is configurable for air-gapped registries that mirror the
   k8s-agent image under a different name/tag, **and to pin the shim** — see

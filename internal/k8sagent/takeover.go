@@ -212,7 +212,7 @@ func (a *K8sAgent) resumeRun(ctx context.Context, runID string, epoch int) {
 		if rec.Pooled {
 			pp = &PooledPod{PodName: pod.Name, PoolKey: pod.Annotations[annoPoolKey], PodUID: string(pod.UID)}
 		}
-		a.releaseClaimPod(teardownCtx, pod.Name, pp, func(ctx context.Context) { a.unlockRunVolumes(ctx, runID) })
+		a.releaseClaimPod(teardownCtx, pod.Name, pp, firstStepContainer(c), func(ctx context.Context) { a.unlockRunVolumes(ctx, runID) })
 	}()
 
 	// The lock the lost agent held stays on the PVC until it goes stale; naming
