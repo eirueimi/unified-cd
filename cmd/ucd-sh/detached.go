@@ -100,6 +100,9 @@ func runFollow(args []string, stdout, stderr io.Writer) int {
 	}
 	if err := shim.Follow(context.Background(), dir, offsets[0], offsets[1], stdout, stderr, followPoll); err != nil {
 		fmt.Fprintf(stderr, "[ucd-sh] follow: %v\n", err)
+		if errors.Is(err, shim.ErrSupervisorDied) {
+			return 2
+		}
 		return 1
 	}
 	return 0
@@ -154,4 +157,3 @@ func runSignal(args []string, stderr io.Writer) int {
 	}
 	return 0
 }
-

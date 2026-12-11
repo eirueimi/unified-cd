@@ -19,3 +19,6 @@ func Supervise(dir string, argv []string) int { return 1 }
 
 // Signal is only supported on unix platforms.
 func Signal(dir string, sig syscall.Signal) error { return errDetachedUnsupported }
+
+// pidAlive is unsupported off unix; assume alive so nothing is reported dead.
+func pidAlive(pid int) bool { return true }

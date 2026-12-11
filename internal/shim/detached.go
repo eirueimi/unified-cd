@@ -21,18 +21,27 @@ const StepsDir = "/.ucd/steps"
 // required to (attach-only start, follow).
 var ErrStepDirMissing = errors.New("step directory missing")
 
+// ErrSupervisorDied reports that the supervisor process is gone without having
+// recorded an exit (for example it was OOM-killed).
+var ErrSupervisorDied = errors.New("supervisor died without recording an exit")
+
 // Files in a detached step directory.
 const (
 	fileStdout = "stdout"
 	fileStderr = "stderr"
 	filePid    = "pid"
 	fileExit   = "exit"
+	// fileSupervisor holds the supervisor process pid, to detect a supervisor
+	// killed before it recorded an exit.
+	fileSupervisor = "supervisor"
+	// fileError holds a message when the supervisor failed to set up.
+	fileError = "error"
 )
 
 // DetachedState is the lifecycle state of a detached step.
 type DetachedState struct {
 	// State is "starting" (directory but no pid yet), "running", "exited" or
-	// "missing".
+	// "missing", or "died" (the supervisor process is gone and no exit was recorded).
 	State string
 	// ExitCode is set when State is "exited". A death by signal is 128+signo.
 	ExitCode int
@@ -55,6 +64,13 @@ func Status(dir string) (DetachedState, error) {
 	if ok {
 		return DetachedState{State: "exited", ExitCode: code}, nil
 	}
+	died, err := supervisorDied(dir)
+	if err != nil {
+		return DetachedState{}, err
+	}
+	if died {
+		return DetachedState{State: "died"}, nil
+	}
 	_, ok, err = readIntFile(filepath.Join(dir, filePid))
 	if err != nil {
 		return DetachedState{}, err
@@ -63,6 +79,18 @@ func Status(dir string) (DetachedState, error) {
 		return DetachedState{State: "running"}, nil
 	}
 	return DetachedState{State: "starting"}, nil
+}
+
+// supervisorDied reports whether the supervisor pid is recorded, no longer
+// alive, and still no exit record exists after a final re-check (the
+// supervisor may have written it just before exiting).
+func supervisorDied(dir string) (bool, error) {
+	pid, ok, err := readIntFile(filepath.Join(dir, fileSupervisor))
+	if err != nil || !ok || pidAlive(pid) {
+		return false, err
+	}
+	_, exited, err := readIntFile(filepath.Join(dir, fileExit))
+	return !exited, err
 }
 
 // readIntFile reads a decimal integer file; ok is false when it is absent.
@@ -94,7 +122,8 @@ func writeFileAtomic(path, content string) error {
 // Follow streams the bytes of the step's stdout and stderr files that lie past
 // fromStdout and fromStderr to the given writers, polling every poll. It
 // returns nil once the exit record exists and both files are drained,
-// ErrStepDirMissing when dir does not exist, and ctx.Err() on cancellation.
+// ErrStepDirMissing when dir does not exist, ErrSupervisorDied when the
+// supervisor is gone without an exit record, and ctx.Err() on cancellation.
 func Follow(ctx context.Context, dir string, fromStdout, fromStderr int64, stdout, stderr io.Writer, poll time.Duration) error {
 	if _, err := os.Stat(dir); err != nil {
 		if os.IsNotExist(err) {
@@ -119,6 +148,11 @@ func Follow(ctx context.Context, dir string, fromStdout, fromStderr int64, stdou
 		}
 		if exited {
 			return nil
+		}
+		if died, err := supervisorDied(dir); err != nil {
+			return err
+		} else if died {
+			return ErrSupervisorDied
 		}
 		select {
 		case <-ctx.Done():

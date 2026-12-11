@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -266,4 +267,67 @@ func procsWithArg(t *testing.T, arg string) []string {
 		}
 	}
 	return pids
+}
+
+func TestSupervise_SetupFailureRecordsExitAndError(t *testing.T) {
+	dir := t.TempDir()
+	// A directory where the stdout file should be makes the open fail.
+	if err := os.Mkdir(filepath.Join(dir, "stdout"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code := Supervise(dir, []string{"true"}); code != 1 {
+		t.Fatalf("Supervise returned %d, want 1", code)
+	}
+	st, _ := Status(dir)
+	if st.State != "exited" || st.ExitCode != 1 {
+		t.Fatalf("st = %+v, want exited 1", st)
+	}
+	if got := readFile(t, filepath.Join(dir, "error")); !strings.Contains(got, "supervise:") {
+		t.Fatalf("error file = %q", got)
+	}
+}
+
+func TestExecDetached_SupervisorStartFailureRemovesDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "steps", "k1")
+	err := execDetached("/nonexistent/ucd-sh", dir, false, []string{"true"})
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if _, serr := os.Stat(dir); !os.IsNotExist(serr) {
+		t.Fatalf("step dir must be removed so a retry can start (stat err: %v)", serr)
+	}
+	// A retry with a working supervisor starts normally.
+	if err := ExecDetached(dir, false, []string{"true"}); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	waitState(t, dir, "exited", 10*time.Second)
+}
+
+func TestSupervisorKilled_StatusAndFollowReportDied(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "steps", "k1")
+	if err := ExecDetached(dir, false, []string{"sh", "-c", "sleep 60.0291 & wait"}); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, dir, "running", 10*time.Second)
+	pidStr := strings.TrimSpace(readFile(t, filepath.Join(dir, "supervisor")))
+	var pid int
+	if _, err := fmt.Sscanf(pidStr, "%d", &pid); err != nil {
+		t.Fatalf("supervisor file %q: %v", pidStr, err)
+	}
+	t.Cleanup(func() { _ = Signal(dir, syscall.SIGKILL) })
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, dir, "died", 10*time.Second)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := Follow(ctx, dir, 0, 0, &bytes.Buffer{}, &bytes.Buffer{}, 10*time.Millisecond)
+	if !errors.Is(err, ErrSupervisorDied) {
+		t.Fatalf("Follow err = %v, want ErrSupervisorDied", err)
+	}
+	// The orphaned command is still killable through its recorded group.
+	if err := Signal(dir, syscall.SIGKILL); err != nil {
+		t.Fatalf("Signal on died step: %v", err)
+	}
 }
