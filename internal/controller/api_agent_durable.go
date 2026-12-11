@@ -213,6 +213,8 @@ func (s *Server) handleAgentTakeoverRun(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleAgentRequeueRun puts a run the calling agent owns back in the queue.
+// A run whose journal records its pod as ready is refused with 409: steps may
+// have run (Ruling T4c).
 func (s *Server) handleAgentRequeueRun(w http.ResponseWriter, r *http.Request) {
 	agentID := chi.URLParam(r, "agentId")
 	runID := chi.URLParam(r, "runId")
@@ -225,6 +227,10 @@ func (s *Server) handleAgentRequeueRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	requeued, err := s.store.RequeueClaimedRun(r.Context(), runID, agentID)
+	if errors.Is(err, store.ErrRequeueAfterPodReady) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	if err != nil {
 		slog.Error("requeue run", "runId", runID, "agentId", agentID, "error", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)

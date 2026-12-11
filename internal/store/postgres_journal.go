@@ -28,6 +28,10 @@ var (
 	ErrJournalConflict = errors.New("journal key exists with a different payload")
 	// ErrJournalEpoch is returned when the caller's claim epoch is not the run's.
 	ErrJournalEpoch = errors.New("claim epoch mismatch")
+	// ErrRequeueAfterPodReady is returned by RequeueClaimedRun when the run's
+	// journal records its pod as ready: steps may have run, so a requeue
+	// would run them again (Ruling T4c).
+	ErrRequeueAfterPodReady = errors.New("the run's pod was journaled as ready; it can no longer be requeued")
 )
 
 // AppendRunJournal appends entries to the run's journal in one transaction

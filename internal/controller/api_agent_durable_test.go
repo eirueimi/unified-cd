@@ -594,3 +594,19 @@ func TestFinish_StaleEpochRefused(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Contains(t, rec.Body.String(), "alreadyFinalized")
 }
+
+func TestRequeue_RefusedAfterPodReady(t *testing.T) {
+	s, pg := newTestServer(t)
+	run := claimDurable(t, s, pg, "dj")
+	owner := issueAgentAccessForTest(t, pg, durableTestAgent, nil, nil)
+	rec := agentReq(t, s, owner, http.MethodPost, journalPath(durableTestAgent, run), api.JournalAppendRequest{
+		ClaimEpoch: 1, Entries: []api.JournalEntry{{Seq: 1, Key: "run/pod-ready", Kind: "run", Payload: json.RawMessage(`{}`)}},
+	})
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+
+	rec = agentReq(t, s, owner, http.MethodPost, "/api/v1/agents/"+durableTestAgent+"/runs/"+run+"/requeue", nil)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	got, err := pg.GetRun(t.Context(), run)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunRunning, got.Status)
+}

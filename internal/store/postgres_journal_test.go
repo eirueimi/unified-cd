@@ -266,3 +266,42 @@ func TestRequeueClaimedRun_ResetsDurableState(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, entries)
 }
+
+// A requeue undoes the claim completely: the keyed log offsets go with the
+// journal, so a re-run of the same step (whose stream keys are the same) is
+// not cut below the old offsets.
+func TestRequeueClaimedRun_DeletesLogOffsets(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	id := durableRun(t, pg, "j1", "k1", "G", false)
+	require.NoError(t, pg.AppendRunJournal(ctx, id, 1, []JournalEntry{je(0, "claim", "claim", `{}`)}))
+	_, err := pg.AppendLogs(ctx, []LogAppend{{RunID: id, StepIndex: 0, Stream: "stdout", Timestamp: time.Now(), Line: "x", StreamKey: "s/stdout", EndOffset: 9}})
+	require.NoError(t, err)
+
+	requeued, err := pg.RequeueClaimedRun(ctx, id, "k1")
+	require.NoError(t, err)
+	require.True(t, requeued)
+	offs, err := pg.GetLogOffsets(ctx, id)
+	require.NoError(t, err)
+	assert.Empty(t, offs)
+}
+
+// Ruling T4c, enforced: once the journal records the run's pod as ready, steps
+// may have produced output, so the run can no longer be requeued.
+func TestRequeueClaimedRun_RefusedAfterPodReady(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	id := durableRun(t, pg, "j1", "k1", "G", false)
+	require.NoError(t, pg.AppendRunJournal(ctx, id, 1, []JournalEntry{
+		je(0, "claim", "claim", `{}`), je(1, "run/pod-ready", "run", `{}`),
+	}))
+	requeued, err := pg.RequeueClaimedRun(ctx, id, "k1")
+	assert.ErrorIs(t, err, ErrRequeueAfterPodReady)
+	assert.False(t, requeued)
+	got, err := pg.GetRun(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunRunning, got.Status)
+	_, entries, err := pg.GetRunJournal(ctx, id)
+	require.NoError(t, err)
+	assert.Len(t, entries, 2, "a refused requeue changes nothing")
+}
