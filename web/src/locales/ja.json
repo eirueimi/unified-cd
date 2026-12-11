@@ -1,0 +1,57 @@
+{
+  "common": {
+    "loading": "読み込み中...",
+    "save": "保存",
+    "cancel": "キャンセル",
+    "delete": "削除",
+    "none": "なし"
+  },
+  "app": {
+    "brand": "unified-cd",
+    "language": "言語",
+    "navJobs": "ジョブ",
+    "navAgents": "エージェント",
+    "navVolumes": "ボリューム",
+    "navPodTemplates": "Podテンプレート",
+    "navResources": "リソース",
+    "navSchedules": "スケジュール",
+    "navWebhooks": "Webhook",
+    "navGitCredentials": "Git認証情報",
+    "navAppSources": "アプリソース",
+    "navSecrets": "シークレット",
+    "navTokens": "トークン",
+    "navAccounts": "アカウント",
+    "themeLight": "テーマ: ライト(クリックでダーク)",
+    "themeDark": "テーマ: ダーク(クリックでライト)",
+    "toggleTheme": "テーマを切り替え",
+    "logOut": "ログアウト",
+    "logInSSO": "SSOでログイン"
+  },
+  "auth": {
+    "connection": "接続",
+    "ssoLogin": "SSOログイン",
+    "orEnterToken": "── またはトークンを直接入力 ──",
+    "serverURL": "サーバーURL",
+    "tokenPlaceholder": "ベアラートークンまたはPAT",
+    "checking": "確認中…",
+    "save": "保存",
+    "invalidToken": "トークンが無効です",
+    "unreachable": "サーバーに接続できませんでした"
+  },
+  "status": {
+    "Pending": "保留中",
+    "Queued": "待機中",
+    "Running": "実行中",
+    "Succeeded": "成功",
+    "Failed": "失敗",
+    "Cancelled": "キャンセル",
+    "Skipped": "スキップ",
+    "WaitingApproval": "承認待ち"
+  },
+  "time": {
+    "secondsAgo": "{count}秒前",
+    "minutesAgo": "{count}分前",
+    "hoursAgo": "{count}時間前",
+    "daysAgo": "{count}日前"
+  }
+}

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { matchesFilter, buildJobTree, flattenJobTree, collapseCarriageReturns, folderPaths, compareJobs, loadSort, saveSort, fmtDuration, runDurationMs } from './utils.js';
+import { locale } from './i18n.js';
+import { statusLabel, fmtRelative, fmtTime, matchesFilter, buildJobTree, flattenJobTree, collapseCarriageReturns, folderPaths, compareJobs, loadSort, saveSort, fmtDuration, runDurationMs } from './utils.js';
 
 describe('matchesFilter', () => {
   it('matches on partial match', () => {
@@ -202,5 +203,41 @@ describe('runDurationMs', () => {
   });
   it('returns milliseconds for valid timestamps', () => {
     expect(runDurationMs({ startedAt: '2026-01-01T00:00:00Z', finishedAt: '2026-01-01T00:01:05Z' })).toBe(65000);
+  });
+});
+
+describe('statusLabel', () => {
+  it('translates known statuses', () => {
+    expect(statusLabel('Succeeded')).toBe('Succeeded');
+    locale.set('ja');
+    expect(statusLabel('Succeeded')).toBe('成功');
+    expect(statusLabel('WaitingApproval')).toBe('承認待ち');
+  });
+  it('returns unknown statuses raw', () => {
+    locale.set('ja');
+    expect(statusLabel('Weird')).toBe('Weird');
+  });
+});
+
+describe('fmtRelative', () => {
+  const ago = (ms) => new Date(Date.now() - ms).toISOString();
+  it('formats in en by default', () => {
+    expect(fmtRelative(ago(5 * 60000 + 500))).toBe('5m ago');
+    expect(fmtRelative(ago(3 * 3600000 + 500))).toBe('3h ago');
+    expect(fmtRelative('')).toBe('');
+  });
+  it('follows the current locale and an explicit lang', () => {
+    locale.set('ja');
+    expect(fmtRelative(ago(5 * 60000 + 500))).toBe('5分前');
+    expect(fmtRelative(ago(2 * 86400000 + 500), 'en')).toBe('2d ago');
+  });
+});
+
+describe('fmtTime', () => {
+  it('formats per locale', () => {
+    const ts = '2026-12-11T01:02:03Z';
+    expect(fmtTime(ts, 'en')).toBe(new Date(ts).toLocaleString('en-US'));
+    expect(fmtTime(ts, 'ja')).toBe(new Date(ts).toLocaleString('ja-JP'));
+    expect(fmtTime('')).toBe('');
   });
 });

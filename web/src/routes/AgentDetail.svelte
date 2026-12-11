@@ -2,7 +2,7 @@
   import AuthSetup from '../components/AuthSetup.svelte';
   import { apiFetch, grants } from '../lib/api.js';
   import { allows } from '../lib/authz.js';
-  import { statusBadge, fmtRelative } from '../lib/utils.js';
+  import { statusBadge, statusLabel, fmtRelative } from '../lib/utils.js';
   import { fmtBytes, isOnline, isK8sAgent, volumeRows } from '../lib/volumes.js';
 
   export let params;
@@ -143,7 +143,7 @@
             <tr style="cursor:pointer" on:click={() => window.location.hash = '/runs/' + r.id}>
               <td><a href="#/runs/{r.id}" style="font-family:monospace;font-size:0.8rem">{r.id.slice(0,8)}…</a></td>
               <td>{r.jobName}</td>
-              <td><span class={statusBadge(r.status)}>{r.status}</span></td>
+              <td><span class={statusBadge(r.status)}>{statusLabel(r.status)}</span></td>
               <td class="meta">{fmtRelative(r.createdAt)}</td>
             </tr>
           {/each}

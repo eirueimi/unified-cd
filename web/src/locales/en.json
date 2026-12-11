@@ -1,0 +1,57 @@
+{
+  "common": {
+    "loading": "Loading...",
+    "save": "Save",
+    "cancel": "Cancel",
+    "delete": "Delete",
+    "none": "None"
+  },
+  "app": {
+    "brand": "unified-cd",
+    "language": "Language",
+    "navJobs": "Jobs",
+    "navAgents": "Agents",
+    "navVolumes": "Volumes",
+    "navPodTemplates": "Pod templates",
+    "navResources": "Resources",
+    "navSchedules": "Schedules",
+    "navWebhooks": "Webhooks",
+    "navGitCredentials": "GitCredentials",
+    "navAppSources": "AppSources",
+    "navSecrets": "Secrets",
+    "navTokens": "Tokens",
+    "navAccounts": "Accounts",
+    "themeLight": "Theme: Light (click for Dark)",
+    "themeDark": "Theme: Dark (click for Light)",
+    "toggleTheme": "Toggle theme",
+    "logOut": "Log out",
+    "logInSSO": "Log in with SSO"
+  },
+  "auth": {
+    "connection": "Connection",
+    "ssoLogin": "SSO Login",
+    "orEnterToken": "── or enter token manually ──",
+    "serverURL": "Server URL",
+    "tokenPlaceholder": "Bearer token or PAT",
+    "checking": "Checking…",
+    "save": "Save",
+    "invalidToken": "Invalid token",
+    "unreachable": "Could not reach server"
+  },
+  "status": {
+    "Pending": "Pending",
+    "Queued": "Queued",
+    "Running": "Running",
+    "Succeeded": "Succeeded",
+    "Failed": "Failed",
+    "Cancelled": "Cancelled",
+    "Skipped": "Skipped",
+    "WaitingApproval": "Waiting for approval"
+  },
+  "time": {
+    "secondsAgo": "{count}s ago",
+    "minutesAgo": "{count}m ago",
+    "hoursAgo": "{count}h ago",
+    "daysAgo": "{count}d ago"
+  }
+}

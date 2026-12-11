@@ -1,19 +1,31 @@
+import { get } from 'svelte/store';
+import { locale, translate, translateIn } from './i18n.js';
 export function statusBadge(status) {
   const map = { Succeeded: 'badge-success', Running: 'badge-running', Failed: 'badge-failed', Pending: 'badge-pending', Queued: 'badge-queued', Cancelled: 'badge-cancelled' };
   return 'badge ' + (map[status] || 'badge-pending');
 }
-export function fmtTime(ts) {
+const LOCALE_TAGS = { en: 'en-US', ja: 'ja-JP' };
+
+export function fmtTime(ts, lang = get(locale)) {
   if (!ts) return '';
-  return new Date(ts).toLocaleString();
+  return new Date(ts).toLocaleString(LOCALE_TAGS[lang] || lang);
 }
-export function fmtRelative(ts) {
+export function fmtRelative(ts, lang = get(locale)) {
   if (!ts) return '';
   const diff = Date.now() - new Date(ts).getTime();
   const s = Math.floor(diff / 1000);
-  if (s < 60) return s + 's ago';
-  if (s < 3600) return Math.floor(s / 60) + 'm ago';
-  if (s < 86400) return Math.floor(s / 3600) + 'h ago';
-  return Math.floor(s / 86400) + 'd ago';
+  const tr = (key, count) => translateIn(lang, key, { count });
+  if (s < 60) return tr('time.secondsAgo', s);
+  if (s < 3600) return tr('time.minutesAgo', Math.floor(s / 60));
+  if (s < 86400) return tr('time.hoursAgo', Math.floor(s / 3600));
+  return tr('time.daysAgo', Math.floor(s / 86400));
+}
+
+const KNOWN_STATUSES = ['Pending', 'Queued', 'Running', 'Succeeded', 'Failed', 'Cancelled', 'Skipped', 'WaitingApproval'];
+// statusLabel returns the translated display label for a run/step status.
+// The status value itself (and statusBadge classes) stay English.
+export function statusLabel(status) {
+  return KNOWN_STATUSES.includes(status) ? translate('status.' + status) : status;
 }
 // Git and similar tools redraw progress in place with carriage returns
 // ("50%\r60%\r100%, done."), so a whole progress sequence arrives as one

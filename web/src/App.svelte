@@ -4,6 +4,7 @@
   import { initAuth, serverURL, browserSSOEnabled, currentUser, grants, token, saveAuth, authReady, savePostLoginHash, restorePostLoginHash } from "./lib/api.js";
   import { allows } from "./lib/authz.js";
   import { themePref, toggleTheme, initTheme } from "./lib/theme.js";
+  import { t, locale, setLocale, initLocale, SUPPORTED } from "./lib/i18n.js";
   import JobList from "./routes/JobList.svelte";
   import JobDetail from "./routes/JobDetail.svelte";
   import JobRun from "./routes/JobRun.svelte";
@@ -50,6 +51,7 @@
       restorePostLoginHash();
     });
     initTheme();
+    initLocale();
   });
 
   // Navigation is hidden for resources the caller can see nowhere; while the
@@ -65,6 +67,8 @@
     window.location.href = $serverURL + '/api/v1/auth/oidc-login';
   }
 
+  const LANG_NAMES = { en: 'English', ja: '日本語' };
+
   async function logout() {
     await fetch($serverURL + '/api/v1/auth/logout', { method: 'POST', credentials: 'include' });
     currentUser.set(null);
@@ -75,41 +79,51 @@
 
 <nav>
   <span class="brand">⚡ unified-cd</span>
-  <a href="#/">Jobs</a>
-  {#if allows($grants, 'agent.read')}<a href="#/agents">Agents</a>{/if}
-  {#if allows($grants, 'agentvolume.read')}<a href="#/volumes">Volumes</a>{/if}
-  {#if allows($grants, 'podtemplate.read')}<a href="#/pod-templates">Pod templates</a>{/if}
+  <a href="#/">{$t('app.navJobs')}</a>
+  {#if allows($grants, 'agent.read')}<a href="#/agents">{$t('app.navAgents')}</a>{/if}
+  {#if allows($grants, 'agentvolume.read')}<a href="#/volumes">{$t('app.navVolumes')}</a>{/if}
+  {#if allows($grants, 'podtemplate.read')}<a href="#/pod-templates">{$t('app.navPodTemplates')}</a>{/if}
   {#if showSchedules || showWebhooks || showGitCredentials || showAppSources || showSecrets}
   <div class="dropdown">
-    <span class="dropdown-trigger" class:nav-active={router.location.startsWith('/resources/')} tabindex="0" role="button" aria-haspopup="true">Resources ▾</span>
+    <span class="dropdown-trigger" class:nav-active={router.location.startsWith('/resources/')} tabindex="0" role="button" aria-haspopup="true">{$t('app.navResources')} ▾</span>
     <div class="dropdown-menu">
-      {#if showSchedules}<a href="#/resources/schedules">Schedules</a>{/if}
-      {#if showWebhooks}<a href="#/resources/webhooks">Webhooks</a>{/if}
-      {#if showGitCredentials}<a href="#/resources/gitcredentials">GitCredentials</a>{/if}
-      {#if showAppSources}<a href="#/resources/appsources">AppSources</a>{/if}
-      {#if showSecrets}<a href="#/resources/secrets">Secrets</a>{/if}
+      {#if showSchedules}<a href="#/resources/schedules">{$t('app.navSchedules')}</a>{/if}
+      {#if showWebhooks}<a href="#/resources/webhooks">{$t('app.navWebhooks')}</a>{/if}
+      {#if showGitCredentials}<a href="#/resources/gitcredentials">{$t('app.navGitCredentials')}</a>{/if}
+      {#if showAppSources}<a href="#/resources/appsources">{$t('app.navAppSources')}</a>{/if}
+      {#if showSecrets}<a href="#/resources/secrets">{$t('app.navSecrets')}</a>{/if}
     </div>
   </div>
   {/if}
-  {#if allows($grants, 'token.create') || allows($grants, 'token.manage') || allows($grants, 'serviceaccount.token')}<a href="#/tokens">Tokens</a>{/if}
-  {#if allows($grants, 'account.manage')}<a href="#/accounts">Accounts</a>{/if}
+  {#if allows($grants, 'token.create') || allows($grants, 'token.manage') || allows($grants, 'serviceaccount.token')}<a href="#/tokens">{$t('app.navTokens')}</a>{/if}
+  {#if allows($grants, 'account.manage')}<a href="#/accounts">{$t('app.navAccounts')}</a>{/if}
   <span class="spacer"></span>
   <button
     class="btn theme-toggle"
     on:click={toggleTheme}
-    title={$themePref === 'light' ? 'Theme: Light (click for Dark)' : 'Theme: Dark (click for Light)'}
-    aria-label="Toggle theme"
+    title={$themePref === 'light' ? $t('app.themeLight') : $t('app.themeDark')}
+    aria-label={$t('app.toggleTheme')}
   >{$themePref === 'light' ? '☀️' : '🌙'}</button>
+  <select
+    class="lang-select"
+    aria-label={$t('app.language')}
+    value={$locale}
+    on:change={(e) => setLocale(e.currentTarget.value)}
+  >
+    {#each SUPPORTED as lang}<option value={lang}>{LANG_NAMES[lang]}</option>{/each}
+  </select>
   {#if $currentUser}
     <span class="meta" style="font-size:0.75rem">{$currentUser.email}</span>
-    <button class="btn btn-danger" on:click={logout} style="font-size:0.75rem;padding:0.2rem 0.6rem">Log out</button>
+    <button class="btn btn-danger" on:click={logout} style="font-size:0.75rem;padding:0.2rem 0.6rem">{$t('app.logOut')}</button>
   {:else if $browserSSOEnabled}
-    <button class="btn" on:click={ssoLogin} style="font-size:0.75rem;padding:0.2rem 0.6rem;background:var(--success-soft-bg);border-color:var(--success);color:var(--success)">🔒 Log in with SSO</button>
+    <button class="btn" on:click={ssoLogin} style="font-size:0.75rem;padding:0.2rem 0.6rem;background:var(--success-soft-bg);border-color:var(--success);color:var(--success)">🔒 {$t('app.logInSSO')}</button>
   {/if}
   <span class="meta" style="font-size:0.75rem">{$serverURL}</span>
 </nav>
 {#if $authReady}
-  <Router {routes} />
+  {#key $locale}
+    <Router {routes} />
+  {/key}
 {:else}
-  <div class="container"><div class="loading">Loading...</div></div>
+  <div class="container"><div class="loading">{$t('common.loading')}</div></div>
 {/if}
