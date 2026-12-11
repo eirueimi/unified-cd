@@ -217,5 +217,55 @@
   "authz": {
     "requires": "requires {permission}",
     "requiresOn": "requires {permission} on {job}"
+  },
+  "runDetail": {
+    "title": "Run Detail",
+    "rerun": "↺ Rerun",
+    "editRerun": "✎ Edit & rerun",
+    "editRerunTitle": "Open the run form prefilled with this run's parameters",
+    "tabLogs": "Logs",
+    "notFound": "Run not found",
+    "calledBy": "Called by",
+    "callerStep": "Caller step: {step}",
+    "triggeredBy": "Triggered by",
+    "params": "Params",
+    "sections": {
+      "steps": "Steps",
+      "finally": "Finally",
+      "sidecars": "Sidecars"
+    },
+    "sidecar": {
+      "running": "running",
+      "exited": "exited",
+      "exitedCode": "exited {code}"
+    },
+    "systemLabel": "System",
+    "stepN": "step {index}",
+    "parallel": "parallel",
+    "matrix": "matrix",
+    "calledJobRun": "Called job run",
+    "childRun": "child run",
+    "exitCode": "exit {code}",
+    "commentPlaceholder": "Comment (optional)",
+    "approve": "Approve",
+    "reject": "Reject",
+    "decidedBy": "Decided by",
+    "artifacts": "Artifacts",
+    "downloadArtifact": "Download {name}.tar.gz",
+    "artifactDownloadFailed": "Artifact download failed ({status})",
+    "logs": "Logs",
+    "allSteps": "All Steps",
+    "lines": "{count} lines",
+    "wrap": "⤶ Wrap",
+    "wrapTitle": "Wrap long lines",
+    "searchPlaceholder": "Search logs…",
+    "prevMatch": "Previous match (Shift+Enter)",
+    "nextMatch": "Next match (Enter)",
+    "latest": "↓ Latest",
+    "latestTitle": "Jump to the newest log line and resume auto-follow",
+    "following": "Following",
+    "logLoading": "Loading…",
+    "noLogLines": "No log lines for this selection.",
+    "waitingForLogs": "Waiting for logs…"
   }
 }

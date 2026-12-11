@@ -39,4 +39,5 @@ it('requiresText keeps the permission and job name verbatim in ja', async () => 
   expect(text).toContain('a/b');
   expect(text).not.toBe('requires run.trigger on a/b');
   expect(requiresText('secret.write')).toContain('secret.write');
+  locale.set('en');
 });

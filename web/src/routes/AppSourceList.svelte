@@ -4,7 +4,7 @@
   import { apiFetch, grants } from '../lib/api.js';
   import { allows } from '../lib/authz.js';
   import { fmtRelative } from '../lib/utils.js';
-  import { locale, t, translate } from '../lib/i18n.js';
+  import { locale, t } from '../lib/i18n.js';
 
   // The API never returns credentials, but strip any userinfo defensively so a
   // credential-bearing URL (or error text) can never be rendered.
@@ -12,6 +12,9 @@
   const safeText = (t) => (t || '').replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)[^/@\s]+@/g, '$1***@');
 
   let sources = [], loading = true, error = '';
+  // Sync outcome kept as data (source name, server text, fallback key) so the
+  // message follows a language switch.
+  let syncErr = null;
   let syncing = {};
   // Sync is a global-only permission: hidden, not disabled, without it.
   $: canSync = allows($grants, 'appsource.write');
@@ -20,7 +23,7 @@
   const TIMEOUT_MS = 60000;
 
   async function load() {
-    loading = true; error = '';
+    loading = true; error = ''; syncErr = null;
     try { sources = await apiFetch('/api/v1/appsources'); }
     catch (e) { error = e.message; }
     finally { loading = false; }
@@ -28,7 +31,7 @@
 
   async function sync(name) {
     syncing = { ...syncing, [name]: true };
-    error = '';
+    error = ''; syncErr = null;
     try {
       await apiFetch(`/api/v1/appsources/${name}/sync`, { method: 'POST' });
       const started = Date.now();
@@ -41,9 +44,9 @@
       }
       const s = sources.find((x) => x.name === name);
       if (s && s.syncStatus === 'Failed') {
-        error = `${name}: ${s.lastError || translate('appSources.syncFailed')}`;
+        syncErr = { name, text: s.lastError, key: 'appSources.syncFailed' };
       } else if (s && s.syncStatus === 'Syncing') {
-        error = `${name}: ${translate('appSources.syncTimeout')}`;
+        syncErr = { name, text: '', key: 'appSources.syncTimeout' };
       }
     } catch (e) { error = e.message; }
     finally { syncing = { ...syncing, [name]: false }; }
@@ -55,7 +58,8 @@
 <div class="container">
   <AuthSetup />
   <h1>{$t('appSources.title')}</h1>
-  {#if error}<div class="error" style="margin-bottom:0.75rem">{error}</div>{/if}
+  {#if error}<div class="error" style="margin-bottom:0.75rem">{error}</div>
+  {:else if syncErr}<div class="error" style="margin-bottom:0.75rem">{syncErr.name}: {syncErr.text || $t(syncErr.key)}</div>{/if}
   {#if loading}<div class="loading">{$t('common.loading')}</div>
   {:else if !sources.length}<div class="empty">{$t('appSources.empty')}</div>
   {:else}

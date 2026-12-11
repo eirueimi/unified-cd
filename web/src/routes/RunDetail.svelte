@@ -6,7 +6,7 @@
   import { apiFetch, token, serverURL, stderrPlain, grants, ApiError } from "../lib/api.js";
   import { allows, requiresText } from "../lib/authz.js";
   import { statusBadge, statusLabel, fmtTime, collapseCarriageReturns } from "../lib/utils.js";
-  import { locale } from '../lib/i18n.js';
+  import { locale, t } from '../lib/i18n.js';
 
   export let params;
   $: runID = params.id;
@@ -151,11 +151,11 @@
         .sort(([a], [b]) => a - b)
         .map(([stageIndex, stageSteps]) => ({ stageIndex, steps: stageSteps }));
     };
-    const out = [{ section: "main", label: "Steps", groups: group(bySection.main) }];
+    const out = [{ section: "main", labelKey: "runDetail.sections.steps", groups: group(bySection.main) }];
     if (bySection.finally.length)
-      out.push({ section: "finally", label: "Finally", groups: group(bySection.finally) });
+      out.push({ section: "finally", labelKey: "runDetail.sections.finally", groups: group(bySection.finally) });
     if (bySection.sidecars.length)
-      out.push({ section: "sidecars", label: "Sidecars", groups: [{ stageIndex: 0, steps: bySection.sidecars }] });
+      out.push({ section: "sidecars", labelKey: "runDetail.sections.sidecars", groups: [{ stageIndex: 0, steps: bySection.sidecars }] });
     return out;
   })();
 
@@ -633,9 +633,9 @@
   // per-line variant tag), so when multiple rows share `idx` we just take the
   // first one for the label rather than trying to represent every variant.
   $: stepName = (idx) => {
-    if (idx === -1) return "System";
+    if (idx === -1) return $t("runDetail.systemLabel");
     const s = steps.find((s) => s.index === idx);
-    return s ? s.name : "step " + idx;
+    return s ? s.name : $t("runDetail.stepN", { index: idx });
   };
   // Sidecar rows carry their own running/exited status (not one of the run
   // step statuses statusBadge() understands), so map it to the existing
@@ -647,9 +647,13 @@
     if (s.status === "exited") return s.exitCode ? "dot-danger" : "dot-muted";
     return "dot-success"; // "running" / "Running"
   }
-  function sidecarStatusLabel(s) {
-    if (s.status !== "exited") return "running";
-    return s.exitCode == null ? "exited" : `exited ${s.exitCode}`;
+  // Returns a key + params so the markup renders it with $t and follows a
+  // language switch.
+  function sidecarStatusMsg(s) {
+    if (s.status !== "exited") return { key: "runDetail.sidecar.running" };
+    return s.exitCode == null
+      ? { key: "runDetail.sidecar.exited" }
+      : { key: "runDetail.sidecar.exitedCode", params: { code: s.exitCode } };
   }
   function stepDuration(s) {
     if (!s.startedAt) return "";
@@ -665,6 +669,9 @@
   // A 404 from the main load means the run is missing or hidden from the
   // caller; the two are deliberately indistinguishable.
   let notFound = false;
+  // A client-produced error message (key + params), rendered with $t so it
+  // follows a language switch. Server messages stay in `error` verbatim.
+  let errorMsg = null;
   // Per-job controls are disabled (not hidden) when the caller lacks the
   // permission on the run's job; the server still decides.
   $: canCancel = allows($grants, "run.cancel", run?.jobName);
@@ -737,7 +744,7 @@
         { credentials: "include", headers },
       );
       if (!resp.ok) {
-        error = "Artifact download failed (" + resp.status + ")";
+        errorMsg = { key: "runDetail.artifactDownloadFailed", params: { status: resp.status } };
         return;
       }
       const contentType = (resp.headers && resp.headers.get("Content-Type")) || "";
@@ -1244,56 +1251,57 @@
   <AuthSetup />
   <div style="display:flex;align-items:center;gap:1rem;margin-bottom:1rem">
     {#if run}<a href="#/jobs/{encodeURIComponent(run.jobName)}">← {run.jobName}</a>{/if}
-    <h1>Run Detail</h1>
+    <h1>{$t("runDetail.title")}</h1>
     {#if run && ["Running", "Queued", "Pending"].includes(run.status)}
-      <button class="btn btn-danger" disabled={!canCancel} title={canCancel ? "" : requiresText("run.cancel", run.jobName)} on:click={cancelRun}>Cancel</button>
+      <button class="btn btn-danger" disabled={!canCancel} title={canCancel ? "" : requiresText("run.cancel", run.jobName)} on:click={cancelRun}>{$t("common.cancel")}</button>
     {/if}
     {#if run && ["Succeeded", "Failed", "Cancelled"].includes(run.status)}
-      <button class="btn" disabled={!canRerun} title={canRerun ? "" : requiresText("run.trigger", run.jobName)} on:click={rebuild}>↺ Rerun</button>
-      <button class="btn" disabled={!canRerun} title={canRerun ? "Open the run form prefilled with this run's parameters" : requiresText("run.trigger", run.jobName)} on:click={editAndRerun}>✎ Edit &amp; rerun</button>
+      <button class="btn" disabled={!canRerun} title={canRerun ? "" : requiresText("run.trigger", run.jobName)} on:click={rebuild}>{$t("runDetail.rerun")}</button>
+      <button class="btn" disabled={!canRerun} title={canRerun ? $t("runDetail.editRerunTitle") : requiresText("run.trigger", run.jobName)} on:click={editAndRerun}>{$t("runDetail.editRerun")}</button>
     {/if}
   </div>
   <div style="border-bottom:1px solid var(--border);margin-bottom:1.5rem">
-    <a href="#/runs/{runID}" class="tab-link tab-active">Logs</a>
-    <a href="#/runs/{runID}/yaml" class="tab-link">YAML</a>
+    <a href="#/runs/{runID}" class="tab-link tab-active">{$t("runDetail.tabLogs")}</a>
+    <a href="#/runs/{runID}/yaml" class="tab-link">{$t("common.yaml")}</a>
   </div>
-  {#if loading}<div class="loading">Loading...</div>
-  {:else if notFound}<div class="error">Run not found</div>
+  {#if loading}<div class="loading">{$t("common.loading")}</div>
+  {:else if notFound}<div class="error">{$t("runDetail.notFound")}</div>
   {:else if error}<div class="error">{error}</div>
+  {:else if errorMsg}<div class="error">{$t(errorMsg.key, errorMsg.params)}</div>
   {:else if run}
     {#if run.calledBy}
       <div class="called-by meta" style="margin-bottom:0.75rem">
-        Called by <a href="#/runs/{run.calledBy.parentRunId}" title="Caller step: {run.calledBy.stepName}">{run.calledBy.parentJobName} ↗</a>
+        {$t("runDetail.calledBy")} <a href="#/runs/{run.calledBy.parentRunId}" title={$t("runDetail.callerStep", { step: run.calledBy.stepName })}>{run.calledBy.parentJobName} ↗</a>
       </div>
     {/if}
     <div class="card grid-2" style="margin-bottom:1rem">
       {#if run.displayName}
         <div class="run-display-name" style="grid-column:1/-1">
-          <div class="meta">Name</div>
+          <div class="meta">{$t("common.name")}</div>
           <div>{run.displayName}</div>
         </div>
       {/if}
       <div>
-        <div class="meta">Status</div>
+        <div class="meta">{$t("common.status")}</div>
         <span class={statusBadge(run.status)}>{statusLabel(run.status, $locale)}</span>
       </div>
       <div>
-        <div class="meta">Triggered by</div>
+        <div class="meta">{$t("runDetail.triggeredBy")}</div>
         <div>{run.triggeredBy}</div>
       </div>
       {#if run.claimedBy}
         <div class="run-agent">
-          <div class="meta">Agent</div>
+          <div class="meta">{$t("common.agent")}</div>
           <div><a href="#/agents/{run.claimedBy}">{run.claimedBy} ↗</a></div>
         </div>
       {/if}
       <div>
-        <div class="meta">Created</div>
+        <div class="meta">{$t("common.created")}</div>
         <div>{fmtTime(run.createdAt, $locale)}</div>
       </div>
       {#if run.params && Object.keys(run.params).length}
         <div style="grid-column:1/-1">
-          <div class="meta" style="margin-bottom:0.35rem">Params</div>
+          <div class="meta" style="margin-bottom:0.35rem">{$t("runDetail.params")}</div>
           <div class="params-grid">
             {#each Object.entries(run.params) as [k, v]}
               <span class="param-k">{k}</span>
@@ -1305,7 +1313,7 @@
     </div>
     {#if steps.length}
       {#each stepSections as sec (sec.section)}
-        <h2 style="margin-bottom:0.5rem">{sec.label}</h2>
+        <h2 style="margin-bottom:0.5rem">{$t(sec.labelKey)}</h2>
         <div class="step-list">
           {#if sec.section === "sidecars"}
             {#each sec.groups[0].steps as s (s.index)}
@@ -1321,7 +1329,8 @@
                 {/if}
                 <span class="step-name">{s.name}</span>
                 {#if s.status}
-                  <span class="step-exit meta">{sidecarStatusLabel(s)}</span>
+                  {@const sm = sidecarStatusMsg(s)}
+                  <span class="step-exit meta">{$t(sm.key, sm.params)}</span>
                 {/if}
               </div>
             {/each}
@@ -1345,7 +1354,7 @@
                   selectedStep = null;
                 })()}
               >
-                <span class="parallel-label">parallel</span>
+                <span class="parallel-label">{$t("runDetail.parallel")}</span>
                 <span class="meta" style="font-size:0.75rem">
                   {group.steps.map(s => s.name).join(' · ')}
                 </span>
@@ -1361,12 +1370,12 @@
                 >
                   <span class={statusBadge(s.status)}>{statusLabel(s.status, $locale)}</span>
                   <span class="step-name">{s.name}</span>
-                  {#if s.kind}<span class="step-kind meta">[{s.kind}]{#if s.matrix} matrix{/if}</span>{/if}
+                  {#if s.kind}<span class="step-kind meta">[{s.kind}]{#if s.matrix} {$t("runDetail.matrix")}{/if}</span>{/if}
                   {#if s.childRunId}
-                    <a class="call-link" href="#/runs/{s.childRunId}" title="Called job run">{s.callJobName || 'child run'} ↗</a>
+                    <a class="call-link" href="#/runs/{s.childRunId}" title={$t("runDetail.calledJobRun")}>{s.callJobName || $t("runDetail.childRun")} ↗</a>
                   {/if}
                   <span class="step-duration">{stepDuration(s)}</span>
-                  {#if s.exitCode != null}<span class="step-exit">exit {s.exitCode}</span>{/if}
+                  {#if s.exitCode != null}<span class="step-exit">{$t("runDetail.exitCode", { code: s.exitCode })}</span>{/if}
                 </div>
                 {#if s.status === 'WaitingApproval'}
                   <div class="approval-panel">
@@ -1375,7 +1384,7 @@
                     {/if}
                     <textarea
                       class="approval-comment"
-                      placeholder="Comment (optional)"
+                      placeholder={$t("runDetail.commentPlaceholder")}
                       bind:value={approvalComments[s.index]}
                     ></textarea>
                     <div class="approval-actions">
@@ -1383,17 +1392,17 @@
                         class="btn btn-success"
                         disabled={!canApprove} title={canApprove ? "" : requiresText("run.approve", run?.jobName)}
                         on:click|stopPropagation={() => decideApproval(s.index, 'approve', approvalComments[s.index])}
-                      >Approve</button>
+                      >{$t("runDetail.approve")}</button>
                       <button
                         class="btn btn-danger"
                         disabled={!canApprove} title={canApprove ? "" : requiresText("run.approve", run?.jobName)}
                         on:click|stopPropagation={() => decideApproval(s.index, 'reject', approvalComments[s.index])}
-                      >Reject</button>
+                      >{$t("runDetail.reject")}</button>
                     </div>
                   </div>
                 {:else if approval?.decidedBy}
                   <div class="approval-decision">
-                    Decided by <strong>{approval.decidedBy}</strong>
+                    {$t("runDetail.decidedBy")} <strong>{approval.decidedBy}</strong>
                     {#if approval.comment} — {approval.comment}{/if}
                   </div>
                 {/if}
@@ -1411,12 +1420,12 @@
               >
                 <span class={statusBadge(s0.status)}>{statusLabel(s0.status, $locale)}</span>
                 <span class="step-name">{s0.name}</span>
-                {#if s0.kind}<span class="step-kind meta">[{s0.kind}]{#if s0.matrix} matrix{/if}</span>{/if}
+                {#if s0.kind}<span class="step-kind meta">[{s0.kind}]{#if s0.matrix} {$t("runDetail.matrix")}{/if}</span>{/if}
                 {#if s0.childRunId}
-                  <a class="call-link" href="#/runs/{s0.childRunId}" title="Called job run">{s0.callJobName || 'child run'} ↗</a>
+                  <a class="call-link" href="#/runs/{s0.childRunId}" title={$t("runDetail.calledJobRun")}>{s0.callJobName || $t("runDetail.childRun")} ↗</a>
                 {/if}
                 <span class="step-duration">{stepDuration(s0)}</span>
-                {#if s0.exitCode != null}<span class="step-exit">exit {s0.exitCode}</span>{/if}
+                {#if s0.exitCode != null}<span class="step-exit">{$t("runDetail.exitCode", { code: s0.exitCode })}</span>{/if}
               </div>
               {#if s0.status === 'WaitingApproval'}
                 <div class="approval-panel">
@@ -1425,7 +1434,7 @@
                   {/if}
                   <textarea
                     class="approval-comment"
-                    placeholder="Comment (optional)"
+                    placeholder={$t("runDetail.commentPlaceholder")}
                     bind:value={approvalComments[s0.index]}
                   ></textarea>
                   <div class="approval-actions">
@@ -1433,17 +1442,17 @@
                       class="btn btn-success"
                       disabled={!canApprove} title={canApprove ? "" : requiresText("run.approve", run?.jobName)}
                       on:click|stopPropagation={() => decideApproval(s0.index, 'approve', approvalComments[s0.index])}
-                    >Approve</button>
+                    >{$t("runDetail.approve")}</button>
                     <button
                       class="btn btn-danger"
                       disabled={!canApprove} title={canApprove ? "" : requiresText("run.approve", run?.jobName)}
                       on:click|stopPropagation={() => decideApproval(s0.index, 'reject', approvalComments[s0.index])}
-                    >Reject</button>
+                    >{$t("runDetail.reject")}</button>
                   </div>
                 </div>
               {:else if approval0?.decidedBy}
                 <div class="approval-decision">
-                  Decided by <strong>{approval0.decidedBy}</strong>
+                  {$t("runDetail.decidedBy")} <strong>{approval0.decidedBy}</strong>
                   {#if approval0.comment} — {approval0.comment}{/if}
                 </div>
               {/if}
@@ -1455,20 +1464,20 @@
     {/if}
     {#if artifacts.length}
       <div class="artifacts">
-        <h2 style="margin-bottom:0.5rem">Artifacts</h2>
+        <h2 style="margin-bottom:0.5rem">{$t("runDetail.artifacts")}</h2>
         <div class="artifact-list">
           {#each artifacts as a (a.name)}
             <button
               class="btn artifact-item"
               on:click={() => downloadArtifact(a.name)}
-              title="Download {a.name}.tar.gz"
+              title={$t("runDetail.downloadArtifact", { name: a.name })}
             >⬇ {a.name}<span class="meta artifact-ext">.tar.gz</span></button>
           {/each}
         </div>
       </div>
     {/if}
     <div class="log-header">
-      <h2>Logs</h2>
+      <h2>{$t("runDetail.logs")}</h2>
       {#if selectedStep !== null}
         <span class="meta" style="font-size:0.8rem"
           >— {stepName(selectedStep)}</span
@@ -1476,26 +1485,26 @@
         <button
           class="btn"
           style="padding:0.2rem 0.5rem;font-size:0.75rem"
-          on:click={() => (selectedStep = null)}>All Steps</button
+          on:click={() => (selectedStep = null)}>{$t("runDetail.allSteps")}</button
         >
       {/if}
       {#if logTotal}
         <span class="meta" style="font-size:0.75rem"
-          >{logTotal.toLocaleString()} lines</span
+          >{$t("runDetail.lines", { count: logTotal.toLocaleString() })}</span
         >
       {/if}
       <button
         class="btn log-wrap-btn"
         class:active={logWrap}
-        title="Wrap long lines"
+        title={$t("runDetail.wrapTitle")}
         aria-pressed={logWrap}
-        on:click={() => (logWrap = !logWrap)}>⤶ Wrap</button
+        on:click={() => (logWrap = !logWrap)}>{$t("runDetail.wrap")}</button
       >
       <div class="log-search">
         <input
           class="log-search-input"
           type="search"
-          placeholder="Search logs…"
+          placeholder={$t("runDetail.searchPlaceholder")}
           bind:value={logQuery}
           on:keydown={onSearchKey}
         />
@@ -1507,13 +1516,13 @@
           >
           <button
             class="btn log-search-btn"
-            title="Previous match (Shift+Enter)"
+            title={$t("runDetail.prevMatch")}
             on:click={() => gotoMatch(logMatchPos - 1)}
             disabled={!logMatches.length}>‹</button
           >
           <button
             class="btn log-search-btn"
-            title="Next match (Enter)"
+            title={$t("runDetail.nextMatch")}
             on:click={() => gotoMatch(logMatchPos + 1)}
             disabled={!logMatches.length}>›</button
           >
@@ -1522,12 +1531,12 @@
       {#if logTotal > 0 && !logStick}
         <button
           class="btn log-follow-btn"
-          title="Jump to the newest log line and resume auto-follow"
-          on:click={jumpToLatest}>↓ Latest</button
+          title={$t("runDetail.latestTitle")}
+          on:click={jumpToLatest}>{$t("runDetail.latest")}</button
         >
       {/if}
       <span class="meta log-sse" class:following={logStick} style="font-size:0.75rem"
-        >{logStick ? "Following" : "SSE"}</span
+        >{logStick ? $t("runDetail.following") : "SSE"}</span
       >
     </div>
     <div
@@ -1538,13 +1547,13 @@
     >
       {#if !visibleLogs.length}
         {#if windowLoading}
-          <span style="color:var(--text-muted)">Loading…</span>
+          <span style="color:var(--text-muted)">{$t("runDetail.logLoading")}</span>
         {:else if selectedStep !== null || selectedParallelGroup !== null}
-          <span style="color:var(--text-muted)">No log lines for this selection.</span>
+          <span style="color:var(--text-muted)">{$t("runDetail.noLogLines")}</span>
         {:else if logTotal === 0}
-          <span style="color:var(--text-muted)">Waiting for logs…</span>
+          <span style="color:var(--text-muted)">{$t("runDetail.waitingForLogs")}</span>
         {:else}
-          <span style="color:var(--text-muted)">Loading…</span>
+          <span style="color:var(--text-muted)">{$t("runDetail.logLoading")}</span>
         {/if}
       {:else}
         <div style="height:{logTopPad}px" aria-hidden="true"></div>

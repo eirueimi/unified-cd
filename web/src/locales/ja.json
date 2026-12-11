@@ -165,18 +165,18 @@
     "enable": "有効化",
     "disable": "無効化",
     "deleteLabel": "{name}を削除",
-    "confirmDelete": "アカウント {name} を削除しますか?\n\nこのアカウントのPATとセッションも一緒に削除されます。削除したアカウントはブロックされません。本人は新しいアカウントとして再度サインインできます。アクセスを止めたい場合は、削除せずにアカウントを無効のままにしてください。"
+    "confirmDelete": "アカウント{name}を削除しますか?\n\nこのアカウントのPATとセッションも一緒に削除されます。削除したアカウントはブロックされません。本人は新しいアカウントとして再度サインインできます。アクセスを止めたい場合は、削除せずにアカウントを無効にしておいてください。"
   },
   "volumes": {
     "title": "ボリューム",
     "empty": "宣言されたボリュームはまだありません。",
     "selector": "セレクター",
-    "reclaim": "回収",
+    "reclaim": "回収ポリシー",
     "totalUsed": "合計使用量",
     "largest": "最大",
     "agentsError": "エージェントを読み込めませんでした: {error}",
     "measuredOf": "({asked}件中{measured}件を計測済み)",
-    "toggleAgents": "{name} のエージェントを開閉",
+    "toggleAgents": "{name}のエージェントを開閉",
     "noneAsked": "このボリュームのプロビジョニングを依頼されたエージェントはありません。"
   },
   "tokenList": {
@@ -215,7 +215,57 @@
     "overSize": "使用量が宣言サイズを超えています"
   },
   "authz": {
-    "requires": "{permission} が必要です",
-    "requiresOn": "{job} に対する {permission} が必要です"
+    "requires": "{permission}が必要です",
+    "requiresOn": "{job}に対する{permission}が必要です"
+  },
+  "runDetail": {
+    "title": "実行の詳細",
+    "rerun": "↺ 再実行",
+    "editRerun": "✎ 編集して再実行",
+    "editRerunTitle": "この実行のパラメーターを入力済みにした実行フォームを開きます",
+    "tabLogs": "ログ",
+    "notFound": "実行が見つかりません",
+    "calledBy": "呼び出し元",
+    "callerStep": "呼び出したステップ: {step}",
+    "triggeredBy": "実行者",
+    "params": "パラメーター",
+    "sections": {
+      "steps": "ステップ",
+      "finally": "後処理",
+      "sidecars": "サイドカー"
+    },
+    "sidecar": {
+      "running": "実行中",
+      "exited": "終了",
+      "exitedCode": "終了 {code}"
+    },
+    "systemLabel": "システム",
+    "stepN": "ステップ {index}",
+    "parallel": "並列",
+    "matrix": "マトリックス",
+    "calledJobRun": "呼び出されたジョブの実行",
+    "childRun": "子の実行",
+    "exitCode": "終了コード {code}",
+    "commentPlaceholder": "コメント(任意)",
+    "approve": "承認",
+    "reject": "却下",
+    "decidedBy": "決定者",
+    "artifacts": "成果物",
+    "downloadArtifact": "{name}.tar.gz をダウンロード",
+    "artifactDownloadFailed": "成果物のダウンロードに失敗しました({status})",
+    "logs": "ログ",
+    "allSteps": "すべてのステップ",
+    "lines": "{count}行",
+    "wrap": "⤶ 折り返し",
+    "wrapTitle": "長い行を折り返す",
+    "searchPlaceholder": "ログを検索…",
+    "prevMatch": "前の一致(Shift+Enter)",
+    "nextMatch": "次の一致(Enter)",
+    "latest": "↓ 最新へ",
+    "latestTitle": "最新のログ行へ移動し、自動追従を再開します",
+    "following": "追従中",
+    "logLoading": "読み込み中…",
+    "noLogLines": "この選択範囲のログ行はありません。",
+    "waitingForLogs": "ログを待っています…"
   }
 }
