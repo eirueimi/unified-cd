@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +38,37 @@ func isTerminalRunStatus(s api.RunStatus) bool {
 // to own its own unexported cancelPollInterval before this loop was shared —
 // can shorten it instead of waiting through a real 5s tick.
 var CancelPollInterval = 5 * time.Second
+
+// now is the clock the run-start record reads. It is a var so tests can
+// control the job deadline without sleeping; nothing else uses it.
+var now = time.Now
+
+// errJournalStopped is returned by step runners once the run journal stopped
+// (ownership lost or the agent's lifecycle ended): the step did not run and the
+// outcome belongs to the agent that takes the run over.
+var errJournalStopped = errors.New("run journal stopped")
+
+// runStart is the journal record "run/start": when the run started and the
+// absolute job deadline derived from spec.timeoutMinutes (nil: no timeout).
+type runStart struct {
+	StartedAt   time.Time  `json:"startedAt"`
+	JobDeadline *time.Time `json:"jobDeadline"`
+}
+
+// runCancel is the journal record "run/cancel": who ended the run, "master"
+// (cancelled) or "reaped" (terminal out of band).
+type runCancel struct {
+	By string `json:"by"`
+}
+
+// ifOutcome is the journaled result of one step's if: evaluation. Err is the
+// evaluation error (the step then fails closed); Warnings are the diagnostics
+// the evaluation produced.
+type ifOutcome struct {
+	Run      bool     `json:"run"`
+	Err      string   `json:"err"`
+	Warnings []string `json:"warnings"`
+}
 
 // DefaultFinallyBudget is the fallback ceiling on each of RunClaim's
 // post-DAG cleanup phases: the `finally:` pipeline itself, each of the two
@@ -210,12 +242,90 @@ var retrySleep = func(ctx context.Context, d time.Duration) error {
 // the claim pod that backs its default and container: steps, while a native
 // claim runs default steps as host processes).
 func RunClaim(ctx context.Context, client *Client, agentID string, c api.ClaimResponse, b ExecBackend) {
+	RunClaimDurable(ctx, client, agentID, c, b, nil)
+}
+
+// RunClaimDurable is RunClaim with a run journal. Every non-deterministic
+// decision made here (run start and job deadline, matrix expansion, if:
+// evaluation, cancellation observed) is recorded, and a replaying agent applies
+// the recorded value instead of deciding again. A nil journal (host agents)
+// makes every journal call a no-op and the behaviour identical to RunClaim.
+//
+// When the journal stops (ownership lost, or the agent's lifecycle ended) the
+// run is left alone for its new owner: nothing is finished, drained or torn
+// down, and no further step starts.
+func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.ClaimResponse, b ExecBackend, j *Journal) {
 	slog.Info("running", "runId", c.RunID, "job", c.JobName)
 
-	// Apply job-level timeout to the context if one is configured
-	if c.TimeoutMinutes > 0 {
+	// Snapshotted here for the same reason as pollInterval below: read package
+	// state once, on RunClaim's own goroutine.
+	phaseBudget := finallyBudget()
+
+	// teardown releases scopes, sidecar pump and claim pod. It is deferred
+	// further down, once the masker is installed, and called directly when the
+	// run cannot start.
+	teardown := func() {
+		// A stopped journal means another agent owns the run, or this agent is
+		// going away and leaves the run for takeover: it must not delete the
+		// pod or scopes the run depends on.
+		if j.Stopped() {
+			return
+		}
+		// Bounded, like every other post-DAG phase — see DefaultFinallyBudget
+		// for the one-sentence rule (every phase that EXECUTES something has a
+		// ceiling; only the controller report does not, see finishCtx below).
+		// Scope/pod teardown executes container-runtime and Kubernetes API
+		// calls and can wedge exactly as a cleanup hook can, and it runs on
+		// context.WithoutCancel for the same reason, so it inherited the same
+		// unboundedness.
+		//
+		// Unlike the other phases this one is NOT recorded into the run's log:
+		// it runs after FinishRun has already made the run terminal, and what
+		// leaks when it is cut short (a scope container, a claim pod) is a
+		// property of the agent host, not of the job's result — the operator
+		// who can act on it is reading the agent's log, not the run's.
+		scopeCtx, cancelScopes := context.WithTimeout(context.WithoutCancel(ctx), phaseBudget)
+		defer cancelScopes()
+		b.CloseScopes(scopeCtx)
+		if errors.Is(scopeCtx.Err(), context.DeadlineExceeded) {
+			slog.Warn("scope/pod teardown truncated by its finallyTimeout budget; containers or a claim pod may have leaked",
+				"runId", c.RunID, "budget", phaseBudget)
+		}
+	}
+
+	// Run start and the absolute job deadline are recorded once: a replaying
+	// agent keeps the original deadline instead of granting the job a fresh
+	// timeout.
+	start, startErr := JournalRecord(ctx, j, "run/start", "run", func() runStart {
+		t0 := now()
+		rs := runStart{StartedAt: t0.UTC()}
+		if c.TimeoutMinutes > 0 {
+			d := t0.Add(time.Duration(c.TimeoutMinutes * float64(time.Minute)))
+			rs.JobDeadline = &d
+		}
+		return rs
+	})
+	if startErr != nil {
+		if errors.Is(startErr, ErrRunTakenOver) || errors.Is(startErr, ErrJournalAbandoned) {
+			return
+		}
+		reason := fmt.Sprintf("record run start for run %s: %v", c.RunID, startErr)
+		slog.Error(reason, "runId", c.RunID)
+		failCtx := context.WithoutCancel(ctx)
+		_ = client.AppendLogBulk(failCtx, agentID, c.RunID, -1, []api.LogAppendRequest{{
+			RunID: c.RunID, StepIndex: -1, Stream: "stderr", Timestamp: time.Now().UTC(), Line: reason,
+		}})
+		teardown()
+		retryUntilSuccess(failCtx, func(callCtx context.Context) error {
+			return client.FinishRun(callCtx, agentID, c.RunID, api.RunFailed)
+		})
+		return
+	}
+
+	// Apply the job-level timeout to the context if one is configured.
+	if start.JobDeadline != nil {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, time.Duration(c.TimeoutMinutes*float64(time.Minute)))
+		ctx, cancel = context.WithDeadline(ctx, *start.JobDeadline)
 		defer cancel()
 	}
 
@@ -235,6 +345,21 @@ func RunClaim(ctx context.Context, client *Client, agentID string, c api.ClaimRe
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
+	// A stopped journal ends the run's work at once: no step may keep running
+	// for a run another agent now drives.
+	j.OnStop(cancelRun)
+	// A cancellation a previous owner already observed applies at once.
+	if raw, ok := j.Lookup("run/cancel"); ok {
+		var rc runCancel
+		if json.Unmarshal(raw, &rc) == nil {
+			if rc.By == "master" {
+				cancelledByMaster.Store(true)
+			} else {
+				reapedByMaster.Store(true)
+			}
+			cancelRun()
+		}
+	}
 
 	// The cancel poller lives for the duration of the claim. Two things matter
 	// for its lifecycle — the second is what keeps `go test -race` honest:
@@ -249,9 +374,6 @@ func RunClaim(ctx context.Context, client *Client, agentID string, c api.ClaimRe
 	//     Cleanup). It would also outlive the httptest server a test closes on
 	//     teardown. Cancel first, then wait.
 	pollInterval := CancelPollInterval
-	// Snapshotted here for the same reason as pollInterval (see above): read
-	// package state once, on RunClaim's own goroutine.
-	phaseBudget := finallyBudget()
 	var pollerWG sync.WaitGroup
 	defer func() {
 		cancelRun()
@@ -273,8 +395,25 @@ func RunClaim(ctx context.Context, client *Client, agentID string, c api.ClaimRe
 					slog.Warn("cancel poller: get run failed", "runID", c.RunID, "error", err)
 					continue
 				}
+				if j.Enabled() && (run.ClaimedBy != agentID || run.ClaimEpoch != j.Epoch()) {
+					slog.Warn("run is owned by another agent; stopping", "runID", c.RunID,
+						"claimedBy", run.ClaimedBy, "claimEpoch", run.ClaimEpoch, "epoch", j.Epoch())
+					j.MarkLost()
+					return
+				}
 				if isTerminalRunStatus(run.Status) {
+					by := "reaped"
 					if run.Status == api.RunCancelled {
+						by = "master"
+					}
+					// Recorded before it takes effect, so a replay sees the same
+					// cancellation. A finalized run has no journal left (the
+					// record is then a no-op).
+					if _, err := JournalRecord(context.WithoutCancel(runCtx), j, "run/cancel", "run",
+						func() runCancel { return runCancel{By: by} }); err != nil {
+						slog.Warn("record run cancellation failed", "runID", c.RunID, "error", err)
+					}
+					if by == "master" {
 						slog.Info("received cancellation signal from master; interrupting run", "runID", c.RunID)
 						cancelledByMaster.Store(true)
 					} else {
@@ -291,7 +430,7 @@ func RunClaim(ctx context.Context, client *Client, agentID string, c api.ClaimRe
 	// Run metadata exposed to steps as UNIFIED_RUN_*/UNIFIED_JOB_*/UNIFIED_STEP_*
 	// env vars and the .Run/.Job/.Step/.Agent template roots. startedAt is when
 	// this agent began the claim, not when the controller created the run.
-	startedAt := time.Now().UTC()
+	startedAt := start.StartedAt
 	meta := newRunMeta(c, agentID, startedAt)
 	metaRun, metaJob, metaAgent := meta.templateData(dsl.CurrentStepData{}, nil)
 
@@ -315,34 +454,16 @@ func RunClaim(ctx context.Context, client *Client, agentID string, c api.ClaimRe
 	// early is free today; the point is that ANY future early-return between
 	// here and the pump's start can no longer skip teardown and leak the
 	// pump's subprocesses/goroutines.
-	defer func() {
-		// Bounded, like every other post-DAG phase — see DefaultFinallyBudget
-		// for the one-sentence rule (every phase that EXECUTES something has a
-		// ceiling; only the controller report does not, see finishCtx below).
-		// Scope/pod teardown executes container-runtime and Kubernetes API
-		// calls and can wedge exactly as a cleanup hook can, and it runs on
-		// context.WithoutCancel for the same reason, so it inherited the same
-		// unboundedness.
-		//
-		// Unlike the other phases this one is NOT recorded into the run's log:
-		// it runs after FinishRun has already made the run terminal, and what
-		// leaks when it is cut short (a scope container, a claim pod) is a
-		// property of the agent host, not of the job's result — the operator
-		// who can act on it is reading the agent's log, not the run's.
-		scopeCtx, cancelScopes := context.WithTimeout(context.WithoutCancel(ctx), phaseBudget)
-		defer cancelScopes()
-		b.CloseScopes(scopeCtx)
-		if errors.Is(scopeCtx.Err(), context.DeadlineExceeded) {
-			slog.Warn("scope/pod teardown truncated by its finallyTimeout budget; containers or a claim pod may have leaked",
-				"runId", c.RunID, "budget", phaseBudget)
-		}
-	}()
+	defer teardown()
 
 	// Fetch the secrets needed for this Run and build the masker
 	var masker *secrets.Masker
 	if len(c.SecretsNeeded) > 0 {
 		secretValues, err := fetchSecretsWithRetry(ctx, client, agentID, c.RunID, c.SecretsNeeded)
 		if err != nil {
+			if j.Stopped() {
+				return
+			}
 			// Continuing with an empty map would run every step as though its
 			// secrets were configured but empty — e.g. `curl -H "Authorization:
 			// Bearer $TOKEN"` with no token — which either fails confusingly or
@@ -536,6 +657,34 @@ func RunClaim(ctx context.Context, client *Client, agentID string, c api.ClaimRe
 
 	getData := func() dsl.TemplateData { return sctx.snapshot() }
 
+	// failForJournal fails the run for a journal problem that is not a stop: a
+	// controller rejection (4xx other than ownership loss) or a decision the
+	// journal cannot replay. It runs at most once, tells the run's own log why,
+	// marks the run failed and interrupts what is still running; the usual
+	// cleanup phases then run and the run finishes Failed.
+	var journalFailOnce sync.Once
+	failForJournal := func(err error) {
+		journalFailOnce.Do(func() {
+			reason := fmt.Sprintf("run journal failure: %v", err)
+			slog.Error(reason, "runId", c.RunID)
+			_ = client.AppendLogBulk(context.WithoutCancel(ctx), agentID, c.RunID, -1, []api.LogAppendRequest{{
+				RunID: c.RunID, StepIndex: -1, Stream: "stderr", Timestamp: time.Now().UTC(), Line: masker.Mask(reason),
+			}})
+			anyStepFailed.Store(true)
+			cancelRun()
+		})
+	}
+	// journalFailure maps an error from a journaled call to the step runner's
+	// return value: a stopped journal ends the step quietly, anything else
+	// fails the run.
+	journalFailure := func(err error) error {
+		if errors.Is(err, ErrRunTakenOver) || errors.Is(err, ErrJournalAbandoned) {
+			return errJournalStopped
+		}
+		failForJournal(err)
+		return err
+	}
+
 	// makeStepRunner builds the per-step execution function. It is reused for the
 	// main DAG and for the finally block, parametrized by:
 	//   statusFn        — supplies the RunStatusView used to evaluate if:
@@ -565,11 +714,19 @@ func RunClaim(ctx context.Context, client *Client, agentID string, c api.ClaimRe
 	//      `retry:` on a finally step to a single attempt, and suppressed the
 	//      "step failed to execute" diagnostic, leaving a genuinely broken
 	//      finally step with an empty log.
-	makeStepRunner := func(statusFn func() dsl.RunStatusView, implicitSuccess bool, failedFlag *atomic.Bool, suppressOnCancel bool, final *finalView) func(context.Context, api.ClaimStep) error {
+	//
+	// phase is the journal phase (PhaseMain or PhaseFinally) the runner's
+	// journal keys are built under.
+	makeStepRunner := func(phase string, statusFn func() dsl.RunStatusView, implicitSuccess bool, failedFlag *atomic.Bool, suppressOnCancel bool, final *finalView) func(context.Context, api.ClaimStep) error {
 		// final is nil for the main pipeline and the frozen run outcome for
 		// finally: steps; only the main pipeline feeds the failure list.
 		isFinally := final != nil
 		return func(stepCtx context.Context, step api.ClaimStep) error {
+			// Once the journal stopped the run belongs to another agent (or this
+			// one is leaving it for takeover): start nothing.
+			if j.Stopped() {
+				return errJournalStopped
+			}
 			stepStart := time.Now().UTC()
 			// recordResult publishes how this step ended to .Steps.<name> and,
 			// for a failed main-pipeline step (continueOnError included), to
@@ -661,49 +818,79 @@ func RunClaim(ctx context.Context, client *Client, agentID string, c api.ClaimRe
 			// sctx.snapshot() carries Params, Vars, Steps and Secrets — the
 			// four variables dsl.conditionVars declares — so a vars-gated
 			// condition sees the same values the step's env and templates do.
+			//
+			// The outcome is journaled under "<StepKey>/if": a replaying agent
+			// takes the recorded decision and neither re-evaluates the
+			// condition nor re-sends the Skipped report and diagnostics, which
+			// are sent inside the journaled call. A replay only re-applies the
+			// step's local effects (its recorded status, the failure flag).
 			ifData := sctx.snapshot()
-			ok, ifWarnings, err := dsl.EvalCondition(step.If, ifData, statusFn(), implicitSuccess)
-			if err != nil {
-				// FAIL CLOSED. A condition that cannot be evaluated must never
-				// run the step it gates (a deploy gate failing open is the
-				// worst direction). The step is reported Failed, not Skipped,
-				// so a broken gate is loud, and the reason goes in the run's
-				// own log. markFailed goes through recordFailure, so the
-				// ordinary rules apply: the run fails (later steps then
-				// auto-skip via implicitSuccess) unless the step has
-				// continueOnError; a finally step's failure fails the run
-				// but does not stop the other finally steps (their status
-				// view is frozen and implicitSuccess is false). This is the
-				// only EvalCondition caller and it is shared by the host and
-				// Kubernetes agents; retry, matrix variants and hooks never
-				// re-evaluate if: (each variant evaluates once, before any
-				// attempt, and post: hooks only exist for steps that ran).
-				slog.Error("if: condition eval failed, failing step without running it", "step", step.Name, "error", err)
-				recordIfDiagnostic(step,
-					fmt.Sprintf("%v — the condition could not be evaluated, so the step did NOT run and is reported Failed (fail closed)", err))
+			evalIf := func(context.Context, json.RawMessage) (ifOutcome, error) {
+				ok, ifWarnings, err := dsl.EvalCondition(step.If, ifData, statusFn(), implicitSuccess)
+				out := ifOutcome{Run: ok, Warnings: ifWarnings}
+				if out.Warnings == nil {
+					out.Warnings = []string{}
+				}
+				if err != nil {
+					// FAIL CLOSED. A condition that cannot be evaluated must never
+					// run the step it gates (a deploy gate failing open is the
+					// worst direction). The step is reported Failed, not Skipped,
+					// so a broken gate is loud, and the reason goes in the run's
+					// own log. markFailed goes through recordFailure, so the
+					// ordinary rules apply: the run fails (later steps then
+					// auto-skip via implicitSuccess) unless the step has
+					// continueOnError; a finally step's failure fails the run
+					// but does not stop the other finally steps (their status
+					// view is frozen and implicitSuccess is false). This is the
+					// only EvalCondition caller and it is shared by the host and
+					// Kubernetes agents; retry, matrix variants and hooks never
+					// re-evaluate if: (each variant evaluates once, before any
+					// attempt, and post: hooks only exist for steps that ran).
+					slog.Error("if: condition eval failed, failing step without running it", "step", step.Name, "error", err)
+					recordIfDiagnostic(step,
+						fmt.Sprintf("%v — the condition could not be evaluated, so the step did NOT run and is reported Failed (fail closed)", err))
+					for _, w := range ifWarnings {
+						slog.Warn("if: condition warning", "step", step.Name, "warning", w)
+						recordIfDiagnostic(step, w)
+					}
+					markFailed(context.WithoutCancel(stepCtx))
+					out.Run = false
+					out.Err = errString(err)
+					return out, nil
+				}
 				for _, w := range ifWarnings {
 					slog.Warn("if: condition warning", "step", step.Name, "warning", w)
 					recordIfDiagnostic(step, w)
 				}
-				markFailed(context.WithoutCancel(stepCtx))
-				return nil
-			}
-			for _, w := range ifWarnings {
-				slog.Warn("if: condition warning", "step", step.Name, "warning", w)
-				recordIfDiagnostic(step, w)
-			}
-			if !ok {
-				recordResult("Skipped", 0, time.Time{}, time.Time{})
-				retryUntilSuccess(ctx, func(callCtx context.Context) error {
-					return client.ReportStep(callCtx, agentID, api.StepReportRequest{
-						RunID:      c.RunID,
-						StepIndex:  step.Index,
-						StageIndex: step.StageIndex,
-						StepName:   step.DisplayName(),
-						Variant:    step.MatrixKey,
-						Status:     "Skipped",
+				if !ok {
+					recordResult("Skipped", 0, time.Time{}, time.Time{})
+					retryUntilSuccess(ctx, func(callCtx context.Context) error {
+						return client.ReportStep(callCtx, agentID, api.StepReportRequest{
+							RunID:      c.RunID,
+							StepIndex:  step.Index,
+							StageIndex: step.StageIndex,
+							StepName:   step.DisplayName(),
+							Variant:    step.MatrixKey,
+							Status:     "Skipped",
+						})
 					})
-				})
+				}
+				return out, nil
+			}
+			ifOut, ifFresh, ifErr := JournalDo(ctx, j, StepKey(phase, step)+"/if", "if", ReplayRerun, nil, evalIf)
+			if ifErr != nil {
+				return journalFailure(ifErr)
+			}
+			if !ifFresh {
+				switch {
+				case ifOut.Err != "":
+					recordFailure()
+					recordResult("Failed", 0, stepStart, time.Now().UTC())
+				case !ifOut.Run:
+					recordResult("Skipped", 0, time.Time{}, time.Time{})
+				}
+			}
+			if ifOut.Err != "" || !ifOut.Run {
 				return nil
 			}
 			// Apply step-level timeout to the context if one is configured.
@@ -1297,8 +1484,18 @@ func RunClaim(ctx context.Context, client *Client, agentID string, c api.ClaimRe
 		}
 	}
 
-	mainRunner := makeStepRunner(statusView, true, &anyStepFailed, true, nil)
-	dagErr := RunPipeline(runCtx, c.Stages, getData, c.MatrixMaxCombinations, b.ConcurrencyMode(), mainRunner)
+	mainRunner := makeStepRunner(PhaseMain, statusView, true, &anyStepFailed, true, nil)
+	dagErr := runPipelineJ(runCtx, j, PhaseMain, c.Stages, getData, c.MatrixMaxCombinations, b.ConcurrencyMode(), mainRunner)
+
+	// A stopped journal means another agent owns the run (or this agent leaves
+	// it for takeover): no drains, no finally:, no FinishRun, no teardown.
+	if j.Stopped() {
+		return
+	}
+	var rejected *JournalRejectedError
+	if errors.As(dagErr, &rejected) {
+		failForJournal(dagErr)
+	}
 
 	// post-hooks run regardless of DAG success/failure (cache save should always attempt).
 	drainHooks("the post:/cache: hook drain that follows the main steps")
@@ -1328,7 +1525,7 @@ func RunClaim(ctx context.Context, client *Client, agentID string, c api.ClaimRe
 		sctx.mu.Lock()
 		sctx.data.Run = finalRun
 		sctx.mu.Unlock()
-		finallyRunner := makeStepRunner(finallyStatus, false, &finallyFailed, false, view)
+		finallyRunner := makeStepRunner(PhaseFinally, finallyStatus, false, &finallyFailed, false, view)
 		// Non-cancelling, but NOT unbounded. Cancellation is deliberately not
 		// inherited — that is why `finally:` exists — while the phase still
 		// carries a deadline of its own, because WithoutCancel also strips the
@@ -1369,6 +1566,9 @@ func RunClaim(ctx context.Context, client *Client, agentID string, c api.ClaimRe
 			// log — so the operator can already see which step was cut off.
 			recordPhaseTruncated("the finally: phase", "")
 			finallyFailed.Store(true)
+		}
+		if j.Stopped() {
+			return
 		}
 		// Second drain: the `post:` hooks and `cache:` saves the finally
 		// steps just registered. Deliberately OUTSIDE the RunPipeline error
