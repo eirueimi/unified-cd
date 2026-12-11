@@ -70,7 +70,7 @@ The dev stack has no standing admin token. On first start the `agent-enroll` ser
 
 ### 3. Install the CLI
 
-Download from the [Releases page](https://github.com/eirueimi/unified-cd/releases), or build from source (requires Go 1.26.11+):
+Download from the [Releases page](https://github.com/eirueimi/unified-cd/releases), or build from source (requires Go 1.26.12+):
 
 ```bash
 make build     # outputs bin/unified-cli
