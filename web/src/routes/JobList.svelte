@@ -47,9 +47,9 @@
       : { key, dir: key === 'name' || key === 'status' ? 'asc' : 'desc' };
     saveSort(sort);
   }
-  function lastRunDuration(job) {
+  function lastRunDuration(job, lang) {
     const ms = runDurationMs(job.lastRun);
-    return ms == null ? '' : fmtDuration(ms);
+    return ms == null ? '' : fmtDuration(ms, lang);
   }
 
   $: runningJobs = jobs
@@ -223,7 +223,7 @@
             <td class="meta">
               {#if row.job.lastRun}{fmtRelative(row.job.lastRun.createdAt, $locale)}{/if}
             </td>
-            <td class="meta">{lastRunDuration(row.job)}</td>
+            <td class="meta">{lastRunDuration(row.job, $locale)}</td>
             <td class="meta">{fmtTime(row.job.updatedAt, $locale)}</td>
             <td>
               <button

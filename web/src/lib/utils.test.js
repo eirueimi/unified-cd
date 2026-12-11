@@ -189,6 +189,14 @@ describe('fmtDuration', () => {
     expect(fmtDuration(-1)).toBe('');
     expect(fmtDuration(NaN)).toBe('');
   });
+  it('formats in English and Japanese when a language is given', () => {
+    expect(fmtDuration(65000, 'en')).toBe('1m 05s');
+    expect(fmtDuration(38 * 60000, 'en')).toBe('38m 00s');
+    expect(fmtDuration(23000, 'ja')).toBe('23秒');
+    expect(fmtDuration(65000, 'ja')).toBe('1分05秒');
+    expect(fmtDuration(38 * 60000, 'ja')).toBe('38分00秒');
+    expect(fmtDuration(3600000 + 120000, 'ja')).toBe('1時間02分');
+  });
 });
 
 describe('runDurationMs', () => {

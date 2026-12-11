@@ -78,7 +78,10 @@
     "secondsAgo": "{count}秒前",
     "minutesAgo": "{count}分前",
     "hoursAgo": "{count}時間前",
-    "daysAgo": "{count}日前"
+    "daysAgo": "{count}日前",
+    "durationS": "{s}秒",
+    "durationMS": "{m}分{s}秒",
+    "durationHM": "{h}時間{m}分"
   },
   "schedules": {
     "title": "スケジュール",

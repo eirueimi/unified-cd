@@ -168,11 +168,12 @@ export function saveSort(sort) {
 }
 
 // fmtDuration renders milliseconds compactly: 5s, 1m 05s, 1h 02m.
-export function fmtDuration(ms) {
+export function fmtDuration(ms, lang = get(locale)) {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  const pad = (n) => String(n).padStart(2, '0');
   const s = Math.floor(ms / 1000);
-  if (s < 60) return s + 's';
+  if (s < 60) return translateIn(lang, 'time.durationS', { s });
   const m = Math.floor(s / 60);
-  if (m < 60) return m + 'm ' + String(s % 60).padStart(2, '0') + 's';
-  return Math.floor(m / 60) + 'h ' + String(m % 60).padStart(2, '0') + 'm';
+  if (m < 60) return translateIn(lang, 'time.durationMS', { m, s: pad(s % 60) });
+  return translateIn(lang, 'time.durationHM', { h: Math.floor(m / 60), m: pad(m % 60) });
 }
