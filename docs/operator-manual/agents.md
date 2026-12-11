@@ -414,7 +414,7 @@ as any other trigger.
 ## Capabilities and routing
 
 Alongside labels, every agent advertises a typed `capabilities` list —
-`native`, `container`, `pod`, `securitycontext`, `podtemplate` or `hostcompat` — describing what kind of step
+`native`, `container`, `pod`, `securitycontext`, `podtemplate`, `hostcompat` or `durable` — describing what kind of step
 execution it can actually perform. Unlike labels (author-chosen, free-form topology tags),
 capabilities are auto-detected and self-reported by the agent at startup (and
 on every subsequent registration) — there is no admin flag or enrollment
@@ -614,7 +614,7 @@ it stays on the legacy baseline until it restarts and re-registers; during a
 rolling upgrade, upgrade the Kubernetes agents too.
 
 An unknown capability string in an agent's registration request (anything
-other than `native`, `container`, `pod`, `securitycontext`, `podtemplate` or `hostcompat`) is rejected with
+other than `native`, `container`, `pod`, `securitycontext`, `podtemplate`, `hostcompat` or `durable`) is rejected with
 `400` — the agent is not recorded, rather than silently accepted with a
 capability set that would never match anything. A controller that predates
 `securitycontext` rejects a new standard agent's registration this way

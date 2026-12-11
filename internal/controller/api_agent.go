@@ -89,6 +89,11 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	group, _ := takeoverGroup(req.AgentID, req.AgentName) // "" clears it when not eligible
+	if err := s.store.SetAgentTakeoverGroup(r.Context(), req.AgentID, group); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -349,6 +354,16 @@ func (s *Server) handleAgentClaim(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("agent claim: failed to upsert agent registration", "agentId", agentID, "error", err)
 	}
 
+	// Restore the takeover group like the capabilities above: a heartbeat can
+	// recreate the row without it, and a durable claim needs it.
+	if claimReq.AgentName != "" {
+		group, _ := takeoverGroup(agentID, claimReq.AgentName)
+		if err := s.store.SetAgentTakeoverGroup(r.Context(), agentID, group); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+
 	// Routing follows what the agent reports ready, never the stored list. A
 	// claim that has not received its controller-declared set (VolumesKnown
 	// false) and lists no volumes — a new agent before its first applied
@@ -410,36 +425,7 @@ func (s *Server) handleAgentClaim(w http.ResponseWriter, r *http.Request) {
 				// the run gets claimed again (it loses nothing by going back; see
 				// RequeueClaimedRun). Only if the requeue ITSELF fails is failing
 				// the run the lesser evil, because then nothing else will move it.
-				slog.Error("agent claim: load global vars failed; requeueing run", "runId", claimed.ID, "error", verr)
-				requeued, rqErr := s.store.RequeueClaimedRun(r.Context(), claimed.ID, agentID)
-				if rqErr != nil {
-					slog.Error("agent claim: requeue after vars load failure", "runId", claimed.ID, "error", rqErr)
-					if _, logErr := s.store.AppendLog(r.Context(), claimed.ID, -1, "stderr", time.Now().UTC(), verr.Error()); logErr != nil {
-						slog.Error("agent claim: append vars-load failure reason", "runId", claimed.ID, "error", logErr)
-					}
-					if failErr := failOrphanedRun(r.Context(), s.store, claimed.ID); failErr != nil {
-						slog.Error("agent claim: mark failed after failed requeue", "runId", claimed.ID, "error", failErr)
-					}
-				} else if !requeued {
-					// The CAS matched no row. The BENIGN reading is that the
-					// run left Running in the interim — a cancel is the only
-					// writer that does that here — and then there is nothing
-					// to requeue and nothing to fix.
-					//
-					// Any other reading leaves the run sitting Running with
-					// this agent's id on it and nobody coming back for it:
-					// the agent has been handed an empty claim and will not
-					// execute it, and ListStuckRuns' last_seen_at predicate
-					// never selects a run whose claiming agent is alive and
-					// heartbeating. Discarding this bool made those two cases
-					// indistinguishable AND invisible. Failing the run here
-					// would terminalize the benign case, so this logs rather
-					// than acts — but it logs, so a stranded run has a record
-					// naming it.
-					slog.Warn("agent claim: requeue after vars load failure matched no row; "+
-						"the run either left Running in the interim (e.g. cancelled) or is now stranded Running with no agent executing it",
-						"runId", claimed.ID, "agentId", agentID)
-				}
+				s.requeueAfterClaimFailure(r.Context(), claimed.ID, agentID, "load global vars", verr)
 				writeJSON(w, http.StatusOK, api.ClaimResponse{})
 				return
 			}
@@ -475,6 +461,17 @@ func (s *Server) handleAgentClaim(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			resp.MatrixMaxCombinations = s.cfg.MatrixMaxCombinations
+			if claimed.Durable {
+				// claimed.Durable shadows the embedded Run.Durable; only the
+				// outer field is set by the store.
+				resp.Durable = true
+				resp.ClaimEpoch = 0
+				if err := s.writeClaimSnapshot(r.Context(), claimed.ID, resp); err != nil {
+					s.requeueAfterClaimFailure(r.Context(), claimed.ID, agentID, "write claim snapshot", err)
+					writeJSON(w, http.StatusOK, api.ClaimResponse{})
+					return
+				}
+			}
 			s.customRunClaimed(r.Context(), claimed)
 			writeJSON(w, http.StatusOK, resp)
 			return
@@ -493,6 +490,44 @@ func (s *Server) handleAgentClaim(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-time.After(claimPollInterval):
 		}
+	}
+}
+
+// requeueAfterClaimFailure undoes a claim whose follow-up work failed
+// transiently (what names that work, cause is its error): ClaimNextRun already
+// flipped the run to Running, so it is requeued rather than stranded, and
+// failed outright only when even the requeue fails. See the vars-load case in
+// handleAgentClaim for the reasoning behind each branch.
+func (s *Server) requeueAfterClaimFailure(ctx context.Context, runID, agentID, what string, cause error) {
+	slog.Error("agent claim: "+what+" failed; requeueing run", "runId", runID, "error", cause)
+	requeued, rqErr := s.store.RequeueClaimedRun(ctx, runID, agentID)
+	if rqErr != nil {
+		slog.Error("agent claim: requeue after "+what+" failure", "runId", runID, "error", rqErr)
+		if _, logErr := s.store.AppendLog(ctx, runID, -1, "stderr", time.Now().UTC(), cause.Error()); logErr != nil {
+			slog.Error("agent claim: append "+what+" failure reason", "runId", runID, "error", logErr)
+		}
+		if failErr := failOrphanedRun(ctx, s.store, runID); failErr != nil {
+			slog.Error("agent claim: mark failed after failed requeue", "runId", runID, "error", failErr)
+		}
+	} else if !requeued {
+		// The CAS matched no row. The BENIGN reading is that the
+		// run left Running in the interim — a cancel is the only
+		// writer that does that here — and then there is nothing
+		// to requeue and nothing to fix.
+		//
+		// Any other reading leaves the run sitting Running with
+		// this agent's id on it and nobody coming back for it:
+		// the agent has been handed an empty claim and will not
+		// execute it, and ListStuckRuns' last_seen_at predicate
+		// never selects a run whose claiming agent is alive and
+		// heartbeating. Discarding this bool made those two cases
+		// indistinguishable AND invisible. Failing the run here
+		// would terminalize the benign case, so this logs rather
+		// than acts — but it logs, so a stranded run has a record
+		// naming it.
+		slog.Warn("agent claim: requeue after "+what+" failure matched no row; "+
+			"the run either left Running in the interim (e.g. cancelled) or is now stranded Running with no agent executing it",
+			"runId", runID, "agentId", agentID)
 	}
 }
 

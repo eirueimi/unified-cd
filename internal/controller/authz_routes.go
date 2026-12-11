@@ -231,6 +231,8 @@ var routeTable = []routeRule{
 	agentOnly(mPost, "/api/v1/agents/{agentId}/steps"),
 	agentOnly(mPost, "/api/v1/agents/{agentId}/logs"),
 	agentOnly(mPost, "/api/v1/agents/{agentId}/runs/reconcile"),
+	agentOnly(mPost, "/api/v1/agents/{agentId}/runs/{runId}/journal"),
+	agentOnly(mGet, "/api/v1/agents/{agentId}/runs/{runId}/journal"),
 	agentOnly(mPost, "/api/v1/agents/{agentId}/runs/{runId}/finish"),
 	agentOnly(mPost, "/api/v1/agents/{agentId}/runs/{runId}/children"),
 	agentOnly(mPost, "/api/v1/agents/{agentId}/runs/{runId}/steps/{stepIndex}/outputs"),

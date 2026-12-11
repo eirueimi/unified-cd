@@ -245,6 +245,10 @@ type AgentRegisterRequest struct {
 	// received its controller-declared set). When false, an empty Volumes keeps
 	// the stored list.
 	VolumesKnown bool `json:"volumesKnown,omitempty"`
+	// AgentName is the stable name of a Kubernetes agent Deployment. Together
+	// with the agent ID it forms the takeover group durable runs are handed
+	// over within. Empty means the agent is not eligible for takeover.
+	AgentName string `json:"agentName,omitempty"`
 }
 
 // ClaimRequest is the optional JSON body of a normal (non-detached) claim.
@@ -281,6 +285,9 @@ type ClaimRequest struct {
 	// on the next poll. Empty (or absent) means "not supplied", which is what an
 	// older agent sends, and never clears the recorded capabilities.
 	Capabilities []string `json:"capabilities,omitempty"`
+	// AgentName restores the takeover group on a claim, like Capabilities: a
+	// heartbeat can recreate an agents row without it.
+	AgentName string `json:"agentName,omitempty"`
 }
 
 type ClaimResponse struct {
@@ -315,6 +322,34 @@ type ClaimResponse struct {
 	// entry may still list several candidate names; the agent picks one it can
 	// hold.
 	Volumes []dsl.VolumeMount `json:"volumes,omitempty"`
+	// Durable is true when the controller journals this run so another agent of
+	// the same takeover group can resume it. ClaimEpoch is the claim's epoch
+	// (0 for the first claim); journal appends must echo it.
+	Durable    bool `json:"durable,omitempty"`
+	ClaimEpoch int  `json:"claimEpoch,omitempty"`
+}
+
+// JournalEntry is one entry of a durable run's journal.
+type JournalEntry struct {
+	Seq     int64           `json:"seq"`
+	Key     string          `json:"key"`
+	Kind    string          `json:"kind"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+// JournalAppendRequest appends entries to a durable run's journal.
+type JournalAppendRequest struct {
+	ClaimEpoch int            `json:"claimEpoch"`
+	Entries    []JournalEntry `json:"entries"`
+}
+
+// JournalResponse is the journal read by a durable run's owner.
+type JournalResponse struct {
+	ClaimEpoch       int               `json:"claimEpoch"`
+	Entries          []JournalEntry    `json:"entries"`
+	LogOffsets       map[string]int64  `json:"logOffsets,omitempty"`
+	SidecarLogSince  map[int]time.Time `json:"sidecarLogSince,omitempty"`
+	AlreadyFinalized bool              `json:"alreadyFinalized,omitempty"`
 }
 
 // ClaimStage is either a single step (Step set) or an explicit parallel group (Parallel set).
