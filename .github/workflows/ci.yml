@@ -232,7 +232,7 @@ jobs:
           # run all 12 of its cases.
           bash .github/scripts/check-test-json.sh host-test.json 'SecCtx|ClaimPod|ProbeSecurityContext' '^$' 'TestSecCtxParity_HostAgent/=12'
 
-  # Build the k8s-agent image on every PR.
+  # Build the k8s-agent, agent and runner images on every PR.
   #
   # No release Dockerfile was exercised in PR CI, so a commit could break an
   # image build and only fail 13 days later at `v*` tag time. That is exactly
@@ -243,33 +243,41 @@ jobs:
   # eight other legs passed, the tag-applying `merge` job was skipped, and no
   # image was published for any of the five images.
   #
-  # k8s-agent is the cheapest sufficient guard rather than an arbitrary pick:
-  # it is the image that broke, and it is a `go build` of the package graph
-  # that contains the embed. agent.Dockerfile depends on the same committed
-  # ucd-sh-<arch> bytes, so building it too would catch the same class twice
-  # for double the minutes; controller.Dockerfile (npm + vite + Go) is the
-  # expensive one and is deliberately not built here.
+  # k8s-agent was the first guard added, being the image that broke. agent and
+  # runner were still first built at release time (release-docker.yml runs on
+  # tags only), so a broken agent.Dockerfile or runner.Dockerfile surfaced
+  # mid-release. The matrix now covers them too: every published Dockerfile is
+  # built in PR CI, either here or in the Helm chart job (controller and
+  # artifact-sidecar; controller.Dockerfile is npm + vite + Go and is
+  # deliberately not duplicated here).
   #
-  # Cost: single-arch, no push, with a layer cache. ~1-2 min, and it runs in
+  # Cost: single-arch, no push, with a per-image layer cache scope so the three
+  # builds do not evict each other. ~1-2 min per leg, and the legs run in
   # parallel with the four jobs above - all of which are longer (the k8s job
   # alone starts a kind cluster and allows a 10m test timeout), so this does
   # not extend wall-clock CI.
   image-build:
-    name: Image build (k8s-agent)
+    name: Image build (${{ matrix.image }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [k8s-agent, agent, runner]
     steps:
       - uses: actions/checkout@v4.4.0
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3.12.0
-      - name: Build the k8s-agent image
+      - name: Build the ${{ matrix.image }} image
         uses: docker/build-push-action@v6.19.2
         with:
           context: .
-          file: docker/k8s-agent.Dockerfile
+          file: docker/${{ matrix.image }}.Dockerfile
           platforms: linux/amd64
           push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          build-args: |
+            VERSION=ci
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
   k8s:
     name: Kubernetes integration tests
