@@ -17,6 +17,10 @@ type Schedulability struct {
 	SelectorDependsOnParams bool       `json:"selectorDependsOnParams,omitempty"`
 	RequiredVolumes         [][]string `json:"requiredVolumes,omitempty"`
 	VolumesDependOnParams   bool       `json:"volumesDependOnParams,omitempty"`
+	// IgnoredOnHost lists the pod settings a host agent would ignore for a
+	// podTemplate.hostCompatible job ("<origin> sets <path>"). Informational: it
+	// is set whether or not the job is satisfiable.
+	IgnoredOnHost []string `json:"ignoredOnHost,omitempty"`
 }
 
 // EvaluateSchedulability reports whether at least one agent can run a job with
@@ -37,6 +41,7 @@ type Schedulability struct {
 // judged here.
 func EvaluateSchedulability(spec dsl.Spec, agents []api.AgentInfo, declaredVolumes map[string]bool) Schedulability {
 	req := dsl.RequiredCaps(spec)
+	ignored := dsl.HostDroppedPaths(spec.PodTemplate)
 	reqVols := dsl.RequiredVolumes(spec)
 	vols, volsDependOnParams := judgeableVolumes(reqVols)
 	sel := spec.AgentSelector
@@ -61,12 +66,12 @@ func EvaluateSchedulability(spec dsl.Spec, agents []api.AgentInfo, declaredVolum
 			continue
 		}
 		return Schedulability{RequiredCaps: req, Selector: sel, Satisfiable: true, SelectorDependsOnParams: dependsOnParams,
-			RequiredVolumes: reqVols, VolumesDependOnParams: volsDependOnParams}
+			RequiredVolumes: reqVols, VolumesDependOnParams: volsDependOnParams, IgnoredOnHost: ignored}
 	}
 
 	reason := reasonNoAgent(agents, req, staticSel, vols, declaredVolumes, dsl.KubernetesOnlyReason(spec.PodTemplate))
 	return Schedulability{RequiredCaps: req, Selector: sel, Satisfiable: false, Reason: reason, SelectorDependsOnParams: dependsOnParams,
-		RequiredVolumes: reqVols, VolumesDependOnParams: volsDependOnParams}
+		RequiredVolumes: reqVols, VolumesDependOnParams: volsDependOnParams, IgnoredOnHost: ignored}
 }
 
 // judgeableVolumes returns the candidate sets whose names are all literal. A
@@ -218,6 +223,16 @@ func reasonNoAgent(agents []api.AgentInfo, req, sel []string, vols [][]string, d
 			for _, a := range agents {
 				if capsCover(a.Capabilities, without) {
 					return "no registered agent provides capability podtemplate; upgrade the agents to run jobs that name a podTemplate or declare pod volumes"
+				}
+			}
+		}
+		// A hostCompatible pod additionally needs hostcompat on a host agent; an
+		// agent that covers everything else is a host agent that is too old.
+		if slices.Contains(req, dsl.CapHostCompat) {
+			without := slices.DeleteFunc(slices.Clone(req), func(c string) bool { return c == dsl.CapHostCompat })
+			for _, a := range agents {
+				if capsCover(a.Capabilities, without) {
+					return "no registered agent provides capability hostcompat; upgrade the host agents to run jobs that set podTemplate.hostCompatible"
 				}
 			}
 		}

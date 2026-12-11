@@ -161,6 +161,13 @@ func TestHostClaim_HostCompatDropsAndLogs(t *testing.T) {
 		}
 		assert.Equal(t, 1, n, "line %q", w)
 	}
+	total := 0
+	for _, l := range h.logsByStep[-1] {
+		if strings.Contains(l.Line, "ignored on host agent") {
+			total++
+		}
+	}
+	assert.Equal(t, 3, total, "exactly one ignored-on-host line per dropped path")
 	for _, l := range h.logsByStep[-1] {
 		for _, secret := range []string{"sa-secret-name", "node-secret-label", "req-secret-cpu"} {
 			assert.NotContains(t, l.Line, secret)

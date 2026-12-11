@@ -143,3 +143,42 @@ func TestSchedulability_InlineVolumesNeedUpgrade(t *testing.T) {
 	assert.False(t, s.Satisfiable)
 	assert.Contains(t, s.Reason, "capability podtemplate")
 }
+
+func hostCompatSpec(flag bool) dsl.Spec {
+	return dsl.Spec{PodTemplate: &dsl.JobPodTemplate{HostCompatible: flag, Spec: map[string]any{
+		"nodeSelector": map[string]any{"disk": "ssd"},
+		"containers":   []any{map[string]any{"name": "job", "image": "x"}},
+	}}}
+}
+
+// A hostCompatible pod needs the hostcompat capability on a host agent; a host
+// agent that predates it is reported with an upgrade reason, and the paths a host
+// agent would ignore are listed whatever the verdict.
+func TestSchedulability_HostCompat(t *testing.T) {
+	spec := hostCompatSpec(true)
+	require.Contains(t, dsl.RequiredCaps(spec), dsl.CapHostCompat)
+	oldHost := agent([]string{"native", "container", "podtemplate"}, nil)
+	newHost := agent([]string{"native", "container", "podtemplate", "hostcompat"}, nil)
+	k8s := agent(dsl.NormalizeCapabilities([]string{"pod", "container", "podtemplate"}), nil)
+
+	s := EvaluateSchedulability(spec, []api.AgentInfo{oldHost}, nil)
+	assert.False(t, s.Satisfiable)
+	assert.Equal(t, "no registered agent provides capability hostcompat; upgrade the host agents to run jobs that set podTemplate.hostCompatible", s.Reason)
+	assert.Equal(t, dsl.HostDroppedPaths(spec.PodTemplate), s.IgnoredOnHost)
+	assert.NotEmpty(t, s.IgnoredOnHost)
+
+	s = EvaluateSchedulability(spec, []api.AgentInfo{newHost}, nil)
+	assert.True(t, s.Satisfiable)
+	assert.NotEmpty(t, s.IgnoredOnHost)
+
+	assert.True(t, EvaluateSchedulability(spec, []api.AgentInfo{k8s}, nil).Satisfiable)
+}
+
+func TestSchedulability_HostCompatOffHasNoIgnoredPaths(t *testing.T) {
+	spec := hostCompatSpec(false)
+	host := agent([]string{"native", "container", "securitycontext", "podtemplate"}, nil)
+	s := EvaluateSchedulability(spec, []api.AgentInfo{host}, nil)
+	assert.False(t, s.Satisfiable)
+	assert.Empty(t, s.IgnoredOnHost)
+	assert.Equal(t, "requires a Kubernetes agent: podTemplate.spec sets nodeSelector", s.Reason)
+}

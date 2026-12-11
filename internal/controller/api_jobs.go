@@ -256,7 +256,7 @@ func (s *Server) serveJobSchedulability(w http.ResponseWriter, r *http.Request, 
 	if _, rerr := s.resolveRunPodTemplate(r.Context(), job.Spec, &spec); rerr != nil {
 		var nd *podTemplateNotDeclaredError
 		if errors.As(rerr, &nd) {
-			writeJSON(w, http.StatusOK, Schedulability{RequiredCaps: dsl.RequiredCaps(spec), Selector: spec.AgentSelector, Reason: rerr.Error()})
+			writeJSON(w, http.StatusOK, Schedulability{RequiredCaps: dsl.RequiredCaps(spec), Selector: spec.AgentSelector, Reason: rerr.Error(), IgnoredOnHost: dsl.HostDroppedPaths(spec.PodTemplate)})
 			return
 		}
 		if podTemplateErrStatus(rerr) == http.StatusInternalServerError {
