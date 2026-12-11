@@ -1072,6 +1072,29 @@ func equivalenceBackend(h *durableHarness) *fakeDurableBackend {
 	return b
 }
 
+// reportWindowOpen reports whether some terminal step report has its intent
+// row ("<StepKey>/report") journaled but not yet its result row. A death in
+// that window is the at-least-once case of Ruling T11a (the report may have
+// been sent already and the successor sends it again). equivalenceGate holds
+// the second member of a group back only when its body starts, but its
+// bookkeeping appends (if, start, attempt) interleave freely with the first
+// member's report window, so a death caused by one of those appends lands
+// inside the window. The death predicate therefore moves such a death to the
+// append that closes the last open window, which is outside every window.
+func reportWindowOpen(h *durableHarness) bool {
+	entries := h.journalEntries()
+	open := map[string]bool{}
+	for _, e := range entries {
+		switch {
+		case e.Kind == "report":
+			open[e.Key] = true
+		case e.Kind == kindResult && strings.HasSuffix(e.Key, "/report"+resultSuffix):
+			delete(open, strings.TrimSuffix(e.Key, resultSuffix))
+		}
+	}
+	return len(open) > 0
+}
+
 func equivalenceGate(h *durableHarness) func(context.Context, api.ClaimStep) {
 	return func(ctx context.Context, step api.ClaimStep) {
 		switch {
@@ -1132,7 +1155,11 @@ func TestDurable_EndToEndEquivalence(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				n++
-				return n == k
+				// The k-th append is the death point, unless a terminal report
+				// is mid-flight (intent journaled, result row not yet): then
+				// the agent dies when the last one closes. See
+				// reportWindowOpen.
+				return n >= k && !reportWindowOpen(h)
 			})
 			assert.Empty(t, h.finishAttempts(), "the dying agent does not finish the run")
 
