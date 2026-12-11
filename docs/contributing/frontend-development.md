@@ -183,14 +183,17 @@ tag precedes any `en*` tag in `navigator.languages`), then English.
 ### Adding or changing a string
 
 1. Add the key to **both** `web/src/locales/en.json` and `web/src/locales/ja.json`,
-   nested by screen (`jobList.filterPlaceholder`, `runDetail.cancelConfirm`; shared
+   nested by screen (`jobList.filterPlaceholder`, `runDetail.rerun`; shared
    labels go under `common`).
 2. In markup use the `t` store: `{$t('jobList.title')}`, also inside attributes
    (`placeholder={$t('...')}`). Import it with `import { t } from '../lib/i18n.js'`.
    In plain JS (`lib/`, event handlers that run outside markup) use
    `translate('key', params)`. Format helpers take the language as an optional
    last argument; components pass `$locale` so values re-render on a switch
-   (`fmtTime(ts, $locale)`, `fmtRelative`, `statusLabel`, `fmtDuration`).
+   (`fmtTime(ts, $locale)`, `fmtRelative`, `statusLabel`, `fmtDuration`,
+   `requiresText(permission, job, $locale)`). A string computed once with
+   `translate()` and stored in a variable keeps the language it was built in
+   after a switch; store the key and params instead and render them with `$t`.
 3. Placeholders are named: `"requiresOn": "requires {permission} on {job}"`, called
    as `$t('x.requiresOn', { permission, job })`. Both languages must use the same
    placeholder names.
@@ -215,7 +218,13 @@ English enum values.
 ### Tests that enforce this
 
 - `web/src/locales/parity.test.js`: both files have the same keys, the same
-  placeholders per key, and an `other` form in every plural.
+  placeholders per key, and every plural category the language needs (`one` and
+  `other` for English).
+- `web/src/locales/keys.test.js`: every key used in code (`$t('...')`,
+  `translate('...')`, `translateIn(lang, '...')`, and key-holding literals such as
+  `{ key: '...' }` or `labelKey: '...'`) exists in both locale files, and no key in
+  `en.json` is unused. Keys built at runtime must be listed in `DYNAMIC` in that
+  file with the full set they can produce.
 - `web/src/locales/literals.test.js`: fails on English text left in `.svelte`
   markup (text nodes and `placeholder`/`title`/`aria-label` values) and on literal
   strings passed to `confirm()`, `alert()`, `prompt()` or assigned to

@@ -1,10 +1,8 @@
 {
   "common": {
     "loading": "Loading...",
-    "save": "Save",
     "cancel": "Cancel",
     "delete": "Delete",
-    "none": "None",
     "name": "Name",
     "status": "Status",
     "created": "Created",
@@ -72,13 +70,14 @@
     "Failed": "Failed",
     "Cancelled": "Cancelled",
     "Skipped": "Skipped",
-    "WaitingApproval": "Waiting for approval"
+    "WaitingApproval": "WaitingApproval"
   },
   "time": {
     "secondsAgo": "{count}s ago",
     "minutesAgo": "{count}m ago",
     "hoursAgo": "{count}h ago",
     "daysAgo": "{count}d ago",
+    "durationMs": "{ms}ms",
     "durationS": "{s}s",
     "durationMS": "{m}m {s}s",
     "durationHM": "{h}h {m}m"
@@ -301,7 +300,7 @@
     "artifactDownloadFailed": "Artifact download failed ({status})",
     "logs": "Logs",
     "allSteps": "All Steps",
-    "lines": "{count} lines",
+    "lines": { "one": "{n} line", "other": "{n} lines" },
     "wrap": "⤶ Wrap",
     "wrapTitle": "Wrap long lines",
     "searchPlaceholder": "Search logs…",

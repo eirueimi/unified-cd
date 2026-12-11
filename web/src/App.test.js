@@ -142,6 +142,7 @@ describe('App — logged-in header', () => {
     });
     expect(screen.queryByText('Log out')).not.toBeInTheDocument();
     expect(localStorage.getItem('ucd.locale')).toBe('ja');
+    expect(document.documentElement.lang).toBe('ja');
 
     unmount();
   });

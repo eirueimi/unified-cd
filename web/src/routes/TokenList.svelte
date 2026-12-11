@@ -99,7 +99,7 @@
         <option value="">{$t('tokenList.roleDefault')}</option>
         {#each roleOptions as r}<option value={r}>{r}</option>{/each}
       </select>
-      <button class="btn" disabled={!canCreate} title={canCreate ? '' : requiresText('token.create')} on:click={create}>{$t('tokenList.issue')}</button>
+      <button class="btn" disabled={!canCreate} title={canCreate ? '' : requiresText('token.create', undefined, $locale)} on:click={create}>{$t('tokenList.issue')}</button>
     </div>
     {#if heldPerms.length}
     <fieldset style="margin-top:0.75rem;border:1px solid var(--border);border-radius:4px;padding:0.5rem">

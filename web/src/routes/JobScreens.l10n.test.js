@@ -34,7 +34,7 @@ describe('JobList in Japanese', () => {
     });
     locale.set('ja');
     const { container } = render(JobList);
-    expect(await screen.findByPlaceholderText('ジョブを絞り込み...')).toBeInTheDocument();
+    expect(await screen.findByPlaceholderText('ジョブを絞り込み…')).toBeInTheDocument();
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('ジョブ');
     const heads = [...container.querySelectorAll('th')].map((th) => th.textContent.trim());
     expect(heads.slice(0, 5)).toEqual(['名前▲', '状態', '最終実行', '所要時間', '更新日時']);

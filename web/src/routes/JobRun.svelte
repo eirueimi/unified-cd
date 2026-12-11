@@ -193,7 +193,7 @@
       <button
         class="btn"
         disabled={!canRun}
-        title={mayTrigger ? "" : ($locale, requiresText("run.trigger", jobName))}
+        title={mayTrigger ? "" : requiresText("run.trigger", jobName, $locale)}
         on:click={triggerRun}
         style="margin-top:0.5rem;padding:0.5rem 1.5rem"
       >

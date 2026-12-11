@@ -85,7 +85,7 @@
     {#if canRun}
       <a href="#/jobs/{encodeURIComponent(jobName)}/run" class="tab-link">{$t("jobDetail.run")}</a>
     {:else}
-      <span class="tab-link" aria-disabled="true" title={($locale, requiresText("run.trigger", jobName))} style="opacity:0.5;cursor:not-allowed">{$t("jobDetail.run")}</span>
+      <span class="tab-link" aria-disabled="true" title={requiresText("run.trigger", jobName, $locale)} style="opacity:0.5;cursor:not-allowed">{$t("jobDetail.run")}</span>
     {/if}
     <a href="#/jobs/{encodeURIComponent(jobName)}/yaml" class="tab-link">{$t("common.yaml")}</a>
   </div>

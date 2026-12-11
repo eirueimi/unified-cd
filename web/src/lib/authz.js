@@ -1,4 +1,5 @@
-import { translate } from './i18n.js';
+import { translateIn, locale } from './i18n.js';
+import { get } from 'svelte/store';
 
 // Client-side mirror of internal/authz Grants.Can. The decision rule is shared
 // with the server through authz-cases.json, which both test suites read; the
@@ -43,9 +44,10 @@ export function allows(grants, permission, jobName) {
   return jobName === undefined ? canAnywhere(grants, permission) : can(grants, permission, jobName);
 }
 
-// requiresText is the tooltip for a control disabled by allows().
-export function requiresText(permission, jobName) {
+// requiresText is the tooltip for a control disabled by allows(). Components
+// pass the current language ($locale) so the text re-renders on a switch.
+export function requiresText(permission, jobName, lang = get(locale)) {
   return jobName === undefined
-    ? translate('authz.requires', { permission })
-    : translate('authz.requiresOn', { permission, job: jobName });
+    ? translateIn(lang, 'authz.requires', { permission })
+    : translateIn(lang, 'authz.requiresOn', { permission, job: jobName });
 }

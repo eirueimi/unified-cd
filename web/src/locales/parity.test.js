@@ -49,4 +49,14 @@ describe('locale parity', () => {
       if (typeof v !== 'string') expect(typeof v.other, key).toBe('string');
     }
   });
+
+  it('has every plural category the language needs', () => {
+    for (const [lang, flat] of [['en', fen], ['ja', fja]]) {
+      const needed = new Intl.PluralRules(lang).resolvedOptions().pluralCategories;
+      for (const [key, v] of Object.entries(flat)) {
+        if (typeof v === 'string') continue;
+        for (const cat of needed) expect(typeof v[cat], `${lang} ${key} ${cat}`).toBe('string');
+      }
+    }
+  });
 });

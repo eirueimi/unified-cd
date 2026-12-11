@@ -101,4 +101,20 @@ describe('RunDetail in Japanese', () => {
     locale.set('ja');
     await vi.waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('実行の詳細'));
   });
+
+  it('re-renders a disabled-control requires tooltip in place when the language is switched', async () => {
+    currentUser.set({ permissions: { global: [] } });
+    mockRun();
+    render(RunDetail, { props: { params: { id: 'run-9' } } });
+    const rerun = await screen.findByRole('button', { name: /Rerun/ });
+    expect(rerun).toBeDisabled();
+    expect(rerun).toHaveAttribute('title', 'requires run.trigger on team-a/deploy');
+    locale.set('ja');
+    await vi.waitFor(() => {
+      const title = screen.getByRole('button', { name: /^↺ 再実行$/ }).getAttribute('title');
+      expect(title).toContain('run.trigger');
+      expect(title).toContain('team-a/deploy');
+      expect(title).not.toBe('requires run.trigger on team-a/deploy');
+    });
+  });
 });

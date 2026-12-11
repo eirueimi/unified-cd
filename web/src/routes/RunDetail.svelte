@@ -6,7 +6,7 @@
   import { apiFetch, token, serverURL, stderrPlain, grants, ApiError } from "../lib/api.js";
   import { allows, requiresText } from "../lib/authz.js";
   import { statusBadge, statusLabel, fmtTime, collapseCarriageReturns } from "../lib/utils.js";
-  import { locale, t } from '../lib/i18n.js';
+  import { locale, t, translateIn } from '../lib/i18n.js';
 
   export let params;
   $: runID = params.id;
@@ -655,16 +655,18 @@
       ? { key: "runDetail.sidecar.exited" }
       : { key: "runDetail.sidecar.exitedCode", params: { code: s.exitCode } };
   }
-  function stepDuration(s) {
+  // lang is passed by the markup ($locale) so the text re-renders on a switch.
+  function stepDuration(s, lang) {
     if (!s.startedAt) return "";
     const start = new Date(s.startedAt).getTime();
     const end = s.endedAt ? new Date(s.endedAt).getTime() : Date.now();
     const ms = end - start;
-    if (ms < 1000) return ms + "ms";
-    if (ms < 60000) return (ms / 1000).toFixed(1) + "s";
-    return (
-      Math.floor(ms / 60000) + "m " + Math.floor((ms % 60000) / 1000) + "s"
-    );
+    if (ms < 1000) return translateIn(lang, "time.durationMs", { ms });
+    if (ms < 60000) return translateIn(lang, "time.durationS", { s: (ms / 1000).toFixed(1) });
+    return translateIn(lang, "time.durationMS", {
+      m: Math.floor(ms / 60000),
+      s: Math.floor((ms % 60000) / 1000),
+    });
   }
   // A 404 from the main load means the run is missing or hidden from the
   // caller; the two are deliberately indistinguishable.
@@ -1253,11 +1255,11 @@
     {#if run}<a href="#/jobs/{encodeURIComponent(run.jobName)}">← {run.jobName}</a>{/if}
     <h1>{$t("runDetail.title")}</h1>
     {#if run && ["Running", "Queued", "Pending"].includes(run.status)}
-      <button class="btn btn-danger" disabled={!canCancel} title={canCancel ? "" : requiresText("run.cancel", run.jobName)} on:click={cancelRun}>{$t("common.cancel")}</button>
+      <button class="btn btn-danger" disabled={!canCancel} title={canCancel ? "" : requiresText("run.cancel", run.jobName, $locale)} on:click={cancelRun}>{$t("common.cancel")}</button>
     {/if}
     {#if run && ["Succeeded", "Failed", "Cancelled"].includes(run.status)}
-      <button class="btn" disabled={!canRerun} title={canRerun ? "" : requiresText("run.trigger", run.jobName)} on:click={rebuild}>{$t("runDetail.rerun")}</button>
-      <button class="btn" disabled={!canRerun} title={canRerun ? $t("runDetail.editRerunTitle") : requiresText("run.trigger", run.jobName)} on:click={editAndRerun}>{$t("runDetail.editRerun")}</button>
+      <button class="btn" disabled={!canRerun} title={canRerun ? "" : requiresText("run.trigger", run.jobName, $locale)} on:click={rebuild}>{$t("runDetail.rerun")}</button>
+      <button class="btn" disabled={!canRerun} title={canRerun ? $t("runDetail.editRerunTitle") : requiresText("run.trigger", run.jobName, $locale)} on:click={editAndRerun}>{$t("runDetail.editRerun")}</button>
     {/if}
   </div>
   <div style="border-bottom:1px solid var(--border);margin-bottom:1.5rem">
@@ -1374,7 +1376,7 @@
                   {#if s.childRunId}
                     <a class="call-link" href="#/runs/{s.childRunId}" title={$t("runDetail.calledJobRun")}>{s.callJobName || $t("runDetail.childRun")} ↗</a>
                   {/if}
-                  <span class="step-duration">{stepDuration(s)}</span>
+                  <span class="step-duration">{stepDuration(s, $locale)}</span>
                   {#if s.exitCode != null}<span class="step-exit">{$t("runDetail.exitCode", { code: s.exitCode })}</span>{/if}
                 </div>
                 {#if s.status === 'WaitingApproval'}
@@ -1390,12 +1392,12 @@
                     <div class="approval-actions">
                       <button
                         class="btn btn-success"
-                        disabled={!canApprove} title={canApprove ? "" : requiresText("run.approve", run?.jobName)}
+                        disabled={!canApprove} title={canApprove ? "" : requiresText("run.approve", run?.jobName, $locale)}
                         on:click|stopPropagation={() => decideApproval(s.index, 'approve', approvalComments[s.index])}
                       >{$t("runDetail.approve")}</button>
                       <button
                         class="btn btn-danger"
-                        disabled={!canApprove} title={canApprove ? "" : requiresText("run.approve", run?.jobName)}
+                        disabled={!canApprove} title={canApprove ? "" : requiresText("run.approve", run?.jobName, $locale)}
                         on:click|stopPropagation={() => decideApproval(s.index, 'reject', approvalComments[s.index])}
                       >{$t("runDetail.reject")}</button>
                     </div>
@@ -1424,7 +1426,7 @@
                 {#if s0.childRunId}
                   <a class="call-link" href="#/runs/{s0.childRunId}" title={$t("runDetail.calledJobRun")}>{s0.callJobName || $t("runDetail.childRun")} ↗</a>
                 {/if}
-                <span class="step-duration">{stepDuration(s0)}</span>
+                <span class="step-duration">{stepDuration(s0, $locale)}</span>
                 {#if s0.exitCode != null}<span class="step-exit">{$t("runDetail.exitCode", { code: s0.exitCode })}</span>{/if}
               </div>
               {#if s0.status === 'WaitingApproval'}
@@ -1440,12 +1442,12 @@
                   <div class="approval-actions">
                     <button
                       class="btn btn-success"
-                      disabled={!canApprove} title={canApprove ? "" : requiresText("run.approve", run?.jobName)}
+                      disabled={!canApprove} title={canApprove ? "" : requiresText("run.approve", run?.jobName, $locale)}
                       on:click|stopPropagation={() => decideApproval(s0.index, 'approve', approvalComments[s0.index])}
                     >{$t("runDetail.approve")}</button>
                     <button
                       class="btn btn-danger"
-                      disabled={!canApprove} title={canApprove ? "" : requiresText("run.approve", run?.jobName)}
+                      disabled={!canApprove} title={canApprove ? "" : requiresText("run.approve", run?.jobName, $locale)}
                       on:click|stopPropagation={() => decideApproval(s0.index, 'reject', approvalComments[s0.index])}
                     >{$t("runDetail.reject")}</button>
                   </div>
@@ -1490,7 +1492,7 @@
       {/if}
       {#if logTotal}
         <span class="meta" style="font-size:0.75rem"
-          >{$t("runDetail.lines", { count: logTotal.toLocaleString() })}</span
+          >{$t("runDetail.lines", { count: logTotal, n: logTotal.toLocaleString($locale) })}</span
         >
       {/if}
       <button
@@ -1511,8 +1513,8 @@
         {#if logQuery}
           <span class="meta log-search-count"
             >{logMatches.length ? logMatchPos + 1 : 0} / {logSearchTotal > logMatches.length
-              ? `${logMatches.length.toLocaleString()}+`
-              : logSearchTotal.toLocaleString()}</span
+              ? `${logMatches.length.toLocaleString($locale)}+`
+              : logSearchTotal.toLocaleString($locale)}</span
           >
           <button
             class="btn log-search-btn"

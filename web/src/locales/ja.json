@@ -1,10 +1,8 @@
 {
   "common": {
-    "loading": "読み込み中...",
-    "save": "保存",
+    "loading": "読み込み中…",
     "cancel": "キャンセル",
     "delete": "削除",
-    "none": "なし",
     "name": "名前",
     "status": "状態",
     "created": "作成日時",
@@ -79,6 +77,7 @@
     "minutesAgo": "{count}分前",
     "hoursAgo": "{count}時間前",
     "daysAgo": "{count}日前",
+    "durationMs": "{ms}ミリ秒",
     "durationS": "{s}秒",
     "durationMS": "{m}分{s}秒",
     "durationHM": "{h}時間{m}分"
@@ -124,7 +123,7 @@
     "title": "Git認証情報",
     "empty": "Git認証情報はまだありません。",
     "host": "ホスト",
-    "type": "種類",
+    "type": "種別",
     "secretRef": "シークレット参照",
     "controllerUse": "コントローラーでの使用",
     "jobAccess": "ジョブのアクセス",
@@ -190,7 +189,7 @@
     "namePlaceholder": "名前(例: ci-deploy)",
     "expiryPlaceholder": "有効期限(例: 24h, 720h)、省略可",
     "accountPlaceholder": "アカウント(サービスアカウント名)、既定は自分自身",
-    "roleTitle": "自分のロールを超えることはできません。より狭いトークンにするには、代わりに権限を選択してください",
+    "roleTitle": "自分のロールを超えることはできません。権限を絞ったトークンにするには、ロールの代わりに権限を選択してください",
     "roleDefault": "ロール(既定は自分自身)",
     "issue": "発行",
     "limitPerms": "または特定の権限に限定(ロールの代わりになります)",
@@ -223,8 +222,8 @@
   },
   "jobList": {
     "title": "ジョブ",
-    "empty": "ジョブがありません。ジョブのYAMLを適用して始めましょう。",
-    "filterPlaceholder": "ジョブを絞り込み...",
+    "empty": "ジョブはまだありません。ジョブのYAMLを適用して始めましょう。",
+    "filterPlaceholder": "ジョブを絞り込み…",
     "running": "実行中",
     "allJobs": "すべてのジョブ",
     "waitingForAgent": "利用可能なエージェントを待っています",
@@ -250,7 +249,7 @@
     "notFound": "ジョブが見つかりません",
     "noRuns": "実行はまだありません。",
     "runId": "実行ID",
-    "triggeredBy": "実行者",
+    "triggeredBy": "起動元",
     "params": "パラメーター",
     "logs": "ログ →"
   },
@@ -260,7 +259,7 @@
     "noParams": "このジョブにはパラメーターがありません。",
     "select": "-- 選択 --",
     "run": "実行",
-    "submitting": "実行中...",
+    "submitting": "送信中…",
     "differentJob": "実行 {id} は別のジョブのものです。既定値を表示しています。",
     "loadFailed": "実行 {id} を読み込めませんでした。既定値を表示しています。"
   },
@@ -273,17 +272,17 @@
     "notFound": "実行が見つかりません",
     "calledBy": "呼び出し元",
     "callerStep": "呼び出したステップ: {step}",
-    "triggeredBy": "実行者",
+    "triggeredBy": "起動元",
     "params": "パラメーター",
     "sections": {
       "steps": "ステップ",
-      "finally": "後処理",
+      "finally": "後処理（finally）",
       "sidecars": "サイドカー"
     },
     "sidecar": {
       "running": "実行中",
       "exited": "終了",
-      "exitedCode": "終了 {code}"
+      "exitedCode": "終了コード {code}"
     },
     "systemLabel": "システム",
     "stepN": "ステップ {index}",
@@ -295,13 +294,13 @@
     "commentPlaceholder": "コメント(任意)",
     "approve": "承認",
     "reject": "却下",
-    "decidedBy": "決定者",
+    "decidedBy": "対応者",
     "artifacts": "成果物",
     "downloadArtifact": "{name}.tar.gz をダウンロード",
     "artifactDownloadFailed": "成果物のダウンロードに失敗しました({status})",
     "logs": "ログ",
     "allSteps": "すべてのステップ",
-    "lines": "{count}行",
+    "lines": { "other": "{n}行" },
     "wrap": "⤶ 折り返し",
     "wrapTitle": "長い行を折り返す",
     "searchPlaceholder": "ログを検索…",

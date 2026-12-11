@@ -31,6 +31,12 @@ it('requiresText', () => {
   expect(requiresText('secret.write')).toBe('requires secret.write');
 });
 
+it('requiresText follows an explicit language argument', () => {
+  expect(requiresText('run.trigger', 'a/b', 'en')).toBe('requires run.trigger on a/b');
+  expect(requiresText('run.trigger', 'a/b', 'ja')).not.toBe('requires run.trigger on a/b');
+  expect(requiresText('secret.write', undefined, 'ja')).toContain('secret.write');
+});
+
 it('requiresText keeps the permission and job name verbatim in ja', async () => {
   const { locale } = await import('./i18n.js');
   locale.set('ja');
