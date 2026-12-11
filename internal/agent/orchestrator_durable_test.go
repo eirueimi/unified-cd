@@ -591,3 +591,198 @@ func TestDurable_OutputSendInterruptedByStopStaysOpenAndIsResent(t *testing.T) {
 	assert.Equal(t, []map[string]string{{"k": "v"}}, h.stepOutputs(0), "the successor resends the outputs")
 	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
 }
+
+// A call: step whose agent died after the child was created but before the
+// result row: the successor creates again with the same idempotency key and
+// gets the same child, so the step has exactly one child and one output set.
+func TestDurable_CallStepCreatesOneChild(t *testing.T) {
+	h := newDurableHarness(t)
+	h.childOutputs = map[string]string{"artifact": "a-1"}
+	c := h.begin(simpleDurableClaim("run-call",
+		api.ClaimStep{Name: "call-child", Call: &api.ClaimCallStep{Job: "child-job"}}))
+
+	first := newFakeDurableBackend()
+	h.runUntil(c, first, func(e durableEvent) bool { return e.Kind == "child" })
+	require.Len(t, h.childRequests(), 1)
+	_, haveRes := h.entry("main/s0/call#r")
+	require.False(t, haveRes, "the agent died before the call result row")
+
+	h.takeover()
+	h.resume(c, first.nextAgent())
+
+	reqs := h.childRequests()
+	require.Len(t, reqs, 2, "the successor creates again")
+	assert.Equal(t, "main/s0/call", reqs[0].IdempotencyKey)
+	assert.Equal(t, reqs[0].IdempotencyKey, reqs[1].IdempotencyKey)
+	assert.Len(t, h.childByKey, 1, "one key creates one child")
+
+	var rec struct {
+		ChildRunID string `json:"childRunId"`
+		Status     string `json:"status"`
+	}
+	raw, ok := h.entry("main/s0/call#r")
+	require.True(t, ok)
+	var rr struct {
+		Value json.RawMessage `json:"value"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &rr))
+	require.NoError(t, json.Unmarshal(rr.Value, &rec))
+	assert.Equal(t, "child-1", rec.ChildRunID)
+	assert.Equal(t, "Succeeded", rec.Status)
+
+	assert.Equal(t, []map[string]string{{"artifact": "a-1"}}, h.stepOutputs(0), "the child's output is sent once")
+	assert.Equal(t, 1, countOf(h.stepStatuses(0), "Succeeded"))
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}
+
+// countOf counts the occurrences of v in s.
+func countOf(s []string, v string) int {
+	n := 0
+	for _, x := range s {
+		if x == v {
+			n++
+		}
+	}
+	return n
+}
+
+// The approval deadline is recorded once: the successor keeps waiting against
+// the recorded deadline and the controller's decision ends the wait.
+func TestDurable_ApprovalWaitResumesWithRecordedDeadline(t *testing.T) {
+	clock := setFakeClock(t, time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC))
+	h := newDurableHarness(t)
+	c := h.begin(simpleDurableClaim("run-appr",
+		api.ClaimStep{Name: "gate", Approval: &api.ClaimApproval{Message: "ship?", TimeoutMinutes: 60}}))
+	ApprovalPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { ApprovalPollInterval = 3 * time.Second })
+
+	first := newFakeDurableBackend()
+	h.runUntil(c, first, func(e durableEvent) bool { return e.Kind == "approval-poll" })
+	before, ok := h.entry("main/s0/approval")
+	require.True(t, ok, "the approval intent is journaled")
+	var in struct {
+		Deadline time.Time `json:"deadline"`
+	}
+	require.NoError(t, json.Unmarshal(before, &in))
+	var ir struct {
+		Intent json.RawMessage `json:"intent"`
+	}
+	require.NoError(t, json.Unmarshal(before, &ir))
+	require.NoError(t, json.Unmarshal(ir.Intent, &in))
+	assert.True(t, in.Deadline.Equal(time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)), "deadline = start + timeout, got %v", in.Deadline)
+	assert.Empty(t, h.finishStatuses(), "the agent stopped while waiting")
+
+	h.takeover()
+	*clock = clock.Add(30 * time.Minute) // later, but before the recorded deadline
+	h.decideApproval("Approved")
+	h.resume(c, first.nextAgent())
+
+	after, _ := h.entry("main/s0/approval")
+	assert.JSONEq(t, string(before), string(after), "the recorded deadline is unchanged")
+	assert.Equal(t, 1, countOf(h.stepStatuses(0), "Succeeded"))
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}
+
+// A successor that finds the recorded deadline passed does not wait afresh.
+func TestDurable_ApprovalRecordedDeadlinePassedFailsStep(t *testing.T) {
+	clock := setFakeClock(t, time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC))
+	h := newDurableHarness(t)
+	c := h.begin(simpleDurableClaim("run-appr-late",
+		api.ClaimStep{Name: "gate", Approval: &api.ClaimApproval{TimeoutMinutes: 10}}))
+	ApprovalPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { ApprovalPollInterval = 3 * time.Second })
+
+	first := newFakeDurableBackend()
+	h.runUntil(c, first, func(e durableEvent) bool { return e.Kind == "approval-poll" })
+
+	h.takeover()
+	*clock = clock.Add(2 * time.Hour)
+	h.resume(c, first.nextAgent())
+
+	assert.Equal(t, 1, countOf(h.stepStatuses(0), "Failed"))
+	assert.Equal(t, []string{"Failed"}, h.finishStatuses())
+}
+
+// The cache restore result is journaled; a successor does not restore again
+// but registers the same save, which runs once in the first drain.
+func TestDurable_CacheRestoreReplayReregistersSave(t *testing.T) {
+	h := newDurableHarness(t)
+	c := h.begin(simpleDurableClaim("run-cache",
+		api.ClaimStep{Name: "deps", Cache: &dsl.CacheStep{Key: "deps-v1", Path: "node_modules", TTLDays: 7}}))
+
+	first := newFakeDurableBackend()
+	h.runUntil(c, first, onJournalKey("main/s0/cache-restore#r"))
+	assert.Equal(t, []string{"deps-v1"}, first.cacheRestoreKeys())
+	assert.Empty(t, first.cacheSaveKeys(), "a stopping agent runs no drain")
+	assert.Empty(t, h.finishStatuses())
+
+	h.takeover()
+	second := first.nextAgent()
+	h.resume(c, second)
+
+	assert.Equal(t, []string{"deps-v1"}, second.cacheRestoreKeys(), "the restore is not repeated")
+	assert.Equal(t, []string{"deps-v1"}, second.cacheSaveKeys(), "exactly one save with the recorded key")
+	assert.Equal(t, 1, countOf(h.stepStatuses(0), "Succeeded"))
+	assert.Equal(t, 1, countOf(h.stepStatuses(0), "Running"), "a replayed start does not re-send Running")
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}
+
+// An upload cut off by the agent's death left only its intent: the successor
+// uploads again (the controller overwrites by name) and the step succeeds once.
+func TestDurable_UploadCutOffIsRerun(t *testing.T) {
+	h := newDurableHarness(t)
+	c := h.begin(simpleDurableClaim("run-up",
+		api.ClaimStep{Name: "up", UploadArtifact: &api.UploadArtifactStep{Name: "out", Path: "out.bin"}}))
+
+	first := newFakeDurableBackend()
+	first.onUpload = func(ctx context.Context) error {
+		h.cancelAgent()
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	h.runUntil(c, first, nil)
+	calls, done := first.uploadCounts()
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, 0, done)
+	_, haveIntent := h.entry("main/s0/upload")
+	_, haveRes := h.entry("main/s0/upload#r")
+	assert.True(t, haveIntent)
+	assert.False(t, haveRes)
+	assert.Equal(t, []string{"Running"}, h.stepStatuses(0), "a stopping agent reports no failure")
+	assert.Empty(t, h.finishAttempts())
+
+	h.takeover()
+	second := first.nextAgent()
+	h.resume(c, second)
+
+	calls, done = second.uploadCounts()
+	assert.Equal(t, 2, calls, "the cut-off upload is run once more")
+	assert.Equal(t, 1, done)
+	assert.Equal(t, []string{"Running", "Succeeded"}, h.stepStatuses(0))
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}
+
+// A call: step whose result row was written before the agent died: the
+// successor creates no child and does not send Running again, reads the child's
+// outputs from the controller and sends them once.
+func TestDurable_CallStepReplayReadsOutputsAgain(t *testing.T) {
+	h := newDurableHarness(t)
+	h.childOutputs = map[string]string{"k": "v"}
+	c := h.begin(simpleDurableClaim("run-call-replay",
+		api.ClaimStep{Name: "call-child", Call: &api.ClaimCallStep{Job: "child-job"}}))
+
+	first := newFakeDurableBackend()
+	h.runUntil(c, first, onJournalKey("main/s0/call#r"))
+	require.Len(t, h.childRequests(), 1)
+	require.Empty(t, h.stepOutputs(0), "the agent died before sending outputs")
+	runningBefore := countOf(h.stepStatuses(0), "Running")
+
+	h.takeover()
+	h.resume(c, first.nextAgent())
+
+	assert.Len(t, h.childRequests(), 1, "a replayed call creates no child")
+	assert.Equal(t, []map[string]string{{"k": "v"}}, h.stepOutputs(0))
+	assert.Equal(t, runningBefore, countOf(h.stepStatuses(0), "Running"), "a replayed start does not re-send Running")
+	assert.Equal(t, 1, countOf(h.stepStatuses(0), "Succeeded"))
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}

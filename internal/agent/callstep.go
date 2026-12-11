@@ -31,6 +31,14 @@ import (
 // runID is the PARENT run's ID, used to publish the child link on a
 // non-terminal step report as soon as the child is created (see below).
 func ExecuteCallStep(ctx context.Context, client *Client, agentID, runID string, step api.ClaimStep, tplData dsl.TemplateData) (outputs map[string]string, childRunID string, err error) {
+	return ExecuteCallStepKeyed(ctx, client, agentID, runID, step, tplData, "")
+}
+
+// ExecuteCallStepKeyed is ExecuteCallStep with an idempotency key for the child
+// run's creation: a durable run passes the call's journal key, so a successor
+// that creates the child again gets the child the lost agent made instead of a
+// second one. An empty key creates a child every time.
+func ExecuteCallStepKeyed(ctx context.Context, client *Client, agentID, runID string, step api.ClaimStep, tplData dsl.TemplateData, idempotencyKey string) (outputs map[string]string, childRunID string, err error) {
 	// Expand templates in the call parameters.
 	// Stdout is not exposed to prevent previous step output from leaking into child job parameters.
 	// Expansion errors fail the step: these values become the child run's
@@ -49,7 +57,7 @@ func ExecuteCallStep(ctx context.Context, client *Client, agentID, runID string,
 		expandedParams[k] = expanded
 	}
 
-	childRun, err := client.CreateChildRun(ctx, agentID, runID, step.Call.Job, expandedParams, step)
+	childRun, err := client.CreateChildRunIdempotent(ctx, agentID, runID, step.Call.Job, expandedParams, step, idempotencyKey)
 	if err != nil {
 		return nil, "", fmt.Errorf("create child run for job %q: %w", step.Call.Job, err)
 	}

@@ -125,6 +125,29 @@ type outputsRec struct {
 	Sent []string `json:"sent"`
 }
 
+// approvalIntent is the intent of "<StepKey>/approval": the absolute time the
+// wait for a decision ends. A successor keeps waiting against the same one.
+type approvalIntent struct {
+	Deadline time.Time `json:"deadline"`
+}
+
+// approvalRec is the result of "<StepKey>/approval".
+type approvalRec struct {
+	Approved bool `json:"approved"`
+}
+
+// callRec is the result of "<StepKey>/call": the child run and how the call
+// ended ("Succeeded" or "Failed"). The child's outputs are read from the
+// controller again on replay.
+type callRec struct {
+	ChildRunID string `json:"childRunId"`
+	Status     string `json:"status"`
+}
+
+// effectDone is the result of "<StepKey>/upload" and "<StepKey>/download": the
+// effect ran to completion (a failed one is recorded as an error).
+type effectDone struct{}
+
 // reportRec is the result of "<StepKey>/report".
 type reportRec struct {
 	Status string `json:"status"`
@@ -986,86 +1009,161 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 				return errJournalStopped
 			}
 
-			// approval gate: report WaitingApproval, poll for the human decision.
-			// Placed after the if: gate so an approval step can itself be if:-gated.
-			if step.Approval != nil {
-				approved := WaitForApproval(stepCtx, client, agentID, c.RunID, step, ApprovalPollInterval)
-				if approved {
-					recordResult("Succeeded", 0, stepStart, time.Now().UTC())
+			// Approval, cache and artifact steps are effects of their own: each
+			// is journaled (ReplayRerun: a cut-off effect is run again) and the
+			// step's terminal report goes through "<StepKey>/report", so a
+			// replaying agent neither repeats a finished effect nor re-sends a
+			// report. Running is sent only by the agent that recorded the start.
+			// An agent that is stopping writes nothing more: no report, no
+			// failure; the successor decides.
+			sendRunning := func() {
+				if !hadStart {
 					_ = client.ReportStep(stepCtx, agentID, api.StepReportRequest{
-						RunID: c.RunID, StepIndex: step.Index, StageIndex: step.StageIndex,
-						StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Succeeded", EndedAt: time.Now().UTC(),
+						RunID: c.RunID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Running", StartedAt: stepStart,
 					})
-				} else {
-					recordResult("Failed", 0, stepStart, time.Now().UTC())
-					_ = client.ReportStep(stepCtx, agentID, api.StepReportRequest{
-						RunID: c.RunID, StepIndex: step.Index, StageIndex: step.StageIndex,
-						StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Failed", EndedAt: time.Now().UTC(),
-					})
+				}
+			}
+			// effectFailed tells a failure of the effect itself (fresh, or
+			// replayed from the journal) from a journal problem.
+			effectFailed := func(fresh bool, err error) bool {
+				var replayed *ReplayedError
+				return err != nil && (fresh || errors.As(err, &replayed))
+			}
+			finishEffect := func(status string) error {
+				if j.Stopped() {
+					return errJournalStopped
+				}
+				ended := now().UTC()
+				req := api.StepReportRequest{
+					RunID: c.RunID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(),
+					Variant: step.MatrixKey, Status: status, StartedAt: stepStart, EndedAt: ended,
+				}
+				reportCtx := context.WithoutCancel(stepCtx)
+				if _, _, rerr := JournalDo(reportCtx, j, stepKey+"/report", "report", ReplayRerun, nil,
+					func(ctx context.Context, _ json.RawMessage) (reportRec, error) {
+						retryUntilSuccess(ctx, func(callCtx context.Context) error {
+							return client.ReportStep(callCtx, agentID, req)
+						})
+						return reportRec{Status: status}, nil
+					}); rerr != nil {
+					return journalFailure(rerr)
+				}
+				recordResult(status, 0, stepStart, ended)
+				if status == "Failed" {
 					recordFailure()
 				}
 				return nil
 			}
 
-			// cache steps: restore immediately, defer save to postHooks
+			// approval gate: report WaitingApproval, poll for the human decision.
+			// Placed after the if: gate so an approval step can itself be if:-gated.
+			// The deadline is recorded in the intent; the decision is the
+			// controller's (already durable), so the wait is simply run again.
+			if step.Approval != nil {
+				intent := approvalIntent{Deadline: now().UTC().Add(ApprovalTimeout(step))}
+				rec, _, aerr := JournalDo(stepCtx, j, stepKey+"/approval", "approval", ReplayRerun, intent,
+					func(ctx context.Context, prior json.RawMessage) (approvalRec, error) {
+						in := intent
+						if prior != nil {
+							var p approvalIntent
+							if json.Unmarshal(prior, &p) == nil && !p.Deadline.IsZero() {
+								in = p
+							}
+						}
+						return approvalRec{Approved: WaitForApprovalUntil(ctx, client, agentID, c.RunID, step, ApprovalPollInterval, in.Deadline)}, nil
+					})
+				if aerr != nil {
+					return journalFailure(aerr)
+				}
+				if rec.Approved {
+					return finishEffect("Succeeded")
+				}
+				return finishEffect("Failed")
+			}
+
+			// cache steps: restore immediately, defer save to postHooks. The
+			// restore result is journaled and the save is registered from it
+			// (also on replay), so a successor restores nothing twice yet still
+			// saves once.
 			if step.Cache != nil {
 				scope, serr := resolveScope(stepCtx, step, b)
 				if serr != nil {
+					if j.Stopped() {
+						return errJournalStopped
+					}
 					// Cache stays warn+skip (lenient policy), matching the
 					// k8s agent: a scope pod/container that never becomes
 					// available must not fail the step, just skip the cache
 					// operation (no restore, no deferred save). Unlike
 					// artifact upload/download, which remain fail-loud.
 					slog.Warn("cache scope unavailable; skipping cache for step", "step", step.Name, "error", serr)
-					recordResult("Succeeded", 0, stepStart, time.Now().UTC())
-					_ = client.ReportStep(context.WithoutCancel(stepCtx), agentID, api.StepReportRequest{
-						RunID: c.RunID, StepIndex: step.Index, StageIndex: step.StageIndex,
-						StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Succeeded", EndedAt: time.Now().UTC(),
+					return finishEffect("Succeeded")
+				}
+				sendRunning()
+				rec, fresh, cerr := JournalDo(stepCtx, j, stepKey+"/cache-restore", "cache-restore", ReplayRerun, nil,
+					func(ctx context.Context, _ json.RawMessage) (cacheRec, error) {
+						return cacheRestore(ctx, step, sctx, b, scope)
 					})
-					return nil
+				if cerr != nil && !effectFailed(fresh, cerr) {
+					return journalFailure(cerr)
 				}
-				if err := executeCacheStep(stepCtx, client, agentID, step, c.RunID, sctx, &postHooksMu, &postHooks, b, scope); err != nil {
-					slog.Error("cache step failed", "step", step.Name, "error", err)
-					markFailed(context.WithoutCancel(stepCtx))
-				} else {
-					recordResult("Succeeded", 0, stepStart, time.Now().UTC())
+				if cerr != nil {
+					slog.Error("cache step failed", "step", step.Name, "error", cerr)
+					return finishEffect("Failed")
 				}
-				return nil
+				registerCacheSave(step, rec, b, scope, &postHooksMu, &postHooks)
+				return finishEffect("Succeeded")
 			}
 			if step.UploadArtifact != nil {
 				scope, serr := resolveScope(stepCtx, step, b)
 				if serr != nil {
+					if j.Stopped() {
+						return errJournalStopped
+					}
 					slog.Error("upload artifact failed", "step", step.Name, "error", serr)
-					markFailed(context.WithoutCancel(stepCtx))
-					return nil
+					return finishEffect("Failed")
 				}
-				if err := executeUploadArtifact(stepCtx, client, agentID, step, c.RunID, b, scope); err != nil {
-					slog.Error("upload artifact failed", "step", step.Name, "error", err)
-					markFailed(context.WithoutCancel(stepCtx))
-				} else {
-					recordResult("Succeeded", 0, stepStart, time.Now().UTC())
+				sendRunning()
+				_, fresh, uerr := JournalDo(stepCtx, j, stepKey+"/upload", "upload", ReplayRerun, nil,
+					func(ctx context.Context, _ json.RawMessage) (effectDone, error) {
+						return effectDone{}, uploadArtifact(ctx, step, c.RunID, b, scope)
+					})
+				if uerr != nil && !effectFailed(fresh, uerr) {
+					return journalFailure(uerr)
 				}
-				return nil
+				if uerr != nil {
+					slog.Error("upload artifact failed", "step", step.Name, "error", uerr)
+					return finishEffect("Failed")
+				}
+				return finishEffect("Succeeded")
 			}
 			if step.DownloadArtifact != nil {
 				scope, serr := resolveScope(stepCtx, step, b)
 				if serr != nil {
+					if j.Stopped() {
+						return errJournalStopped
+					}
 					slog.Error("download artifact failed", "step", step.Name, "error", serr)
-					markFailed(context.WithoutCancel(stepCtx))
-					return nil
+					return finishEffect("Failed")
 				}
 				dlData := sctx.snapshot()
 				if step.MatrixValues != nil {
 					dlData.Matrix = step.MatrixValues
 					dlData.Foreach = step.MatrixValues // foreach sugar compatibility: {{ .Foreach.key }}
 				}
-				if err := executeDownloadArtifact(stepCtx, client, agentID, step, c.RunID, b, scope, dlData); err != nil {
-					slog.Error("download artifact failed", "step", step.Name, "error", err)
-					markFailed(context.WithoutCancel(stepCtx))
-				} else {
-					recordResult("Succeeded", 0, stepStart, time.Now().UTC())
+				sendRunning()
+				_, fresh, derr := JournalDo(stepCtx, j, stepKey+"/download", "download", ReplayRerun, nil,
+					func(ctx context.Context, _ json.RawMessage) (effectDone, error) {
+						return effectDone{}, downloadArtifact(ctx, step, c.RunID, b, scope, dlData)
+					})
+				if derr != nil && !effectFailed(fresh, derr) {
+					return journalFailure(derr)
 				}
-				return nil
+				if derr != nil {
+					slog.Error("download artifact failed", "step", step.Name, "error", derr)
+					return finishEffect("Failed")
+				}
+				return finishEffect("Succeeded")
 			}
 
 			started := stepStart
@@ -1097,24 +1195,107 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 			// to drainHooks.
 			var stepScope ScopeHandle
 
-			if step.Call != nil {
-				childOutputs, childRunID, callErr := ExecuteCallStep(stepCtx, client, agentID, c.RunID, step, tplData)
-				callChildRunID = childRunID
-				callJobName = step.Call.Job
-				if callErr != nil {
-					slog.Error("call step failed", "step", step.Name, "error", callErr)
-					status = "Failed"
-				} else {
-					sctx.setCallStepResult(step.Name, step.MatrixKey, childOutputs, childRunID)
-					if len(childOutputs) > 0 {
-						safe := FilterSecretOutputs(childOutputs, masker, func(k string) {
+			// sendStepOutputs sends a step's outputs once: the send is journaled
+			// (SetStepOutputs is idempotent, so a resend after a crash is
+			// harmless).
+			sendStepOutputs := func(outs map[string]string) error {
+				if len(outs) == 0 {
+					return nil
+				}
+				_, _, oerr := JournalDo(stepCtx, j, stepKey+"/outputs", "outputs", ReplayRerun, nil,
+					func(context.Context, json.RawMessage) (outputsRec, error) {
+						sent := []string{}
+						safe := FilterSecretOutputs(outs, masker, func(k string) {
 							warnSkippedOutput(stepCtx, step.Index, k)
 						})
-						if len(safe) > 0 {
-							if err := client.SetStepOutputs(stepCtx, agentID, c.RunID, step.Index, step.MatrixKey, safe); err != nil {
-								slog.Warn("store call step outputs failed", "runID", c.RunID, "step", step.Name, "error", err)
-							}
+						if len(safe) == 0 {
+							return outputsRec{Sent: sent}, nil
 						}
+						if !j.Enabled() {
+							if err := client.SetStepOutputs(stepCtx, agentID, c.RunID, step.Index, step.MatrixKey, safe); err != nil {
+								slog.Warn("store step outputs failed", "runID", c.RunID, "step", step.Name, "error", err)
+							}
+							return outputsRec{Sent: sent}, nil
+						}
+						// Durable: a failed send is never recorded as sent. It is
+						// retried; if the journal stops meanwhile, JournalDo writes no
+						// result and the successor sends again (the call is
+						// idempotent). A permanent rejection is recorded as an error
+						// and fails the run explicitly on replay.
+						var sendErr error
+						retryUntilSuccess(stepCtx, func(callCtx context.Context) error {
+							sendErr = client.SetStepOutputs(callCtx, agentID, c.RunID, step.Index, step.MatrixKey, safe)
+							return sendErr
+						})
+						if sendErr != nil {
+							return outputsRec{}, fmt.Errorf("store step outputs: %w", sendErr)
+						}
+						for k := range safe {
+							sent = append(sent, k)
+						}
+						sort.Strings(sent)
+						return outputsRec{Sent: sent}, nil
+					})
+				if oerr != nil {
+					return journalFailure(oerr)
+				}
+				return nil
+			}
+
+			if step.Call != nil {
+				// The child is created with the call's journal key as its
+				// idempotency key, so a successor that runs the call again
+				// (the agent died before the result row) gets the same child.
+				// A host agent sends no key.
+				callKey := ""
+				if j.Enabled() {
+					callKey = stepKey + "/call"
+				}
+				var freshOutputs map[string]string
+				rec, fresh, cerr := JournalDo(stepCtx, j, stepKey+"/call", "call", ReplayRerun, nil,
+					func(ctx context.Context, _ json.RawMessage) (callRec, error) {
+						outs, childID, err := ExecuteCallStepKeyed(ctx, client, agentID, c.RunID, step, tplData, callKey)
+						if err != nil {
+							if !j.Stopped() {
+								slog.Error("call step failed", "step", step.Name, "error", err)
+							}
+							return callRec{ChildRunID: childID, Status: "Failed"}, nil
+						}
+						freshOutputs = outs
+						return callRec{ChildRunID: childID, Status: "Succeeded"}, nil
+					})
+				if cerr != nil {
+					return journalFailure(cerr)
+				}
+				callChildRunID = rec.ChildRunID
+				callJobName = step.Call.Job
+				if rec.Status != "Succeeded" {
+					status = "Failed"
+				} else {
+					childOutputs := freshOutputs
+					if !fresh {
+						// Replayed: the outputs are not in the journal; read them
+						// again from the child (already filtered at the child).
+						childOutputs = map[string]string{}
+						var gerr error
+						retryUntilSuccess(stepCtx, func(callCtx context.Context) error {
+							var outs map[string]string
+							outs, gerr = client.GetRunOutputs(callCtx, rec.ChildRunID)
+							if gerr == nil {
+								childOutputs = outs
+							}
+							return gerr
+						})
+						if gerr != nil {
+							if j.Stopped() {
+								return errJournalStopped
+							}
+							slog.Warn("call: get child outputs failed", "childRunId", rec.ChildRunID, "error", gerr)
+						}
+					}
+					sctx.setCallStepResult(step.Name, step.MatrixKey, childOutputs, rec.ChildRunID)
+					if err := sendStepOutputs(childOutputs); err != nil {
+						return err
 					}
 				}
 			} else {
@@ -1474,47 +1655,11 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 						} else {
 							sctx.setStep(step.Name, dsl.StepData{Outputs: dsl.StringOutputs(capturedOutputs)})
 						}
-						// Sending is journaled (SetStepOutputs is idempotent, so a
-						// resend after a crash is harmless); the local evaluation
-						// above is repeated by every agent that replays the step.
-						if len(capturedOutputs) > 0 {
-							_, _, oerr := JournalDo(stepCtx, j, stepKey+"/outputs", "outputs", ReplayRerun, nil,
-								func(context.Context, json.RawMessage) (outputsRec, error) {
-									sent := []string{}
-									safe := FilterSecretOutputs(capturedOutputs, masker, func(k string) {
-										warnSkippedOutput(stepCtx, step.Index, k)
-									})
-									if len(safe) == 0 {
-										return outputsRec{Sent: sent}, nil
-									}
-									if !j.Enabled() {
-										if err := client.SetStepOutputs(stepCtx, agentID, c.RunID, step.Index, step.MatrixKey, safe); err != nil {
-											slog.Warn("store step outputs failed", "runID", c.RunID, "step", step.Name, "error", err)
-										}
-										return outputsRec{Sent: sent}, nil
-									}
-									// Durable: a failed send is never recorded as sent. It is
-									// retried; if the journal stops meanwhile, JournalDo writes no
-									// result and the successor sends again (the call is
-									// idempotent). A permanent rejection is recorded as an error
-									// and fails the run explicitly on replay.
-									var sendErr error
-									retryUntilSuccess(stepCtx, func(callCtx context.Context) error {
-										sendErr = client.SetStepOutputs(callCtx, agentID, c.RunID, step.Index, step.MatrixKey, safe)
-										return sendErr
-									})
-									if sendErr != nil {
-										return outputsRec{}, fmt.Errorf("store step outputs: %w", sendErr)
-									}
-									for k := range safe {
-										sent = append(sent, k)
-									}
-									sort.Strings(sent)
-									return outputsRec{Sent: sent}, nil
-								})
-							if oerr != nil {
-								return journalFailure(oerr)
-							}
+						// Sending is journaled (see sendStepOutputs); the local
+						// evaluation above is repeated by every agent that replays
+						// the step.
+						if err := sendStepOutputs(capturedOutputs); err != nil {
+							return err
 						}
 					}
 				}
@@ -1980,29 +2125,35 @@ func executeUploadArtifact(ctx context.Context, client *Client, agentID string, 
 	_ = client.ReportStep(ctx, agentID, api.StepReportRequest{
 		RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Running", StartedAt: started,
 	})
-
-	ua := step.UploadArtifact
-	artifactPath, err := b.ResolveArtifactPath(scope, ua.Path)
-	if err != nil {
-		slog.Error("upload-artifact path rejected", "step", step.Name, "error", err)
+	if err := uploadArtifact(ctx, step, runID, b, scope); err != nil {
 		_ = client.ReportStep(ctx, agentID, api.StepReportRequest{
 			RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Failed",
 			StartedAt: started, EndedAt: time.Now().UTC(),
 		})
-		return fmt.Errorf("upload-artifact %q: %w", ua.Name, err)
-	}
-	if err := b.UploadArtifact(ctx, scope, runID, ua.Name, artifactPath); err != nil {
-		slog.Error("upload-artifact failed", "step", step.Name, "error", err)
-		_ = client.ReportStep(ctx, agentID, api.StepReportRequest{
-			RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Failed",
-			StartedAt: started, EndedAt: time.Now().UTC(),
-		})
-		return fmt.Errorf("upload-artifact %q: %w", ua.Name, err)
+		return err
 	}
 	_ = client.ReportStep(ctx, agentID, api.StepReportRequest{
 		RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Succeeded",
 		StartedAt: started, EndedAt: time.Now().UTC(),
 	})
+	return nil
+}
+
+// uploadArtifact is the effect of an upload-artifact step without any status
+// report: the durable orchestrator journals the effect and reports separately.
+// Uploading the same name again overwrites it, so a cut-off upload can simply
+// be run again.
+func uploadArtifact(ctx context.Context, step api.ClaimStep, runID string, b ExecBackend, scope ScopeHandle) error {
+	ua := step.UploadArtifact
+	artifactPath, err := b.ResolveArtifactPath(scope, ua.Path)
+	if err != nil {
+		slog.Error("upload-artifact path rejected", "step", step.Name, "error", err)
+		return fmt.Errorf("upload-artifact %q: %w", ua.Name, err)
+	}
+	if err := b.UploadArtifact(ctx, scope, runID, ua.Name, artifactPath); err != nil {
+		slog.Error("upload-artifact failed", "step", step.Name, "error", err)
+		return fmt.Errorf("upload-artifact %q: %w", ua.Name, err)
+	}
 	return nil
 }
 
@@ -2023,14 +2174,26 @@ func executeDownloadArtifact(ctx context.Context, client *Client, agentID string
 	_ = client.ReportStep(ctx, agentID, api.StepReportRequest{
 		RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Running", StartedAt: started,
 	})
-
-	da := step.DownloadArtifact
-	failStep := func(err error) error {
-		slog.Error("download-artifact failed", "step", step.Name, "error", err)
+	if err := downloadArtifact(ctx, step, runID, b, scope, tplData); err != nil {
 		_ = client.ReportStep(ctx, agentID, api.StepReportRequest{
 			RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Failed",
 			StartedAt: started, EndedAt: time.Now().UTC(),
 		})
+		return err
+	}
+	_ = client.ReportStep(ctx, agentID, api.StepReportRequest{
+		RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Succeeded",
+		StartedAt: started, EndedAt: time.Now().UTC(),
+	})
+	return nil
+}
+
+// downloadArtifact is the effect of a download-artifact step without any
+// status report (see uploadArtifact).
+func downloadArtifact(ctx context.Context, step api.ClaimStep, runID string, b ExecBackend, scope ScopeHandle, tplData dsl.TemplateData) error {
+	da := step.DownloadArtifact
+	failStep := func(err error) error {
+		slog.Error("download-artifact failed", "step", step.Name, "error", err)
 		return fmt.Errorf("download-artifact %q: %w", da.Name, err)
 	}
 
@@ -2061,11 +2224,6 @@ func executeDownloadArtifact(ctx context.Context, client *Client, agentID string
 	if err := b.DownloadArtifact(ctx, scope, targetRunID, da.Name, resolvedDestDir); err != nil {
 		return failStep(err)
 	}
-
-	_ = client.ReportStep(ctx, agentID, api.StepReportRequest{
-		RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Succeeded",
-		StartedAt: started, EndedAt: time.Now().UTC(),
-	})
 	return nil
 }
 
@@ -2094,6 +2252,33 @@ func executeCacheStep(
 		RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Running", StartedAt: started,
 	})
 
+	rec, err := cacheRestore(ctx, step, sctx, b, scope)
+	if err != nil {
+		return err
+	}
+	registerCacheSave(step, rec, b, scope, postHooksMu, postHooks)
+
+	_ = client.ReportStep(ctx, agentID, api.StepReportRequest{
+		RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Succeeded", StartedAt: started, EndedAt: time.Now().UTC(),
+	})
+	return nil
+}
+
+// cacheRec is the journal result of "<StepKey>/cache-restore": whether the
+// restore hit and what the deferred save needs. A step whose key or path
+// expanded to empty is skipped and records an empty Key and Path: nothing is
+// saved for it.
+type cacheRec struct {
+	Hit     bool   `json:"hit"`
+	Key     string `json:"key"`
+	Path    string `json:"path"`
+	TTLDays int    `json:"ttlDays"`
+}
+
+// cacheRestore expands a cache step's key and path, restores the cache and
+// returns what the deferred save needs. Restore problems are lenient (see
+// below); only a template error or a rejected path is returned as an error.
+func cacheRestore(ctx context.Context, step api.ClaimStep, sctx *safeStepCtx, b ExecBackend, scope ScopeHandle) (cacheRec, error) {
 	cs := step.Cache
 	tplData := sctx.snapshot()
 	// hashFile in key/path/restoreKeys reads the job workspace; only a backend
@@ -2102,11 +2287,11 @@ func executeCacheStep(
 
 	key, err := dsl.ExpandStepTemplate(cs.Key, tplData, wsRoot)
 	if err != nil {
-		return fmt.Errorf("cache key template: %w", err)
+		return cacheRec{}, fmt.Errorf("cache key template: %w", err)
 	}
 	cachePath, err := dsl.ExpandStepTemplate(cs.Path, tplData, wsRoot)
 	if err != nil {
-		return fmt.Errorf("cache path template: %w", err)
+		return cacheRec{}, fmt.Errorf("cache path template: %w", err)
 	}
 	// A key/path template that expands SUCCESSFULLY to an empty string is
 	// warn+skip (cache operation skipped, step still Succeeded), matching the
@@ -2117,17 +2302,11 @@ func executeCacheStep(
 	// hard-fail: only a template EXPANSION ERROR (above) is a hard failure.
 	if key == "" {
 		slog.Warn("cache key expanded to empty; skipping cache for step", "step", step.Name, "keyTemplate", cs.Key)
-		_ = client.ReportStep(ctx, agentID, api.StepReportRequest{
-			RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Succeeded", StartedAt: started, EndedAt: time.Now().UTC(),
-		})
-		return nil
+		return cacheRec{}, nil
 	}
 	if cachePath == "" {
 		slog.Warn("cache path expanded to empty; skipping cache for step", "step", step.Name, "pathTemplate", cs.Path)
-		_ = client.ReportStep(ctx, agentID, api.StepReportRequest{
-			RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Succeeded", StartedAt: started, EndedAt: time.Now().UTC(),
-		})
-		return nil
+		return cacheRec{}, nil
 	}
 	// b.ResolveCachePath resolves cachePath for scope on both backends: a
 	// scoped path resolves against the scope container's working directory
@@ -2139,7 +2318,7 @@ func executeCacheStep(
 	scopedCachePath, err := b.ResolveCachePath(scope, cachePath)
 	if err != nil {
 		slog.Error("cache path rejected", "step", step.Name, "error", err)
-		return fmt.Errorf("cache path %q: %w", cachePath, err)
+		return cacheRec{}, fmt.Errorf("cache path %q: %w", cachePath, err)
 	}
 	var restoreKeys []string
 	for _, rk := range cs.RestoreKeys {
@@ -2155,8 +2334,10 @@ func executeCacheStep(
 	// as an error and it is logged as "not restored", never as "cache hit". The
 	// step still succeeds (lenient policy above), but the log now says what
 	// actually happened — a cache the step never contacted must not report a hit.
-	if hit, err := b.CacheRestore(ctx, scope, key, restoreKeys, scopedCachePath); err != nil {
-		slog.Warn("cache not restored; continuing without a cache (best-effort)", "step", step.Name, "key", key, "error", err)
+	hit, rerr := b.CacheRestore(ctx, scope, key, restoreKeys, scopedCachePath)
+	if rerr != nil {
+		slog.Warn("cache not restored; continuing without a cache (best-effort)", "step", step.Name, "key", key, "error", rerr)
+		hit = false
 	} else if hit {
 		slog.Info("cache hit", "step", step.Name, "key", key)
 	} else {
@@ -2167,8 +2348,18 @@ func executeCacheStep(
 	if ttlDays == 0 {
 		ttlDays = 30
 	}
-	capturedPath := scopedCachePath
-	capturedKey := key
+	return cacheRec{Hit: hit, Key: key, Path: scopedCachePath, TTLDays: ttlDays}, nil
+}
+
+// registerCacheSave defers the save that matches a restore into postHooks so
+// it captures the final workspace state at claim end. A skipped step (empty
+// key or path) registers nothing. It is also how a replaying agent registers
+// the save from the journaled restore result.
+func registerCacheSave(step api.ClaimStep, rec cacheRec, b ExecBackend, scope ScopeHandle, postHooksMu *sync.Mutex, postHooks *[]deferredHook) {
+	if rec.Key == "" || rec.Path == "" {
+		return
+	}
+	capturedPath, capturedKey, ttlDays := rec.Path, rec.Key, rec.TTLDays
 	postHooksMu.Lock()
 	*postHooks = append(*postHooks, deferredHook{
 		label: fmt.Sprintf("the cache: save for step %q (key %q)", step.DisplayName(), capturedKey),
@@ -2181,11 +2372,6 @@ func executeCacheStep(
 		},
 	})
 	postHooksMu.Unlock()
-
-	_ = client.ReportStep(ctx, agentID, api.StepReportRequest{
-		RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Succeeded", StartedAt: started, EndedAt: time.Now().UTC(),
-	})
-	return nil
 }
 
 // hostWorkspaceProvider is implemented by backends whose job workspace is a

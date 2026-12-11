@@ -59,6 +59,16 @@ type durableHarness struct {
 	secrets    map[string]string
 	// outputsFail is how many SetStepOutputs requests still answer 500.
 	outputsFail int
+	// children are the child-run create requests the controller saw, and
+	// childByKey the child each idempotency key created (like the controller,
+	// a repeated key returns the existing child).
+	children    []api.CreateChildRunRequest
+	childByKey  map[string]string
+	childStatus api.RunStatus
+	// childOutputs is what GET /runs/{child}/outputs returns.
+	childOutputs map[string]string
+	// approval is the decision GET approvals reports ("" means Pending).
+	approval string
 
 	// stopAt, when set for the current run, is called for every event after it
 	// was applied; returning true cancels the agent's lifecycle context.
@@ -72,6 +82,7 @@ func newDurableHarness(t *testing.T) *durableHarness {
 	h := &durableHarness{
 		t: t, owner: "agent-1", agentSeq: 1, runStatus: api.RunRunning,
 		requests: map[string]int{}, logOffsets: map[string]int64{},
+		childByKey: map[string]string{}, childStatus: api.RunSucceeded,
 	}
 	shortenPollIntervals(t)
 
@@ -225,9 +236,61 @@ func newDurableHarness(t *testing.T) *durableHarness {
 		h.fire(durableEvent{Kind: "finish", Status: body.Status, Agent: r.PathValue("agent")})
 		w.WriteHeader(http.StatusNoContent)
 	})
+	handle("POST /api/v1/agents/{agent}/runs/{runId}/children", func(w http.ResponseWriter, r *http.Request) {
+		if !ownerOnly(w, r) {
+			return
+		}
+		var req api.CreateChildRunRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		h.mu.Lock()
+		h.children = append(h.children, req)
+		id, ok := h.childByKey[req.IdempotencyKey]
+		if !ok || req.IdempotencyKey == "" {
+			id = "child-" + strconv.Itoa(len(h.childByKey)+1)
+			h.childByKey[req.IdempotencyKey] = id
+		}
+		h.mu.Unlock()
+		h.fire(durableEvent{Kind: "child", Key: req.IdempotencyKey, Agent: r.PathValue("agent")})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(api.Run{ID: id, JobName: req.JobName, Status: api.RunPending})
+	})
+	handle("GET /api/v1/runs/{runId}/outputs", func(w http.ResponseWriter, r *http.Request) {
+		h.mu.Lock()
+		outs := map[string]string{}
+		for k, v := range h.childOutputs {
+			outs[k] = v
+		}
+		h.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(api.RunOutputs{RunID: r.PathValue("runId"), Outputs: outs})
+	})
+	handle("POST /api/v1/agents/{agent}/runs/{runId}/approvals", func(w http.ResponseWriter, r *http.Request) {
+		if !ownerOnly(w, r) {
+			return
+		}
+		h.fire(durableEvent{Kind: "approval-create", Agent: r.PathValue("agent")})
+		w.WriteHeader(http.StatusNoContent)
+	})
+	handle("GET /api/v1/agents/{agent}/runs/{runId}/approvals/{idx}", func(w http.ResponseWriter, r *http.Request) {
+		if !ownerOnly(w, r) {
+			return
+		}
+		h.mu.Lock()
+		status := h.approval
+		h.mu.Unlock()
+		if status == "" {
+			status = "Pending"
+		}
+		_ = json.NewEncoder(w).Encode(api.RunApproval{RunID: r.PathValue("runId"), Status: status})
+		h.fire(durableEvent{Kind: "approval-poll", Agent: r.PathValue("agent")})
+	})
 	handle("GET /api/v1/runs/{runId}", func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		run := api.Run{ID: r.PathValue("runId"), Status: h.runStatus, ClaimedBy: h.owner, ClaimEpoch: h.epoch}
+		for _, id := range h.childByKey {
+			if id == run.ID {
+				run = api.Run{ID: id, Status: h.childStatus}
+			}
+		}
 		h.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(run)
@@ -430,6 +493,20 @@ func (h *durableHarness) systemLines() []string {
 	return out
 }
 
+// childRequests returns the child-run create requests seen, in order.
+func (h *durableHarness) childRequests() []api.CreateChildRunRequest {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]api.CreateChildRunRequest(nil), h.children...)
+}
+
+// decideApproval sets the decision GET approvals reports.
+func (h *durableHarness) decideApproval(status string) {
+	h.mu.Lock()
+	h.approval = status
+	h.mu.Unlock()
+}
+
 // journalRequests counts requests that reached a journal endpoint.
 func (h *durableHarness) journalRequests() int {
 	h.mu.Lock()
@@ -474,6 +551,12 @@ type durableExecs struct {
 	starts  map[string]int // real starts: first non-attach call per exec key, or every call of a "name/matrixKey" label
 	resumes map[string]int // non-attach calls for an exec key that was already started
 	attachs map[string]int // AttachOnly calls
+
+	// Sidecar effects, shared like the pod state.
+	cacheRestores []string // keys CacheRestore was called with
+	cacheSaves    []string // keys CacheSave was called with
+	uploads       int      // UploadArtifact calls (including cut-off ones)
+	uploadsDone   int      // UploadArtifact calls that returned nil
 }
 
 // fakeDurableBackend is a scripted ExecBackend that honours StepExec: an
@@ -496,6 +579,9 @@ type fakeDurableBackend struct {
 	closed    int
 	// attachErr is returned by an AttachOnly call (for example ErrStepDirMissing).
 	attachErr error
+	// onUpload, when set, replaces UploadArtifact's body (it may block until
+	// ctx ends to model a cut-off upload).
+	onUpload func(ctx context.Context) error
 
 	shipClient  *Client
 	shipAgent   string
@@ -627,6 +713,58 @@ func isExecKey(k string) bool {
 		}
 	}
 	return true
+}
+
+func (b *fakeDurableBackend) CacheRestore(_ context.Context, _ ScopeHandle, key string, _ []string, _ string) (bool, error) {
+	b.execs.mu.Lock()
+	b.execs.cacheRestores = append(b.execs.cacheRestores, key)
+	b.execs.mu.Unlock()
+	return true, nil
+}
+
+func (b *fakeDurableBackend) CacheSave(_ context.Context, _ ScopeHandle, key, _ string, _ int) error {
+	b.execs.mu.Lock()
+	b.execs.cacheSaves = append(b.execs.cacheSaves, key)
+	b.execs.mu.Unlock()
+	return nil
+}
+
+func (b *fakeDurableBackend) UploadArtifact(ctx context.Context, _ ScopeHandle, _, _, _ string) error {
+	b.execs.mu.Lock()
+	b.execs.uploads++
+	b.execs.mu.Unlock()
+	b.mu.Lock()
+	hook := b.onUpload
+	b.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx); err != nil {
+			return err
+		}
+	}
+	b.execs.mu.Lock()
+	b.execs.uploadsDone++
+	b.execs.mu.Unlock()
+	return nil
+}
+
+// cacheRestoreKeys, cacheSaveKeys and uploadCounts describe the sidecar
+// effects across every agent sharing the pod state.
+func (b *fakeDurableBackend) cacheRestoreKeys() []string {
+	b.execs.mu.Lock()
+	defer b.execs.mu.Unlock()
+	return append([]string(nil), b.execs.cacheRestores...)
+}
+
+func (b *fakeDurableBackend) cacheSaveKeys() []string {
+	b.execs.mu.Lock()
+	defer b.execs.mu.Unlock()
+	return append([]string(nil), b.execs.cacheSaves...)
+}
+
+func (b *fakeDurableBackend) uploadCounts() (calls, done int) {
+	b.execs.mu.Lock()
+	defer b.execs.mu.Unlock()
+	return b.execs.uploads, b.execs.uploadsDone
 }
 
 func (b *fakeDurableBackend) CloseScopes(context.Context) {
