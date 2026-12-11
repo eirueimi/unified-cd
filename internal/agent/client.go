@@ -304,12 +304,20 @@ var ErrParentRunAlreadyTerminal = errors.New("parent run already terminal; child
 // controller records the parent link before replying so the child never runs
 // without it.
 func (c *Client) CreateChildRun(ctx context.Context, agentID, parentRunID, jobName string, params map[string]string, step api.ClaimStep) (api.Run, error) {
+	return c.CreateChildRunIdempotent(ctx, agentID, parentRunID, jobName, params, step, "")
+}
+
+// CreateChildRunIdempotent is CreateChildRun with an idempotency key: the
+// controller returns the already-created child for a repeated (parent, key)
+// instead of creating a second one. An empty key disables the guarantee.
+func (c *Client) CreateChildRunIdempotent(ctx context.Context, agentID, parentRunID, jobName string, params map[string]string, step api.ClaimStep, idempotencyKey string) (api.Run, error) {
 	body := api.CreateChildRunRequest{
 		TriggerRunRequest: api.TriggerRunRequest{JobName: jobName, Params: params},
 		StageIndex:        step.StageIndex,
 		StepIndex:         step.Index,
 		Variant:           step.MatrixKey,
 		StepName:          step.DisplayName(),
+		IdempotencyKey:    idempotencyKey,
 	}
 	// The success response is a full api.Run; the terminal-parent response is
 	// respondRunWriteVerdict's {"runId":…, "alreadyFinalized":true} (which
@@ -540,4 +548,82 @@ func (c *Client) downloadArtifact(ctx context.Context, claimRunID, runID, name, 
 	}
 	// Link entries are refused, exactly as the k8s sidecar's download does.
 	return extract(resp.Body, destDir)
+}
+
+// ErrRunAlreadyFinalized is returned by AppendJournal when the controller
+// reports the run already finalized (200 {"alreadyFinalized":true}); there is
+// nothing left to journal.
+var ErrRunAlreadyFinalized = errors.New("run already finalized at the controller")
+
+// ErrTakeoverLost is returned by TakeoverRun when another agent won the run
+// (409).
+var ErrTakeoverLost = errors.New("takeover lost to another agent")
+
+// AppendJournal appends entries to a durable run's journal. Failures are an
+// *HTTPError; callers can tell ownership loss (403, e.g. after a takeover)
+// from other 4xx (409 wrong epoch, 422 seq/key conflict, 400 malformed) by
+// StatusCode. Retry policy is the caller's.
+func (c *Client) AppendJournal(ctx context.Context, agentID, runID string, req api.JournalAppendRequest) error {
+	var resp struct {
+		AlreadyFinalized bool `json:"alreadyFinalized"`
+	}
+	if _, err := c.do(ctx, http.MethodPost,
+		fmt.Sprintf("/api/v1/agents/%s/runs/%s/journal", agentID, runID), req, &resp); err != nil {
+		return err
+	}
+	if resp.AlreadyFinalized {
+		return ErrRunAlreadyFinalized
+	}
+	return nil
+}
+
+// GetJournal reads a durable run's journal and log offsets.
+func (c *Client) GetJournal(ctx context.Context, agentID, runID string) (api.JournalResponse, error) {
+	var out api.JournalResponse
+	_, err := c.do(ctx, http.MethodGet,
+		fmt.Sprintf("/api/v1/agents/%s/runs/%s/journal", agentID, runID), nil, &out)
+	return out, err
+}
+
+// ListOrphanedRuns lists durable runs of the agent's takeover group awaiting
+// takeover. detached selects detached runs rather than attached ones.
+func (c *Client) ListOrphanedRuns(ctx context.Context, agentID string, detached bool, limit int) ([]api.OrphanedRun, error) {
+	q := url.Values{}
+	if detached {
+		q.Set("kind", "detached")
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	path := fmt.Sprintf("/api/v1/agents/%s/runs/orphaned", agentID)
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	var out []api.OrphanedRun
+	_, err := c.do(ctx, http.MethodGet, path, nil, &out)
+	return out, err
+}
+
+// TakeoverRun claims an orphaned durable run. A 409 (another agent won) is
+// reported as ErrTakeoverLost.
+func (c *Client) TakeoverRun(ctx context.Context, agentID, runID string) (api.TakeoverResponse, error) {
+	var out api.TakeoverResponse
+	_, err := c.do(ctx, http.MethodPost,
+		fmt.Sprintf("/api/v1/agents/%s/runs/%s/takeover", agentID, runID), nil, &out)
+	var he *HTTPError
+	if errors.As(err, &he) && he.StatusCode == http.StatusConflict {
+		return api.TakeoverResponse{}, ErrTakeoverLost
+	}
+	return out, err
+}
+
+// RequeueRun returns an orphaned durable run to the queue and reports whether
+// the controller requeued it.
+func (c *Client) RequeueRun(ctx context.Context, agentID, runID string) (bool, error) {
+	var out struct {
+		Requeued bool `json:"requeued"`
+	}
+	_, err := c.do(ctx, http.MethodPost,
+		fmt.Sprintf("/api/v1/agents/%s/runs/%s/requeue", agentID, runID), nil, &out)
+	return out.Requeued, err
 }

@@ -319,6 +319,16 @@ type LogPusher struct {
 	// long." A struct field (not a package var) so a test can shrink it on
 	// the one pusher it owns, the same way maxPendingBytes already is.
 	maxLineBytes int
+
+	// streamKey, when non-empty, makes every flushed line carry StreamKey and
+	// an EndOffset so the controller can drop resends (see TrackOffsets).
+	// offset is the raw byte offset of the start of p.buf in the tracked
+	// stream; flushLocked advances it by the raw bytes of each line it ships.
+	// Both guarded by mu.
+	streamKey string
+	offset    int64
+	// ubuf holds a partial trailing line written through Untracked().
+	ubuf bytes.Buffer
 }
 
 // NewLogPusher creates a new LogPusher with the given parameters.
@@ -341,6 +351,73 @@ func (p *LogPusher) SetMasker(m *secrets.Masker) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.masker = m
+}
+
+// TrackOffsets makes every line flushed from now on carry StreamKey and an
+// EndOffset = start + the raw bytes consumed through that line's newline
+// (counted before masking; a forced flush of a line without a newline ends at
+// the bytes consumed). start is the offset already stored at the controller.
+// Must be called before the first Write.
+func (p *LogPusher) TrackOffsets(streamKey string, start int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.streamKey = streamKey
+	p.offset = start
+}
+
+// Untracked returns a writer for diagnostics that are not part of the tracked
+// stream: complete lines written to it are shipped immediately, after any
+// complete tracked lines already buffered, with no StreamKey/EndOffset, and
+// never advance the offset. A partial trailing line is held until completed.
+func (p *LogPusher) Untracked() io.Writer { return untrackedLogWriter{p} }
+
+// UntrackedWriter returns w.Untracked() when w provides one, else w itself.
+func UntrackedWriter(w io.Writer) io.Writer {
+	if u, ok := w.(interface{ Untracked() io.Writer }); ok {
+		return u.Untracked()
+	}
+	return w
+}
+
+type untrackedLogWriter struct{ p *LogPusher }
+
+func (u untrackedLogWriter) Write(b []byte) (int, error) {
+	p := u.p
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.ubuf.Write(b)
+	data := p.ubuf.Bytes()
+	i := bytes.LastIndexByte(data, '\n')
+	if i < 0 {
+		return len(b), nil
+	}
+	complete := string(data[:i+1])
+	tail := append([]byte(nil), data[i+1:]...)
+	p.ubuf.Reset()
+	p.ubuf.Write(tail)
+
+	fctx, cancel := context.WithTimeout(context.Background(), logPusherWriteFlushTimeout)
+	defer cancel()
+	// Keep emission order: tracked complete lines already buffered go first.
+	p.flushCompleteLinesLocked(fctx)
+	drained := len(p.pending) == 0
+	lines := splitLines(complete)
+	now := time.Now().UTC()
+	reqs := make([]api.LogAppendRequest, 0, len(lines))
+	for _, line := range lines {
+		if p.masker != nil {
+			line = p.masker.Mask(line)
+		}
+		reqs = append(reqs, api.LogAppendRequest{
+			RunID: p.runID, StepIndex: p.stepIndex, Stream: p.stream, Timestamp: now, Line: line,
+		})
+	}
+	if !drained {
+		p.appendPendingLocked(pendingBatch{reqs: reqs})
+	} else if err := p.client.AppendLogBulk(fctx, p.agentID, p.runID, p.stepIndex, reqs); err != nil {
+		p.appendPendingLocked(pendingBatch{reqs: reqs})
+	}
+	return len(b), nil
 }
 
 // StartAutoFlush ships buffered lines every `every` until ctx is cancelled, so
@@ -555,13 +632,27 @@ func (p *LogPusher) flushLocked(ctx context.Context) {
 				if p.masker != nil {
 					maskedLine = p.masker.Mask(line)
 				}
-				reqs = append(reqs, api.LogAppendRequest{
+				req := api.LogAppendRequest{
 					RunID:     p.runID,
 					StepIndex: p.stepIndex,
 					Stream:    p.stream,
 					Timestamp: now,
 					Line:      maskedLine,
-				})
+				}
+				// Offsets count RAW bytes (before masking): the line plus
+				// its newline, which splitLines strips; the final line of a
+				// chunk has one only if the chunk ends with it.
+				p.offset += int64(len(line))
+				chunk = chunk[len(line):]
+				if len(chunk) > 0 && chunk[0] == '\n' {
+					chunk = chunk[1:]
+					p.offset++
+				}
+				if p.streamKey != "" {
+					req.StreamKey = p.streamKey
+					req.EndOffset = p.offset
+				}
+				reqs = append(reqs, req)
 			}
 			if !drained {
 				// A batch older than this one is still queued; sending now
