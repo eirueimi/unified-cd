@@ -448,7 +448,8 @@ which is worth investigating: it means something deleted a live agent's row.
 `internal/controller/stuckrun_reaper.go` runs `RunStuckRunReaper`, leader-elected the same way as
 the other background jobs (a dedicated PG advisory lock, `stuckRunReaperLockKey`, distinct from
 the scheduler/approval/cache/log-archiver/AppSource/run-retention/log-trim keys). Every **30s**, the leader calls
-`ListStuckRuns(staleAfter=90s, grace=60s)`, which finds `Running` runs where:
+`ListStuckRuns(staleAfter=90s, grace=60s)`, which finds `Running` runs where (a durable run found
+this way is flagged for takeover instead of failed; see below):
 
 - the claiming agent's `last_seen_at` is older than `staleAfter` (**90s**), **or**
 - the agent row is gone entirely (`LEFT JOIN` — covers `DeleteStaleAgents` having already removed it),
@@ -507,7 +508,7 @@ re-attached, not restarted.
 
 The one exception to "never re-queued" is a durable run whose agent was lost **before its job Pod
 was ready** (volume-lock wait, Pod pending, image pull). No step has run, so the taking agent
-deletes any partial claim Pod and requeues the run, and it is claimed again from scratch.
+deletes any partial claim Pod and requeues the run, and it is claimed again from scratch. If the controller refuses the requeue, the run is failed with `k8s: the run's agent was lost before its pod was ready, and the run could not be put back in the queue`.
 
 ### 3. Agent-restart reconcile & force-shutdown report
 

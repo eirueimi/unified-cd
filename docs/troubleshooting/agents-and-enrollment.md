@@ -339,6 +339,20 @@ cannot send the agent the template content, so the agent must not run.
 **Fix:** upgrade the controller first, apply your `PodTemplate` resources, then restart the agents.
 See the [migration guide](../operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md#upgrade-order).
 
+### An agent exits after an upgrade with `status=400` and `unknown capability: durable`
+
+**Symptom:** a new Kubernetes agent exits shortly after start and keeps restarting. Its log shows the
+registration error with `unknown capability: durable` (the controller's response body).
+
+**Cause:** the controller is older than the agent. A Kubernetes agent with an `agentName` and
+`durableRuns` not `false` advertises the `durable` capability, and a controller that predates durable
+runs rejects the registration. The agent registers with a single call, so the 400 is not retried and
+the agent exits; Kubernetes restarts it.
+
+**Fix:** upgrade the controller first, then the agents. As an interim, set
+`agent.config.durableRuns: false` (the agent then does not advertise `durable`). See
+[Upgrading without failing runs](../operator-manual/kubernetes-integration.md#upgrading-without-failing-runs).
+
 ### An agent exits after an upgrade with `status=400` and `unknown capability: hostcompat`
 
 **Symptom:** a new host agent that has a container runtime exits shortly after start and claims no

@@ -494,6 +494,26 @@ keep at least two replicas of the agent on different nodes, raise
 (Spot node hosting both), the run could not have been taken over anyway; put job
 Pods on on-demand nodes. See [Durable runs and Spot nodes](../operator-manual/kubernetes-integration.md#durable-runs-and-spot-nodes).
 
+## Run failed with `k8s: the run's agent was lost before its pod was ready, and the run could not be put back in the queue`
+
+**Symptom**
+
+A Kubernetes run fails with this line in its run log shortly after an agent was lost.
+
+**Cause**
+
+The agent was lost before the run's job Pod was `Running`, so no step had run and
+the run should have been requeued. The agent that took it over deleted the partial
+claim Pod and asked the controller to requeue the run, and the controller refused
+(for example the run was cancelled or finished in the meantime, or it no longer
+belongs to the same takeover group). The run is then failed rather than left
+`Running`.
+
+**Fix**
+
+Re-trigger the run. If it recurs while the run was not cancelled, check the
+controller log around the failure time.
+
 ## Run failed with `k8s: the run's pod was lost while no agent was driving it`
 
 **Symptom**

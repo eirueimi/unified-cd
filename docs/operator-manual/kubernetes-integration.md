@@ -362,7 +362,7 @@ Durable runs are on by default; nothing in a Job changes.
 |---|---|
 | The agent Pod is lost (Spot preemption, OOM, node loss, force delete, rolling upgrade) while the job Pod lives | The run is taken over and continues. |
 | The job Pod is lost (node drain, node preemption, eviction, deleted by hand) | The run fails with `k8s: the run's pod was lost while no agent was driving it` if no agent was driving it at that moment; otherwise the running step fails as before. Durable runs do not protect the job Pod. |
-| The agent is lost before the job Pod is `Running` (volume-lock wait, Pod pending, image pull) | No step has run, so the run is **requeued** and claimed again from scratch (any partial claim Pod is deleted). |
+| The agent is lost before the job Pod is `Running` (volume-lock wait, Pod pending, image pull) | No step has run, so the run is normally **requeued** and claimed again from scratch (any partial claim Pod is deleted). If the controller refuses the requeue, the run fails with `k8s: the run's agent was lost before its pod was ready, and the run could not be put back in the queue`. |
 | No agent of the group takes the run over within the takeover timeout | The run fails with `agent lost and no agent took the run over`. |
 | The agent's identity is revoked while it still runs (its Pod object was deleted, so its ServiceAccount token stopped working: the API server answers `Unauthorized`) | The agent writes nothing more for its durable runs and leaves them for takeover; it does not fail them. |
 
@@ -427,8 +427,10 @@ hours:
 - When a run is **cancelled**, the controller finalizes it at once and deletes its journal, so
   the cleanup that follows (`finally:`, `post:` drain) is not durable: if the agent is lost
   during it, that cleanup stops.
-- `spec.concurrency` locks stay held by the run across the takeover; PVC volume locks are
-  released and re-taken by the new agent.
+- `spec.concurrency` locks stay held by the run across the takeover. PVC volume locks are kept:
+  the lock the previous agent left on an exclusive volume stays in place and the taking agent
+  re-asserts it under the same run ID, so it becomes the new agent's to release when the run
+  ends. A volume lock held by a live run of a different ID is only logged, not replaced.
 - The step supervisor needs the job container to reap its children. `ucd-sh pause` does this
   when it is PID 1 (the default keep-alive). If you replace PID 1 with something that does not
   reap, a killed supervisor stays a zombie, is not detected as `died`, and the agent keeps
@@ -455,8 +457,10 @@ The advice below keeps that from happening.
   capability is rejected by an older controller at registration with `unknown capability:
   durable`, so a mixed rollout where the agent comes first leaves the agent unable to register.
   Roll the controller out and wait for it to be ready before the agents run the new version.
-  The refused agent exits and Kubernetes restarts it until the controller is upgraded, so a
-  wrong order delays the agents but breaks no running run. You can also set
+  The refused agent exits (registration is a single call, so the 400 is not retried) and
+  Kubernetes restarts it until the controller is upgraded, so a wrong order delays the agents but
+  breaks no running run; see [the troubleshooting
+  entry](../troubleshooting/agents-and-enrollment.md#an-agent-exits-after-an-upgrade-with-status400-and-unknown-capability-durable). You can also set
   `agent.config.durableRuns: false` for the interim.
   Runs claimed before the agent upgrade stay non-durable until they finish.
 - The chart sets `agent.terminationGracePeriodSeconds` to **3600** (1 hour). Without it
