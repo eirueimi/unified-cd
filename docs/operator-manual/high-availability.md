@@ -495,6 +495,12 @@ agent takes the run over within **`takeoverTimeout`** (controller flag `--takeov
 nobody took over`; its in-flight steps are marked interrupted, its locks released and its `call:`
 descendants cancelled, exactly as for a non-durable run.
 
+An agent that was only out of touch (a controller or database outage, a network partition) keeps
+driving its runs meanwhile. Its first heartbeat after the outage reports those runs as active,
+which clears their *awaiting takeover* flag, so the run is neither taken over by another agent nor
+failed by `takeoverTimeout` under its live owner. A finish from a driver that a takeover has
+already replaced is refused by the controller (it carries the driver's claim epoch).
+
 For every other stuck run, the reaper calls `store.MarkRunFinished(id, api.RunFailed)` — **not** a bulk
 `UPDATE runs` — because `MarkRunFinished` also releases the run's `mutex_holders` and
 `named_lock_slots` rows; a bulk update would leak those locks and block unrelated runs indefinitely.

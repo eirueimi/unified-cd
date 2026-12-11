@@ -249,6 +249,34 @@ func (p *Postgres) TakeoverRun(ctx context.Context, runID, agentID string, agent
 	return epoch, true, nil
 }
 
+// ClearTakeoverForOwner clears takeover_after on the Running runs among runIDs
+// that agentID still owns, and returns the IDs it cleared. The heartbeat calls
+// it with the runs the agent reports active: an owner whose heartbeat was only
+// late (a controller outage, a network partition) keeps driving its runs, so
+// they must not wait for a takeover or be failed by the takeover timeout.
+func (p *Postgres) ClearTakeoverForOwner(ctx context.Context, agentID string, runIDs []string) ([]string, error) {
+	if len(runIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := p.pool.Query(ctx,
+		`UPDATE runs SET takeover_after = NULL, updated_at = NOW()
+		 WHERE id::text = ANY($1::TEXT[]) AND claimed_by = $2 AND status = 'Running' AND takeover_after IS NOT NULL
+		 RETURNING id`, runIDs, agentID)
+	if err != nil {
+		return nil, fmt.Errorf("clear takeover for owner: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("clear takeover for owner: %w", err)
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
 // ListExpiredTakeovers lists Running runs whose takeover wait exceeded timeout.
 func (p *Postgres) ListExpiredTakeovers(ctx context.Context, timeout time.Duration) ([]string, error) {
 	rows, err := p.pool.Query(ctx,

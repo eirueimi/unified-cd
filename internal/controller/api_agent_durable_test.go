@@ -526,3 +526,71 @@ func TestTakeover_RequiresClaimAuthorization(t *testing.T) {
 	rec = agentReq(t, s, prodTok, http.MethodGet, journalPath(prod, run), nil)
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }
+
+// An owner whose heartbeat was late (a controller outage) while it kept
+// driving its run, and that has no free slot to take anything over, keeps the
+// run: its next heartbeat reports the run active, which clears the takeover
+// flag, so the takeover timeout does not fail the run under its live owner.
+func TestHeartbeat_LiveOwnerClearsTakeoverFlag(t *testing.T) {
+	s, pg := newTestServer(t)
+	ctx := t.Context()
+	run := claimDurable(t, s, pg, "dj")
+	ok, err := pg.MarkRunAwaitingTakeover(ctx, run)
+	require.NoError(t, err)
+	require.True(t, ok)
+	pgc := pg.(*store.Postgres)
+	require.NoError(t, storetest.Exec(ctx, pgc, `UPDATE runs SET takeover_after = NOW() - INTERVAL '11 minutes' WHERE id = $1`, run))
+
+	token := issueAgentAccessForTest(t, pg, durableTestAgent, nil, nil)
+	rec := agentReq(t, s, token, http.MethodPost, "/api/v1/agents/"+durableTestAgent+"/heartbeat", api.HeartbeatRequest{ActiveRunIDs: []string{run}})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	got, err := pg.GetRun(ctx, run)
+	require.NoError(t, err)
+	assert.Nil(t, got.TakeoverAfter, "the live owner's heartbeat un-orphans its run")
+
+	runStuckRunReaperOnce(ctx, pg, 90*time.Second, 60*time.Second, 10*time.Minute, map[string]time.Time{})
+	got, err = pg.GetRun(ctx, run)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunRunning, got.Status, "the reaper must not fail a run its owner still drives")
+	assert.Equal(t, durableTestAgent, got.ClaimedBy)
+
+	// Another agent's heartbeat cannot un-orphan a run it does not own.
+	ok, err = pg.MarkRunAwaitingTakeover(ctx, run)
+	require.NoError(t, err)
+	require.True(t, ok)
+	other := registerGroupAgent(t, pg, "k8s:c1:ns:uid9")
+	rec = agentReq(t, s, other, http.MethodPost, "/api/v1/agents/k8s:c1:ns:uid9/heartbeat", api.HeartbeatRequest{ActiveRunIDs: []string{run}})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	got, err = pg.GetRun(ctx, run)
+	require.NoError(t, err)
+	assert.NotNil(t, got.TakeoverAfter)
+}
+
+// A durable run's finish carries the driver's claim epoch: a driver that a
+// later claim superseded (same agent, newer epoch) is refused with 409 and the
+// run stays Running; the current driver's finish lands.
+func TestFinish_StaleEpochRefused(t *testing.T) {
+	s, pg := newTestServer(t)
+	ctx := t.Context()
+	run := claimDurable(t, s, pg, "dj")
+	require.NoError(t, storetest.Exec(ctx, pg.(*store.Postgres), `UPDATE runs SET claim_epoch = 3 WHERE id = $1`, run))
+	token := issueAgentAccessForTest(t, pg, durableTestAgent, nil, nil)
+	path := "/api/v1/agents/" + durableTestAgent + "/runs/" + run + "/finish"
+
+	rec := agentReq(t, s, token, http.MethodPost, path, map[string]any{"status": "Failed", "claimEpoch": 2})
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	got, err := pg.GetRun(ctx, run)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunRunning, got.Status)
+
+	rec = agentReq(t, s, token, http.MethodPost, path, map[string]any{"status": "Succeeded", "claimEpoch": 3})
+	assert.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	got, err = pg.GetRun(ctx, run)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunSucceeded, got.Status)
+
+	// After the run is terminal a stale finish is the usual no-op.
+	rec = agentReq(t, s, token, http.MethodPost, path, map[string]any{"status": "Failed", "claimEpoch": 0})
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "alreadyFinalized")
+}

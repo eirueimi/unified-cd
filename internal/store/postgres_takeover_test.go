@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -300,4 +301,45 @@ func TestTakeoverRun_SelfRefused(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, got.ClaimEpoch)
 	assert.NotNil(t, got.TakeoverAfter)
+}
+
+func TestFinishRunFenced(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	id := durableRun(t, pg, "j1", "k1", "G", false)
+	_, err := pg.pool.Exec(ctx, `UPDATE runs SET claim_epoch = 2 WHERE id = $1`, id)
+	require.NoError(t, err)
+
+	_, err = pg.FinishRunFenced(ctx, id, "k1", 1, api.RunFailed)
+	assert.ErrorIs(t, err, ErrJournalEpoch, "a stale epoch is refused")
+	_, err = pg.FinishRunFenced(ctx, id, "k2", 2, api.RunFailed)
+	assert.ErrorIs(t, err, ErrJournalEpoch, "another agent is refused")
+	got, err := pg.GetRun(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunRunning, got.Status)
+
+	updated, err := pg.FinishRunFenced(ctx, id, "k1", 2, api.RunSucceeded)
+	require.NoError(t, err)
+	assert.True(t, updated)
+	updated, err = pg.FinishRunFenced(ctx, id, "k1", 1, api.RunFailed)
+	require.NoError(t, err)
+	assert.False(t, updated, "an already-terminal run is the usual no-op")
+}
+
+func TestClearTakeoverForOwner(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	id := durableRun(t, pg, "j1", "k1", "G", false)
+	_, err := pg.MarkRunAwaitingTakeover(ctx, id)
+	require.NoError(t, err)
+
+	cleared, err := pg.ClearTakeoverForOwner(ctx, "k2", []string{id})
+	require.NoError(t, err)
+	assert.Empty(t, cleared, "only the owner clears")
+	cleared, err = pg.ClearTakeoverForOwner(ctx, "k1", []string{id, "not-a-uuid"})
+	require.NoError(t, err)
+	assert.Equal(t, []string{id}, cleared)
+	got, err := pg.GetRun(ctx, id)
+	require.NoError(t, err)
+	assert.Nil(t, got.TakeoverAfter)
 }

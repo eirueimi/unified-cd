@@ -451,7 +451,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 		}})
 		teardown()
 		retryUntilSuccess(failCtx, func(callCtx context.Context) error {
-			return client.FinishRun(callCtx, agentID, c.RunID, api.RunFailed)
+			return FinishRunFenced(callCtx, client, agentID, c.RunID, api.RunFailed, j)
 		})
 		return
 	}
@@ -620,7 +620,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 				Line:      reason,
 			}})
 			retryUntilSuccess(failCtx, func(callCtx context.Context) error {
-				return client.FinishRun(callCtx, agentID, c.RunID, api.RunFailed)
+				return FinishRunFenced(callCtx, client, agentID, c.RunID, api.RunFailed, j)
 			})
 			return
 		}
@@ -2341,7 +2341,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 	}
 
 	retryUntilSuccess(finishCtx, func(callCtx context.Context) error {
-		return client.FinishRun(callCtx, agentID, c.RunID, overallStatus)
+		return FinishRunFenced(callCtx, client, agentID, c.RunID, overallStatus, j)
 	})
 }
 

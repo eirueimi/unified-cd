@@ -379,15 +379,12 @@ func (a *K8sAgent) k8sClaimLoop(ctx, runCtx context.Context, labels []string, se
 			}()
 			// Enrolled/retired around dispatch so the heartbeat reports this run as
 			// active for its whole execution (defers run LIFO regardless of outcome).
-			activeRuns.Add(c.RunID)
-			defer activeRuns.Remove(c.RunID)
 			// a.podBindings' entry for c.RunID (added inside executeRun, once
 			// its Pod is known) must not outlive the claim either — a stale
 			// binding for a run this process no longer owns would otherwise
-			// linger in every heartbeat until the next Add overwrites it, and
-			// under LIFO this runs BEFORE activeRuns.Remove above, so both are
-			// gone from the very same heartbeat cycle.
-			defer a.podBindings.Remove(c.RunID)
+			// linger in every heartbeat until the next Add overwrites it, so
+			// trackRun's cleanup removes both in the same step.
+			defer a.trackRun(activeRuns, c.RunID)()
 			a.dispatch(runCtx, c)
 		}(resp)
 	}
@@ -422,7 +419,7 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 			slog.Info("k8s: durable run left for takeover", "runId", c.RunID, "reason", reason)
 			return
 		}
-		a.failRun(ctx, c.RunID, reason)
+		a.failRunJ(ctx, j, c.RunID, reason)
 	}
 	// leaveForTakeover is the one rule for an Unauthorized reply from the API
 	// server on a durable run: this agent has lost its identity (its pod was
@@ -795,7 +792,27 @@ func (a *K8sAgent) claimPodTeardownContext(ctx context.Context) (context.Context
 // logs (stepIndex -1, rendered "System" in the UI) before FinishRun(Failed).
 // The log line is best-effort; FinishRun is retried until it lands so the run
 // never sits stuck as Running. Mirrors the host agent's Agent.failRun.
+// trackRun adds runID to the active set for one driver of the run and returns
+// that driver's cleanup, which removes the run from the active set and its pod
+// bindings, but only while the entry is still this driver's: a superseded
+// driver that exits after a newer driver of the same run started here (a
+// takeover or a requeue and re-claim) must not take the newer one's entries
+// with it, or the heartbeat would stop reporting a run that is being driven.
+func (a *K8sAgent) trackRun(activeRuns *agentlib.RunSet, runID string) func() {
+	gen := activeRuns.Add(runID)
+	return func() {
+		activeRuns.RemoveIf(runID, gen, func() { a.podBindings.Remove(runID) })
+	}
+}
+
 func (a *K8sAgent) failRun(ctx context.Context, runID, reason string) {
+	a.failRunJ(ctx, nil, runID, reason)
+}
+
+// failRunJ is failRun for a run driven with journal j: a durable run's
+// finish carries the driver's claim epoch, so the controller refuses it when a
+// takeover or a requeue has superseded this driver (nil j: no fence).
+func (a *K8sAgent) failRunJ(ctx context.Context, j *agentlib.Journal, runID, reason string) {
 	slog.Error(reason, "runId", runID)
 	_ = a.client.AppendLogBulk(ctx, a.cfg.AgentID, runID, -1, []api.LogAppendRequest{{
 		RunID:     runID,
@@ -805,7 +822,7 @@ func (a *K8sAgent) failRun(ctx context.Context, runID, reason string) {
 		Line:      reason,
 	}})
 	agentlib.RetryUntilSuccess(ctx, func(cc context.Context) error {
-		return a.client.FinishRun(cc, a.cfg.AgentID, runID, api.RunFailed)
+		return agentlib.FinishRunFenced(cc, a.client, a.cfg.AgentID, runID, api.RunFailed, j)
 	})
 }
 

@@ -177,6 +177,18 @@ func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 			for _, id := range req.ActiveRunIDs {
 				reported[id] = struct{}{}
 			}
+			// A run the agent reports active and still owns is being driven:
+			// if it was flagged awaiting takeover while the agent's heartbeat
+			// was late (a controller outage, a partition), un-flag it so no
+			// other agent takes it over and the takeover timeout does not
+			// fail it under its live owner.
+			if cleared, err := s.store.ClearTakeoverForOwner(r.Context(), agentID, req.ActiveRunIDs); err != nil {
+				slog.Warn("heartbeat: failed to clear takeover flags of the agent's active runs", "agentId", agentID, "error", err)
+			} else {
+				for _, id := range cleared {
+					slog.Info("heartbeat: durable run's owner is alive again; takeover cancelled", "runId", id, "agentId", agentID)
+				}
+			}
 			ids, err := s.store.ListReconcilableRunIDsByAgent(r.Context(), agentID, heartbeatReconcileGrace)
 			if err == nil {
 				for _, id := range ids {
@@ -1142,6 +1154,10 @@ func (s *Server) handleAgentFinishRun(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "runId")
 	var body struct {
 		Status string `json:"status"`
+		// ClaimEpoch is sent by a durable run's driver: the finish lands only
+		// while the caller still owns the run at that epoch, so a driver that
+		// a takeover or a requeue superseded cannot finalize the run.
+		ClaimEpoch *int `json:"claimEpoch,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1163,7 +1179,17 @@ func (s *Server) handleAgentFinishRun(w http.ResponseWriter, r *http.Request) {
 	if respondRunWriteVerdict(w, v, id) {
 		return
 	}
-	updated, err := s.store.FinishRun(r.Context(), id, st)
+	var updated bool
+	var err error
+	if body.ClaimEpoch != nil {
+		updated, err = s.store.FinishRunFenced(r.Context(), id, agentID, *body.ClaimEpoch, st)
+	} else {
+		updated, err = s.store.FinishRun(r.Context(), id, st)
+	}
+	if errors.Is(err, store.ErrJournalEpoch) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

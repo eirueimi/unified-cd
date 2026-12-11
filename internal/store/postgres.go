@@ -1190,7 +1190,23 @@ func (p *Postgres) MarkRunFinished(ctx context.Context, runID string, status api
 // so the caller can signal that the finish report was a late/no-op rather than a
 // fresh success. The CAS guard (WHERE status NOT IN terminal set) is unchanged.
 func (p *Postgres) FinishRun(ctx context.Context, runID string, status api.RunStatus) (updated bool, err error) {
-	return p.finishRunFrom(ctx, runID, "", status)
+	return p.finishRunFrom(ctx, runID, "", status, nil)
+}
+
+// FinishRunFenced is FinishRun for a durable run's driver: the write lands only
+// while agentID still owns the run at claim epoch epoch. A run that is not
+// terminal but is now owned by another agent or epoch (a takeover or a
+// requeue and re-claim superseded the caller) returns ErrJournalEpoch and is
+// left untouched; an already-terminal run returns updated=false as FinishRun
+// does.
+func (p *Postgres) FinishRunFenced(ctx context.Context, runID, agentID string, epoch int, status api.RunStatus) (updated bool, err error) {
+	return p.finishRunFrom(ctx, runID, "", status, &finishFence{agentID: agentID, epoch: epoch})
+}
+
+// finishFence is the owner and claim epoch a fenced finish must still match.
+type finishFence struct {
+	agentID string
+	epoch   int
 }
 
 // FinishRunIfStatus is FinishRun with an additional CAS on the run's CURRENT
@@ -1208,7 +1224,7 @@ func (p *Postgres) FinishRunIfStatus(ctx context.Context, runID string, expected
 	if expected == "" {
 		return false, fmt.Errorf("expected status must not be empty")
 	}
-	return p.finishRunFrom(ctx, runID, expected, status)
+	return p.finishRunFrom(ctx, runID, expected, status, nil)
 }
 
 // finishRunFrom terminalizes a run and releases its concurrency locks in one
@@ -1222,7 +1238,10 @@ func (p *Postgres) FinishRunIfStatus(ctx context.Context, runID string, expected
 // mutex and named-lock slot out from under its live holder, letting a successor
 // acquire a mutex the original holder is still executing inside. A caller that did
 // not terminalize the run does not own the run's locks and must not release them.
-func (p *Postgres) finishRunFrom(ctx context.Context, runID string, expected, status api.RunStatus) (updated bool, err error) {
+//
+// fence, when non-nil, additionally requires the run to be claimed by
+// fence.agentID at claim epoch fence.epoch (see FinishRunFenced).
+func (p *Postgres) finishRunFrom(ctx context.Context, runID string, expected, status api.RunStatus, fence *finishFence) (updated bool, err error) {
 	switch status {
 	case api.RunSucceeded, api.RunFailed, api.RunCancelled:
 	default:
@@ -1234,6 +1253,25 @@ func (p *Postgres) finishRunFrom(ctx context.Context, runID string, expected, st
 		return false, err
 	}
 	defer tx.Rollback(ctx)
+
+	if fence != nil {
+		// Lock the row so a takeover cannot slip in between this check and
+		// the UPDATE below.
+		var cur string
+		var claimedBy *string
+		var epoch int
+		err := tx.QueryRow(ctx, `SELECT status, claimed_by, claim_epoch FROM runs WHERE id = $1 FOR UPDATE`, runID).Scan(&cur, &claimedBy, &epoch)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, RunNotFoundError(runID)
+		}
+		if err != nil {
+			return false, err
+		}
+		terminal := cur == string(api.RunSucceeded) || cur == string(api.RunFailed) || cur == string(api.RunCancelled)
+		if !terminal && (claimedBy == nil || *claimedBy != fence.agentID || epoch != fence.epoch) {
+			return false, ErrJournalEpoch
+		}
+	}
 
 	tag, err := tx.Exec(ctx,
 		`UPDATE runs SET status = $1, updated_at = NOW()

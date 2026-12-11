@@ -285,6 +285,26 @@ func (c *Client) FinishRun(ctx context.Context, agentID, runID string, status ap
 	return err
 }
 
+// FinishRunAtEpoch is FinishRun for a durable run's driver: the controller
+// applies it only while agentID still owns the run at claim epoch epoch, and
+// answers 409 to a driver that a takeover or a requeue superseded.
+func (c *Client) FinishRunAtEpoch(ctx context.Context, agentID, runID string, status api.RunStatus, epoch int) error {
+	body := map[string]any{"status": string(status), "claimEpoch": epoch}
+	_, err := c.do(ctx, http.MethodPost,
+		fmt.Sprintf("/api/v1/agents/%s/runs/%s/finish", agentID, runID),
+		body, nil)
+	return err
+}
+
+// FinishRunFenced finishes the run, fenced by j's claim epoch when j journals
+// a durable run, or unfenced (FinishRun) otherwise.
+func FinishRunFenced(ctx context.Context, c *Client, agentID, runID string, status api.RunStatus, j *Journal) error {
+	if j.Enabled() {
+		return c.FinishRunAtEpoch(ctx, agentID, runID, status, j.Epoch())
+	}
+	return c.FinishRun(ctx, agentID, runID, status)
+}
+
 // ErrParentRunAlreadyTerminal is returned by CreateChildRun when the parent run
 // finalized (e.g. reaper-failed or cancelled) between the agent claiming the
 // call: step and spawning the child. The controller declines to create a child

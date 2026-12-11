@@ -73,6 +73,12 @@ func (a *K8sAgent) pollOrphans(ctx, runCtx context.Context, sem chan struct{}, w
 		if ctx.Err() != nil {
 			return
 		}
+		// A run this process still drives was flagged while its heartbeat was
+		// late; its next heartbeat clears the flag. Taking it over here would
+		// start a second driver of the same run.
+		if activeRuns.Has(o.RunID) {
+			continue
+		}
 		if sem != nil {
 			select {
 			case sem <- struct{}{}:
@@ -86,10 +92,10 @@ func (a *K8sAgent) pollOrphans(ctx, runCtx context.Context, sem chan struct{}, w
 			}
 		}
 		runID := o.RunID
-		activeRuns.Add(runID)
+		untrack := a.trackRun(activeRuns, runID)
 		resp, err := a.client.TakeoverRun(ctx, a.cfg.AgentID, runID)
 		if err != nil {
-			activeRuns.Remove(runID)
+			untrack()
 			release()
 			if errors.Is(err, agentlib.ErrTakeoverLost) {
 				slog.Info("k8s: another agent took the run over first", "runId", runID)
@@ -110,8 +116,7 @@ func (a *K8sAgent) pollOrphans(ctx, runCtx context.Context, sem chan struct{}, w
 					a.failRun(runCtx, runID, fmt.Sprintf("agent panic: %v", r))
 				}
 			}()
-			defer activeRuns.Remove(runID)
-			defer a.podBindings.Remove(runID)
+			defer untrack()
 			resume(runCtx, runID, epoch)
 		}(runID, resp.ClaimEpoch)
 	}
@@ -149,7 +154,7 @@ func (a *K8sAgent) resumeRun(ctx context.Context, runID string, epoch int) {
 	j := agentlib.NewJournal(agentlib.NewClientJournalTransport(a.client, a.cfg.AgentID), runID, epoch, resp.Entries, resp.LogOffsets, ctx)
 	c, ok := j.Claim()
 	if !ok {
-		a.failRun(ctx, runID, "k8s: the run's journal holds no claim snapshot, so it cannot be resumed")
+		a.failRunJ(ctx, j, runID, "k8s: the run's journal holds no claim snapshot, so it cannot be resumed")
 		return
 	}
 	// fail reports a run that cannot continue, unless the journal has stopped:
@@ -159,12 +164,12 @@ func (a *K8sAgent) resumeRun(ctx context.Context, runID string, epoch int) {
 			slog.Info("k8s: taken-over run left for the next owner", "runId", runID, "reason", reason)
 			return
 		}
-		a.failRun(ctx, runID, reason)
+		a.failRunJ(ctx, j, runID, reason)
 	}
 
 	raw, ready := j.Lookup("run/pod-ready")
 	if !ready {
-		a.requeuePreReady(ctx, runID)
+		a.requeuePreReady(ctx, j, runID)
 		return
 	}
 	var rec podReadyRecord
@@ -244,14 +249,14 @@ func (a *K8sAgent) resumeRun(ctx context.Context, runID string, epoch int) {
 // ready: no step started, so whatever the lost agent built for it (a partly
 // created pod, a pooled pod it had claimed, volume locks) is removed and the
 // run goes back in the queue for a fresh claim.
-func (a *K8sAgent) requeuePreReady(ctx context.Context, runID string) {
+func (a *K8sAgent) requeuePreReady(ctx context.Context, j *agentlib.Journal, runID string) {
 	a.discardRunPod(ctx, runID, claimPodName(runID))
 	requeued, err := a.requeueRun(ctx, runID)
 	switch {
 	case err != nil:
 		slog.Warn("k8s: could not requeue a taken-over run whose pod was never ready", "runId", runID, "error", err)
 	case !requeued:
-		a.failRun(ctx, runID, "k8s: the run's agent was lost before its pod was ready, and the run could not be put back in the queue")
+		a.failRunJ(ctx, j, runID, "k8s: the run's agent was lost before its pod was ready, and the run could not be put back in the queue")
 	default:
 		slog.Info("k8s: requeued a taken-over run whose pod was never ready", "runId", runID)
 	}

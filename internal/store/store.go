@@ -388,6 +388,14 @@ type Store interface {
 	// FinishRun is like MarkRunFinished but reports whether the run actually
 	// transitioned (false when it was already terminal).
 	FinishRun(ctx context.Context, runID string, status api.RunStatus) (updated bool, err error)
+	// FinishRunFenced is FinishRun for a durable run's driver: it lands only
+	// while agentID owns the run at claim epoch epoch; a superseded driver of a
+	// non-terminal run gets ErrJournalEpoch.
+	FinishRunFenced(ctx context.Context, runID, agentID string, epoch int, status api.RunStatus) (updated bool, err error)
+	// ClearTakeoverForOwner un-orphans the Running runs among runIDs that
+	// agentID still owns (clears takeover_after) and returns the IDs it
+	// cleared: a live owner that reports a run active keeps driving it.
+	ClearTakeoverForOwner(ctx context.Context, agentID string, runIDs []string) ([]string, error)
 	// FinishRunIfStatus is FinishRun with an extra CAS on the run's current status:
 	// the write lands only if the run is still in expected. For callers acting on a
 	// snapshot taken earlier (the queued-run reaper), where a run that has since been

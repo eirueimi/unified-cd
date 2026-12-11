@@ -39,6 +39,7 @@ type takeoverServer struct {
 	journal       api.JournalResponse
 	requeued      []string
 	finished      map[string]string
+	finishEpochs  map[string]any // the claimEpoch each finish carried (nil: none)
 	logs          []string
 	appended      []api.JournalEntry
 	steps         int
@@ -49,7 +50,7 @@ type takeoverServer struct {
 
 func newTakeoverServer(t *testing.T) *takeoverServer {
 	t.Helper()
-	s := &takeoverServer{lost: map[string]bool{}, finished: map[string]string{}, epoch: 1}
+	s := &takeoverServer{lost: map[string]bool{}, finished: map[string]string{}, finishEpochs: map[string]any{}, epoch: 1}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/agents/{agent}/runs/orphaned", func(w http.ResponseWriter, _ *http.Request) {
 		s.mu.Lock()
@@ -102,10 +103,12 @@ func newTakeoverServer(t *testing.T) *takeoverServer {
 		orchestrateWriteJSON(w, map[string]bool{"requeued": true})
 	})
 	mux.HandleFunc("POST /api/v1/agents/{agent}/runs/{run}/finish", func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]string
+		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		s.mu.Lock()
-		s.finished[r.PathValue("run")] = body["status"]
+		st, _ := body["status"].(string)
+		s.finished[r.PathValue("run")] = st
+		s.finishEpochs[r.PathValue("run")] = body["claimEpoch"]
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -397,6 +400,7 @@ func TestResumeRun_PodGoneFailsRun(t *testing.T) {
 	assert.Contains(t, s.logText(), "the run's pod was lost while no agent was driving it")
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	assert.Equal(t, float64(1), s.finishEpochs[resumeRunID], "a durable run's failure is fenced by the driver's claim epoch")
 	assert.Empty(t, s.requeued)
 	assert.Zero(t, s.steps)
 }
@@ -883,4 +887,44 @@ func TestBuildAndCreate_NeverTouchesForeignPodOfSameName(t *testing.T) {
 	got, gerr := cs.CoreV1().Pods(testVolNS).Get(context.Background(), claimPodName(runID), metav1.GetOptions{})
 	require.NoError(t, gerr)
 	assert.Equal(t, "run-resume-0000009", got.Labels[labelRunID])
+}
+
+// TestTakeoverLoop_SkipsOwnActiveRun: an orphan this process still drives (its
+// heartbeat was late) is not taken over by this process a second time.
+func TestTakeoverLoop_SkipsOwnActiveRun(t *testing.T) {
+	s := newTakeoverServer(t)
+	s.orphans = []api.OrphanedRun{{RunID: "run-a"}}
+	active := agentlib.NewRunSet()
+	active.Add("run-a")
+	resumed := false
+	a := newTakeoverAgent(s, func(context.Context, string, int) { resumed = true })
+	sem := make(chan struct{}, 2)
+	pollOnce(t, a, sem, active, false)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	assert.Empty(t, s.takeoverCalls, "no takeover of a run this process drives")
+	assert.False(t, resumed)
+	assert.Equal(t, []string{"run-a"}, active.Snapshot())
+	assert.Empty(t, sem)
+}
+
+// TestTrackRun_OldDriverExitKeepsNewDriverEntry: when a superseded driver of a
+// run exits after a newer driver of the same run started in this process, its
+// cleanup leaves the newer driver's active-set entry and pod binding alone.
+func TestTrackRun_OldDriverExitKeepsNewDriverEntry(t *testing.T) {
+	a := &K8sAgent{podBindings: newPodBindingSet()}
+	active := agentlib.NewRunSet()
+	untrackOld := a.trackRun(active, "r1")
+	a.podBindings.Add("r1", api.PodBinding{PodName: "p-old", PodUID: "u-old"})
+	untrackNew := a.trackRun(active, "r1")
+	a.podBindings.Add("r1", api.PodBinding{PodName: "p-new", PodUID: "u-new"})
+
+	untrackOld()
+	assert.Equal(t, []string{"r1"}, active.Snapshot(), "the new driver's entry survives the old driver's exit")
+	assert.Equal(t, "p-new", a.podBindings.Snapshot()["r1"].PodName)
+
+	untrackNew()
+	assert.Empty(t, active.Snapshot())
+	assert.Empty(t, a.podBindings.Snapshot())
 }
