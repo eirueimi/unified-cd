@@ -315,7 +315,9 @@ func TestDurable_FinishedStepNotRerun(t *testing.T) {
 	h.resume(c, second)
 
 	execKey := ExecKey("run-fin", "main/s0/a1")
-	assert.Equal(t, 1, second.startsOf(execKey), "the finished step must not be started again")
+	assert.Equal(t, 1, second.startsOf(execKey), "the finished step is started exactly once")
+	assert.Equal(t, 0, second.resumesOf(execKey), "the finished step must not be called again")
+	assert.Equal(t, 0, second.attachesOf(execKey))
 	assert.Equal(t, []string{"two"}, second.ranSteps(), "the replaying agent runs only the unfinished step")
 	assert.Equal(t, reportsOf(ref), reportsOf(h), "reports must equal a run without loss")
 }
@@ -339,6 +341,8 @@ func TestDurable_ResumeMidStepNoLossNoDup(t *testing.T) {
 
 	execKey := ExecKey("run-mid", "main/s1/a1")
 	assert.Equal(t, 1, second.startsOf(execKey), "step two must be started once across both agents")
+	assert.Equal(t, 1, second.resumesOf(execKey), "the second agent resumes the open attempt exactly once")
+	assert.Equal(t, 0, second.attachesOf(execKey))
 
 	var stored, diag []string
 	for _, e := range h.logLines(1) {
@@ -376,8 +380,11 @@ func TestDurable_RetryBackoffResumesAtRecordedWake(t *testing.T) {
 	h.resume(c, second)
 
 	assert.Equal(t, []time.Duration{6 * time.Second}, sleeps(), "only the remainder of the recorded backoff is waited")
-	assert.Equal(t, 1, second.startsOf(ExecKey("run-backoff", "main/s0/a1")))
-	assert.Equal(t, 1, second.startsOf(ExecKey("run-backoff", "main/s0/a2")), "attempt numbering continues at 2")
+	a1, a2 := ExecKey("run-backoff", "main/s0/a1"), ExecKey("run-backoff", "main/s0/a2")
+	assert.Equal(t, 1, second.startsOf(a1))
+	assert.Equal(t, 0, second.resumesOf(a1), "the finished first attempt is not called again")
+	assert.Equal(t, 1, second.startsOf(a2), "attempt numbering continues at 2")
+	assert.Equal(t, 0, second.resumesOf(a2))
 	seps := 0
 	for _, e := range h.logLines(0) {
 		if strings.Contains(e.Line, "retry 2/2") {
@@ -473,7 +480,10 @@ func TestDurable_SecretOutputReevaluatedFromStdout(t *testing.T) {
 
 	assert.Contains(t, second.scriptOf("use"), secret, "the output is re-evaluated from stdout for later steps")
 	assert.Empty(t, h.stepOutputs(1), "and still never sent")
-	assert.Equal(t, 1, second.startsOf(ExecKey("run-secout", "main/s1/a1")), "the attach does not start the step again")
+	k := ExecKey("run-secout", "main/s1/a1")
+	assert.Equal(t, 1, second.startsOf(k), "the attach does not start the step again")
+	assert.Equal(t, 0, second.resumesOf(k))
+	assert.Equal(t, 1, second.attachesOf(k), "stdout is re-read by exactly one attach")
 	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
 }
 
@@ -504,4 +514,80 @@ func TestDurable_OutputFileGoneFailsExplicitly(t *testing.T) {
 	assert.True(t, found, "the run log must say why: %v", h.systemLines())
 	assert.Empty(t, second.ranSteps()[1:], "later steps are skipped after the failure")
 	assert.Equal(t, []string{"Failed"}, h.finishStatuses())
+}
+
+// A stopping agent whose attach is interrupted must leave the step alone: no
+// "cannot be re-evaluated" line, no Failed report, no finish.
+func TestDurable_StoppedDuringOutputAttachLeavesStepOpen(t *testing.T) {
+	h := newDurableHarness(t)
+	c := h.begin(simpleDurableClaim("run-attachstop",
+		api.ClaimStep{Name: "x", Run: "emit", Outputs: map[string]string{"k": "{{ .Stdout }}"}}))
+
+	first := newFakeDurableBackend()
+	first.scripts["x"] = durableScript{Stdout: "hello"}
+	h.runUntil(c, first, onJournalKey("main/s0/a1#r"))
+
+	h.takeover()
+	second := first.nextAgent()
+	second.onRun = func(ctx context.Context, _ api.ClaimStep) {
+		if se, ok := StepExecFrom(ctx); ok && se.AttachOnly {
+			h.cancelAgent() // the agent stops while it re-reads stdout
+			<-ctx.Done()
+		}
+	}
+	h.resume(c, second)
+
+	assert.Equal(t, []string{"Running"}, h.stepStatuses(0), "no Failed report from a stopping agent")
+	for _, l := range h.systemLines() {
+		assert.NotContains(t, l, "re-evaluated")
+	}
+	_, haveReport := h.entry("main/s0/report#r")
+	assert.False(t, haveReport)
+	assert.Empty(t, h.finishAttempts())
+}
+
+// A failed SetStepOutputs must not be recorded as sent: the agent retries, and
+// when it stops first the row stays open so the successor sends the outputs.
+func TestDurable_FailedOutputSendIsRetriedAndNotRecordedAsSent(t *testing.T) {
+	prevInit := RetryInitialWait
+	RetryInitialWait = time.Millisecond
+	t.Cleanup(func() { RetryInitialWait = prevInit })
+
+	h := newDurableHarness(t)
+	h.outputsFail = 2
+	c := h.begin(simpleDurableClaim("run-outretry",
+		api.ClaimStep{Name: "x", Run: "emit", Outputs: map[string]string{"k": "v"}}))
+	b := newFakeDurableBackend()
+	h.runUntil(c, b, nil)
+
+	assert.Equal(t, []map[string]string{{"k": "v"}}, h.stepOutputs(0), "outputs reach the controller after the retries")
+	raw, ok := h.entry("main/s0/outputs#r")
+	require.True(t, ok)
+	assert.JSONEq(t, `{"value":{"sent":["k"]},"error":""}`, string(raw))
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}
+
+func TestDurable_OutputSendInterruptedByStopStaysOpenAndIsResent(t *testing.T) {
+	prevInit := RetryInitialWait
+	RetryInitialWait = time.Millisecond
+	t.Cleanup(func() { RetryInitialWait = prevInit })
+
+	h := newDurableHarness(t)
+	h.outputsFail = 1000
+	c := h.begin(simpleDurableClaim("run-outstop",
+		api.ClaimStep{Name: "x", Run: "emit", Outputs: map[string]string{"k": "v"}}))
+	first := newFakeDurableBackend()
+	h.runUntil(c, first, onJournalKey("main/s0/outputs"))
+	_, closed := h.entry("main/s0/outputs#r")
+	assert.False(t, closed, "a failed send leaves the outputs row open")
+	assert.Empty(t, h.stepOutputs(0))
+
+	h.mu.Lock()
+	h.outputsFail = 0
+	h.mu.Unlock()
+	h.takeover()
+	h.resume(c, first.nextAgent())
+
+	assert.Equal(t, []map[string]string{{"k": "v"}}, h.stepOutputs(0), "the successor resends the outputs")
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
 }

@@ -57,6 +57,8 @@ type durableHarness struct {
 	requests   map[string]int // "METHOD path-pattern" -> count
 	logOffsets map[string]int64
 	secrets    map[string]string
+	// outputsFail is how many SetStepOutputs requests still answer 500.
+	outputsFail int
 
 	// stopAt, when set for the current run, is called for every event after it
 	// was applied; returning true cancels the agent's lifecycle context.
@@ -190,6 +192,16 @@ func newDurableHarness(t *testing.T) *durableHarness {
 		if !ownerOnly(w, r) {
 			return
 		}
+		h.mu.Lock()
+		fail := h.outputsFail > 0
+		if fail {
+			h.outputsFail--
+		}
+		h.mu.Unlock()
+		if fail {
+			http.Error(w, "injected outputs failure", http.StatusInternalServerError)
+			return
+		}
 		idx, _ := strconv.Atoi(r.PathValue("idx"))
 		var req api.SetOutputsRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -263,6 +275,17 @@ func (h *durableHarness) takeover() (agentID string, epoch int) {
 	h.owner = "agent-" + strconv.Itoa(h.agentSeq)
 	h.epoch++
 	return h.owner, h.epoch
+}
+
+// cancelAgent ends the running agent's lifecycle (it keeps ownership), like a
+// drain or shutdown.
+func (h *durableHarness) cancelAgent() {
+	h.stopMu.Lock()
+	cancel := h.cancel
+	h.stopMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 func (h *durableHarness) currentOwner() (string, int) {
@@ -447,8 +470,10 @@ type durableScript struct {
 // durableExecs models the executions that live in the pod and so survive an
 // agent: shared by every fakeDurableBackend of one test.
 type durableExecs struct {
-	mu     sync.Mutex
-	starts map[string]int // by exec key, or "name/matrixKey" without a StepExec
+	mu      sync.Mutex
+	starts  map[string]int // real starts: first non-attach call per exec key, or every call of a "name/matrixKey" label
+	resumes map[string]int // non-attach calls for an exec key that was already started
+	attachs map[string]int // AttachOnly calls
 }
 
 // fakeDurableBackend is a scripted ExecBackend that honours StepExec: an
@@ -480,7 +505,7 @@ type fakeDurableBackend struct {
 
 func newFakeDurableBackend() *fakeDurableBackend {
 	return &fakeDurableBackend{
-		execs:   &durableExecs{starts: map[string]int{}},
+		execs:   &durableExecs{starts: map[string]int{}, resumes: map[string]int{}, attachs: map[string]int{}},
 		scripts: map[string]durableScript{}, runText: map[string]string{}, deadlines: map[string]time.Time{},
 	}
 }
@@ -550,16 +575,22 @@ func (b *fakeDurableBackend) RunDefault(ctx context.Context, step api.ClaimStep,
 	if attach && attachErr != nil {
 		return 0, attachErr
 	}
-	if !attach {
-		b.execs.mu.Lock()
-		if b.execs.starts[startKey] == 0 || !isExecKey(startKey) {
-			b.execs.starts[startKey]++
-		}
-		b.execs.mu.Unlock()
+	b.execs.mu.Lock()
+	switch {
+	case attach:
+		b.execs.attachs[startKey]++
+	case b.execs.starts[startKey] == 0 || !isExecKey(startKey):
+		b.execs.starts[startKey]++
+	default:
+		b.execs.resumes[startKey]++
 	}
+	b.execs.mu.Unlock()
 
 	if onRun != nil {
 		onRun(ctx, step)
+	}
+	if attach && ctx.Err() != nil {
+		return -1, ctx.Err()
 	}
 	if sc.Lines > 0 {
 		for i := 1; i <= sc.Lines; i++ {
@@ -616,6 +647,21 @@ func (b *fakeDurableBackend) startsOf(key string) int {
 	b.execs.mu.Lock()
 	defer b.execs.mu.Unlock()
 	return b.execs.starts[key]
+}
+
+// resumesOf is how many times a non-attach call found the execution already
+// started (a resumed attempt; the real backend would attach to it).
+func (b *fakeDurableBackend) resumesOf(key string) int {
+	b.execs.mu.Lock()
+	defer b.execs.mu.Unlock()
+	return b.execs.resumes[key]
+}
+
+// attachesOf is how many AttachOnly calls the execution received.
+func (b *fakeDurableBackend) attachesOf(key string) int {
+	b.execs.mu.Lock()
+	defer b.execs.mu.Unlock()
+	return b.execs.attachs[key]
 }
 
 // scriptOf is the script text the step was last run with.

@@ -1424,6 +1424,10 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 						var buf bytes.Buffer
 						attachCtx := WithStepExec(stepCtx, StepExec{Key: lastExecKey, AttachOnly: true})
 						if _, aerr := lastInvoke(attachCtx, &buf, io.Discard); aerr != nil {
+							if j.Stopped() {
+								// The agent is leaving: not a verdict on the step.
+								return errJournalStopped
+							}
 							if errors.Is(aerr, ErrStepDirMissing) {
 								failOutputs("its outputs cannot be re-evaluated after an agent takeover because the step's output file in the pod is gone", aerr)
 							} else {
@@ -1480,16 +1484,32 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 									safe := FilterSecretOutputs(capturedOutputs, masker, func(k string) {
 										warnSkippedOutput(stepCtx, step.Index, k)
 									})
-									if len(safe) > 0 {
+									if len(safe) == 0 {
+										return outputsRec{Sent: sent}, nil
+									}
+									if !j.Enabled() {
 										if err := client.SetStepOutputs(stepCtx, agentID, c.RunID, step.Index, step.MatrixKey, safe); err != nil {
 											slog.Warn("store step outputs failed", "runID", c.RunID, "step", step.Name, "error", err)
-										} else {
-											for k := range safe {
-												sent = append(sent, k)
-											}
-											sort.Strings(sent)
 										}
+										return outputsRec{Sent: sent}, nil
 									}
+									// Durable: a failed send is never recorded as sent. It is
+									// retried; if the journal stops meanwhile, JournalDo writes no
+									// result and the successor sends again (the call is
+									// idempotent). A permanent rejection is recorded as an error
+									// and fails the run explicitly on replay.
+									var sendErr error
+									retryUntilSuccess(stepCtx, func(callCtx context.Context) error {
+										sendErr = client.SetStepOutputs(callCtx, agentID, c.RunID, step.Index, step.MatrixKey, safe)
+										return sendErr
+									})
+									if sendErr != nil {
+										return outputsRec{}, fmt.Errorf("store step outputs: %w", sendErr)
+									}
+									for k := range safe {
+										sent = append(sent, k)
+									}
+									sort.Strings(sent)
 									return outputsRec{Sent: sent}, nil
 								})
 							if oerr != nil {
