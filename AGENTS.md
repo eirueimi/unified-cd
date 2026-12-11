@@ -111,6 +111,8 @@ This is enforced by `TestNoPIIInTrackedFiles` (`internal/config/no_pii_test.go`)
 
 CI cannot see commit metadata or unpushed content, so install the local git hooks once per clone with `make hooks` (copies `scripts/githooks/*` into the shared hooks directory; does not use `core.hooksPath`, so Git LFS hooks keep working; `make hooks HOOKS_ARGS=--force` replaces a different existing hook). `pre-commit` rejects personal webmail in the author/committer identity and PII on added staged lines; `commit-msg` rejects webmail anywhere in the message, trailers included. Output names `file:line` and masks the value. Bypass with git's standard `git commit --no-verify`.
 
+`pre-commit` also runs `gitleaks git --pre-commit --staged --redact` when `gitleaks` is installed (hint and skip otherwise), and CI's `secret-scan` job scans the full history and tree; both use `.gitleaks.toml`. Never commit a real credential; use placeholders (`$TOKEN`, `<token>`) or build fake values at runtime in tests. If a finding is a genuine placeholder or fixture, add the narrowest allowlist entry (one rule, one path or pattern, commented) to `.gitleaks.toml`; never widen it to silence a real secret.
+
 ## Development
 
 ```bash

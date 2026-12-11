@@ -106,4 +106,26 @@ func TestGitHooks(t *testing.T) {
 		out, err := commit(run, noreply, "m\n\nCo-Authored-By: Claude <noreply@anthropic.com>")
 		require.NoError(t, err, out)
 	})
+	t.Run("staged secret rejected when gitleaks is installed", func(t *testing.T) {
+		if _, err := exec.LookPath("gitleaks"); err != nil {
+			t.Skip("gitleaks not installed")
+		}
+		run := hookRepo(t)
+		// Built at runtime so this file never contains a literal the scan flags.
+		key := "AKIA" + "ZQ7XK4MRB2WN5TP3"
+		write(run, "aws_access_key_id = "+key)
+		out, err := commit(run, noreply, "m")
+		require.Error(t, err, out)
+		require.Contains(t, out, "gitleaks: commit blocked")
+		require.NotContains(t, out, key, "secret must be redacted")
+	})
+	t.Run("placeholder auth header accepted when gitleaks is installed", func(t *testing.T) {
+		if _, err := exec.LookPath("gitleaks"); err != nil {
+			t.Skip("gitleaks not installed")
+		}
+		run := hookRepo(t)
+		write(run, `curl -H "Authorization: Bearer $TOKEN" http://localhost`)
+		out, err := commit(run, noreply, "m")
+		require.NoError(t, err, out)
+	})
 }

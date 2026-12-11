@@ -1,0 +1,85 @@
+# gitleaks configuration (https://github.com/gitleaks/gitleaks).
+#
+# Run by the pre-commit hook (scripts/githooks/pre-commit) and by the
+# "Secret scan" job in .github/workflows/ci.yml. Extends the default ruleset and
+# adds only narrow allowlists for findings audited as non-secrets: test fixtures,
+# throwaway test-rig values and placeholders. Every entry below names the rule it
+# applies to (targetRules); nothing is allowlisted globally. Before adding an
+# entry, confirm the value is not a real credential. A real one must be rotated,
+# not allowlisted.
+
+title = "unified-cd gitleaks config"
+
+[extend]
+useDefault = true
+
+# ---------------------------------------------------------------- curl-auth-header
+# Edge-case campaign scenarios, rig scripts and plans embed curl examples
+# against throwaway local docker-compose rigs.
+[[allowlists]]
+description = "curl-auth-header: shell variable or <angle> placeholders instead of a literal token"
+targetRules = ["curl-auth-header"]
+regexTarget = "secret"
+regexes = [
+  '''^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$''',  # Authorization: Bearer $TOKEN
+  '''^<[^<>]+>$''',                        # Authorization: Bearer <token>
+]
+
+[[allowlists]]
+description = "curl-auth-header: admin token of the local HA docker-compose test rig (test-only, never a deployed value)"
+targetRules = ["curl-auth-header"]
+regexTarget = "secret"
+regexes = ['''^ha-admin-token$''']
+
+[[allowlists]]
+description = "curl-auth-header: token of the throwaway kind cluster in CI (old ci.yml revisions only)"
+targetRules = ["curl-auth-header"]
+regexTarget = "secret"
+regexes = ['''^dev-token-change-me$''']
+
+# ---------------------------------------------------------------- generic-api-key
+[[allowlists]]
+description = "generic-api-key: REPLACE_WITH_* placeholders in the install Secret manifests (removed in #134, history only; operators had to replace them)"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^REPLACE_WITH_[A-Z0-9_]+$''']
+
+[[allowlists]]
+description = "generic-api-key: object-store cache key name used by the w7 poisoning scenario (a label, not a credential)"
+targetRules = ["generic-api-key"]
+regexTarget = "secret"
+regexes = ['''^edge-w7-poison-v1$''']
+
+[[allowlists]]
+description = "generic-api-key: pool-key digests printed by the edge-case campaign write-ups (hash of a pod pool shape, not a credential)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^test/edgecase/''']
+regexTarget = "match"
+regexes = ['''(?i)pool-?key''']
+
+[[allowlists]]
+description = "generic-api-key: fixed 64-hex controller KEK of local docker-compose test rigs (single-use throwaway rigs, protects no real data) and the plans that quote them"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''^test/ha/docker-compose\.(ha|hardfail)\.yaml$''',
+  '''^test/edgecase/compose/w7b-upgrade\.yaml$''',
+  '''^docs/superpowers/plans/2026-07-03-ha-(hardfailure|verification)\.md$''',
+]
+regexTarget = "match"
+regexes = ['''UNIFIED_CONTROLLER_KEY''']
+
+# ---------------------------------------------------------------- private-key
+# These are truncated or garbage PEM stubs used to test masking and parsing
+# errors (a bare header, base64 of plain text, the public PKCS#8 prefix). None
+# parses as a key.
+[[allowlists]]
+description = "private-key: fake PEM stubs in tests and in the plan that introduced one of them"
+targetRules = ["private-key"]
+paths = [
+  '''^internal/secrets/masker_test\.go$''',
+  '''^internal/gittoken/githubapp_test\.go$''',
+  '''^internal/controller/gitcred_resolver_test\.go$''',
+  '''^docs/superpowers/plans/2026-07-07-secret-mask-hardening\.md$''',
+]

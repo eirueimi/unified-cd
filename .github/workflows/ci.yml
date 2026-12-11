@@ -9,6 +9,38 @@ on:
   workflow_dispatch:
 
 jobs:
+  # Scans the full git history and the checked-out tree for committed secrets
+  # with gitleaks, using .gitleaks.toml. The binary is downloaded from the
+  # pinned release and verified against a checksum committed here, so there is
+  # no third-party action. Update GITLEAKS_VERSION and GITLEAKS_SHA256 together
+  # (checksums: gitleaks_<version>_checksums.txt on the release page).
+  secret-scan:
+    name: Secret scan (gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb # linux_x64 tarball
+    steps:
+      - uses: actions/checkout@v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Install gitleaks
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 -o "$RUNNER_TEMP/gitleaks.tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          mkdir -p "$HOME/bin"
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$HOME/bin" gitleaks
+          echo "$HOME/bin" >> "$GITHUB_PATH"
+      - name: Scan history
+        run: gitleaks git --redact --no-banner .
+      - name: Scan tree
+        run: gitleaks dir --redact --no-banner .
+
   unit:
     name: Unit tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
