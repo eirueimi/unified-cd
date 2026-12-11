@@ -73,18 +73,22 @@ func runExecDetached(args []string, stderr io.Writer) int {
 	return 0
 }
 
+// followUsageExit is the exit status of `follow` for a bad invocation
+// (EX_USAGE). Exit 2 strictly means the supervisor died and 1 a retryable I/O
+// error.
+const followUsageExit = 64
+
 // runFollow implements `follow --dir D [--stdout-from N] [--stderr-from M]`.
-// Step stdout goes to stdout and step stderr to stderr; ucd-sh's own errors
-// are reported on stderr after the stream and signalled by exit status 1.
+// Step stdout goes to stdout and step stderr to stderr, and NOTHING else is
+// ever written to either stream: the agent counts the bytes it receives as
+// step output to resume from, so a diagnostic here would corrupt the offsets.
+// It reports only through its exit status: 0 the step ended, 2 the supervisor
+// died, 64 a bad invocation, 1 any other (retryable) error.
 func runFollow(args []string, stdout, stderr io.Writer) int {
 	var outFrom, errFrom string
-	dir, rest, ok := parseDirFlags("follow", args, stderr, map[string]*string{"--stdout-from": &outFrom, "--stderr-from": &errFrom}, nil)
-	if !ok {
-		return 2
-	}
-	if dir == "" || len(rest) != 0 {
-		usage(stderr)
-		return 2
+	dir, rest, ok := parseDirFlags("follow", args, io.Discard, map[string]*string{"--stdout-from": &outFrom, "--stderr-from": &errFrom}, nil)
+	if !ok || dir == "" || len(rest) != 0 {
+		return followUsageExit
 	}
 	offsets := [2]int64{}
 	for i, s := range []string{outFrom, errFrom} {
@@ -93,13 +97,11 @@ func runFollow(args []string, stdout, stderr io.Writer) int {
 		}
 		n, err := strconv.ParseInt(s, 10, 64)
 		if err != nil || n < 0 {
-			fmt.Fprintf(stderr, "[ucd-sh] follow: invalid offset %q\n", s)
-			return 2
+			return followUsageExit
 		}
 		offsets[i] = n
 	}
 	if err := shim.Follow(context.Background(), dir, offsets[0], offsets[1], stdout, stderr, followPoll); err != nil {
-		fmt.Fprintf(stderr, "[ucd-sh] follow: %v\n", err)
 		if errors.Is(err, shim.ErrSupervisorDied) {
 			return 2
 		}

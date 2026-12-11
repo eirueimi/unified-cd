@@ -5,6 +5,10 @@ import (
 	"io"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
+
 	agentlib "github.com/eirueimi/unified-cd/internal/agent"
 )
 
@@ -60,6 +64,36 @@ func TestStepLogWriters_DurableWritersAreUntrackable(t *testing.T) {
 	for name, w := range map[string]io.Writer{"stdout": out, "stderr": errw} {
 		if _, ok := w.(interface{ Untracked() io.Writer }); !ok {
 			t.Fatalf("%s writer has no Untracked()", name)
+		}
+	}
+}
+
+func TestExecutorPodLost(t *testing.T) {
+	mk := func(phase corev1.PodPhase, term bool) *corev1.Pod {
+		cs := corev1.ContainerStatus{Name: "job"}
+		if term {
+			cs.State.Terminated = &corev1.ContainerStateTerminated{}
+		}
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: "ns"}, Status: corev1.PodStatus{Phase: phase, ContainerStatuses: []corev1.ContainerStatus{cs}}}
+	}
+	for _, tc := range []struct {
+		name string
+		pod  *corev1.Pod
+		want bool
+	}{
+		{"absent", nil, true},
+		{"running", mk(corev1.PodRunning, false), false},
+		{"container terminated", mk(corev1.PodRunning, true), true},
+		{"failed", mk(corev1.PodFailed, false), true},
+	} {
+		cl := fake.NewSimpleClientset()
+		if tc.pod != nil {
+			cl = fake.NewSimpleClientset(tc.pod)
+		}
+		e := &Executor{client: cl, namespace: "ns"}
+		got, err := e.podLost(context.Background(), "p", "")
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got %v err %v, want %v", tc.name, got, err, tc.want)
 		}
 	}
 }

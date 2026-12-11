@@ -306,3 +306,124 @@ func TestRunDetached_SignalRetriedWhileStarting(t *testing.T) {
 		t.Fatalf("signals = %v", f.signals)
 	}
 }
+
+// fakeClock advances only when sleep is called, so stall tests need no real waits.
+type fakeClock struct {
+	mu  sync.Mutex
+	t   time.Time
+	nap []time.Duration
+}
+
+func (c *fakeClock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *fakeClock) sleep(ctx context.Context, d time.Duration) bool {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.nap = append(c.nap, d)
+	c.mu.Unlock()
+	return ctx.Err() == nil
+}
+
+func stallTimings(c *fakeClock) detachedTimings {
+	return detachedTimings{signalGrace: time.Millisecond, startGrace: time.Second, retryDelay: time.Second,
+		stallBudget: 10 * time.Minute, backoffMax: 30 * time.Second, now: c.now, sleep: c.sleep}
+}
+
+func TestRunDetached_FollowErrorOutputIsNotCounted(t *testing.T) {
+	// The shim writes nothing but step bytes to follow's streams, so after a
+	// failed follow the next --stderr-from is exactly the real stderr bytes.
+	f := &detachedFake{}
+	f.follow = func(_ context.Context, n int, argv []string, stdout, stderr io.Writer) (int, error) {
+		if n == 1 {
+			io.WriteString(stdout, "abc")
+			io.WriteString(stderr, "XY")
+			return 1, nil
+		}
+		if flagValue(argv, "--stdout-from") != "3" || flagValue(argv, "--stderr-from") != "2" {
+			t.Errorf("second follow argv = %v", argv)
+		}
+		return 0, nil
+	}
+	c := &fakeClock{}
+	if code, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, stallTimings(c)); err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+}
+
+func TestRunDetached_BadFollowInvocationIsTerminal(t *testing.T) {
+	f := &detachedFake{follow: func(context.Context, int, []string, io.Writer, io.Writer) (int, error) { return 64, nil }}
+	_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, stallTimings(&fakeClock{}))
+	if err == nil || !strings.Contains(err.Error(), "bad ucd-sh follow invocation") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(f.argvsOf("follow")); n != 1 {
+		t.Fatalf("follow retried %d times", n)
+	}
+}
+
+func TestRunDetached_DiedAfterFollowExitsZero(t *testing.T) {
+	f := &detachedFake{}
+	f.status = func(n int) string {
+		if n == 1 {
+			return "running" // wait-started poll
+		}
+		return "died"
+	}
+	_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, stallTimings(&fakeClock{}))
+	if !errors.Is(err, errDetachedDied) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRunDetached_StallGivesUpAfterBudget(t *testing.T) {
+	f := &detachedFake{follow: func(context.Context, int, []string, io.Writer, io.Writer) (int, error) {
+		return 1, errors.New("connection refused")
+	}}
+	c := &fakeClock{}
+	tm := stallTimings(c)
+	tm.podLost = func(context.Context) (bool, error) { return false, errors.New("api server down") }
+	_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, tm)
+	if err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("err = %v", err)
+	}
+	if elapsed := c.now().Sub(time.Time{}); elapsed < 10*time.Minute || elapsed > 11*time.Minute {
+		t.Fatalf("gave up after %s of fake time, want ~10m", elapsed)
+	}
+	for _, d := range c.nap {
+		if d > 30*time.Second {
+			t.Fatalf("backoff %s exceeds cap", d)
+		}
+	}
+}
+
+func TestRunDetached_OutageShorterThanBudgetRecovers(t *testing.T) {
+	c := &fakeClock{}
+	f := &detachedFake{}
+	f.follow = func(ctx context.Context, n int, _ []string, _, _ io.Writer) (int, error) {
+		if c.now().Sub(time.Time{}) < 5*time.Minute {
+			return 1, errors.New("connection refused")
+		}
+		return 0, nil
+	}
+	tm := stallTimings(c)
+	tm.podLost = func(context.Context) (bool, error) { return false, errors.New("api server down") }
+	code, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, tm)
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+}
+
+func TestRunDetached_PodGoneReturnsAtOnce(t *testing.T) {
+	f := &detachedFake{follow: func(context.Context, int, []string, io.Writer, io.Writer) (int, error) {
+		return 1, errors.New("pods \"p\" not found")
+	}}
+	c := &fakeClock{}
+	tm := stallTimings(c)
+	tm.podLost = func(context.Context) (bool, error) { return true, nil }
+	_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, tm)
+	if err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(f.argvsOf("follow")); n != 1 || len(c.nap) != 0 {
+		t.Fatalf("follows=%d naps=%v", n, c.nap)
+	}
+}

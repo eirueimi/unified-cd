@@ -10,8 +10,15 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	agentlib "github.com/eirueimi/unified-cd/internal/agent"
 )
+
+// followUsageExit is `ucd-sh follow`'s exit status for a bad invocation.
+const followUsageExit = 64
 
 const (
 	// signalGrace is how long a cancelled step gets to exit after SIGTERM
@@ -23,11 +30,13 @@ const (
 	// followRetryDelay is the pause before re-following after a dropped stream.
 	followRetryDelay = time.Second
 
-	// maxDetachedFailures is the number of consecutive follow/status failures
-	// without progress after which runDetached gives up. A pod that is gone
-	// fails every exec at once, and the caller can only explain the loss
-	// (explainPodLoss) once this returns.
-	maxDetachedFailures = 30
+	// detachedStallBudget is how long follow/status may fail without progress
+	// before runDetached gives up. It matches the controller's default takeover
+	// timeout, so an API-server or network outage does not fail a durable step
+	// sooner than a takeover would have.
+	detachedStallBudget = 10 * time.Minute
+	// detachedBackoffMax caps the retry backoff while stalled.
+	detachedBackoffMax = 30 * time.Second
 
 	detachedStepsDir = "/.ucd/steps"
 )
@@ -45,12 +54,106 @@ type detachedExecer interface {
 	execArgv(ctx context.Context, podName, container string, cmd []string, stdout, stderr io.Writer) (int, error)
 }
 
-// detachedTimings are the waits of runDetached, injectable for tests.
+// detachedTimings are the waits and hooks of runDetached, injectable for tests.
 type detachedTimings struct {
 	signalGrace, startGrace, retryDelay time.Duration
+	// stallBudget and backoffMax bound retrying while follow/status fail with
+	// no progress; zero values mean detachedStallBudget and detachedBackoffMax.
+	stallBudget, backoffMax time.Duration
+	// now and sleep default to the wall clock; tests inject a fake one.
+	now   func() time.Time
+	sleep func(ctx context.Context, d time.Duration) bool
+	// podLost reports that the pod or the step's container is gone for good, so
+	// retrying is pointless. An error means it could not be determined (the API
+	// server may be down), which keeps retrying. Nil means "unknown".
+	podLost func(ctx context.Context) (bool, error)
 }
 
-var defaultDetachedTimings = detachedTimings{signalGrace: signalGrace, startGrace: detachedStartGrace, retryDelay: followRetryDelay}
+func (tm detachedTimings) withDefaults() detachedTimings {
+	if tm.stallBudget == 0 {
+		tm.stallBudget = detachedStallBudget
+	}
+	if tm.backoffMax == 0 {
+		tm.backoffMax = detachedBackoffMax
+	}
+	if tm.now == nil {
+		tm.now = time.Now
+	}
+	if tm.sleep == nil {
+		tm.sleep = sleepCtx
+	}
+	return tm
+}
+
+// stall tracks consecutive failures without progress.
+type stall struct {
+	since   time.Time
+	backoff time.Duration
+}
+
+// wait is called after a failure with no progress. It returns a non-nil error
+// when retrying is pointless (pod lost, or the stall budget is spent) and
+// otherwise sleeps with backoff; ok is false when ctx ended during the sleep.
+func (r *detachedRun) wait(ctx context.Context, st *stall, cause error) (ok bool, err error) {
+	if st.since.IsZero() {
+		st.since = r.tm.now()
+		st.backoff = r.tm.retryDelay
+	}
+	if r.tm.podLost != nil {
+		if lost, perr := r.tm.podLost(ctx); perr == nil && lost {
+			return false, fmt.Errorf("lost contact with detached step: the pod or its container is gone: %w", causeOrUnknown(cause))
+		}
+	}
+	if r.tm.now().Sub(st.since) >= r.tm.stallBudget {
+		return false, fmt.Errorf("lost contact with detached step for %s: %w", r.tm.stallBudget, causeOrUnknown(cause))
+	}
+	d := st.backoff
+	if st.backoff *= 2; st.backoff > r.tm.backoffMax {
+		st.backoff = r.tm.backoffMax
+	}
+	return r.tm.sleep(ctx, d), nil
+}
+
+func causeOrUnknown(err error) error {
+	if err == nil {
+		return errors.New("unknown error")
+	}
+	return err
+}
+
+// defaultDetachedTimings builds the production timings for e's pod.
+func (e *Executor) detachedTimings(podName, container string) detachedTimings {
+	return detachedTimings{
+		signalGrace: signalGrace, startGrace: detachedStartGrace, retryDelay: followRetryDelay,
+		podLost: func(ctx context.Context) (bool, error) { return e.podLost(ctx, podName, container) },
+	}
+}
+
+// podLost reports whether the pod is gone or has finished, or the named
+// container has terminated.
+func (e *Executor) podLost(ctx context.Context, podName, container string) (bool, error) {
+	if container == "" {
+		container = "job"
+	}
+	pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	pod, err := e.client.CoreV1().Pods(e.namespace).Get(pctx, podName, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
+		return true, nil
+	}
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.Name == container && cs.State.Terminated != nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 // RunDetached runs argv in the pod's container under the in-pod ucd-sh
 // supervisor so the step survives the agent: it starts the step (a no-op when
@@ -60,7 +163,7 @@ var defaultDetachedTimings = detachedTimings{signalGrace: signalGrace, startGrac
 // unless se.Detach reports the agent itself is stopping, in which case the
 // step is left running and ctx.Err() is returned.
 func (e *Executor) RunDetached(ctx context.Context, podName, container string, se agentlib.StepExec, argv []string, stdout, stderr io.Writer) (int, error) {
-	return runDetached(ctx, e, podName, container, se, argv, stdout, stderr, defaultDetachedTimings)
+	return runDetached(ctx, e, podName, container, se, argv, stdout, stderr, e.detachedTimings(podName, container))
 }
 
 type countingWriter struct {
@@ -85,6 +188,7 @@ type detachedRun struct {
 }
 
 func runDetached(ctx context.Context, ex detachedExecer, podName, container string, se agentlib.StepExec, argv []string, stdout, stderr io.Writer, tm detachedTimings) (int, error) {
+	tm = tm.withDefaults()
 	if se.Key == "" {
 		return -1, errors.New("detached step has no exec key")
 	}
@@ -124,7 +228,7 @@ func runDetached(ctx context.Context, ex detachedExecer, podName, container stri
 		return -1, err
 	}
 
-	failures := 0
+	var st stall
 	for {
 		before := r.out.n + r.errw.n
 		code, err := r.follow(ctx)
@@ -132,34 +236,35 @@ func runDetached(ctx context.Context, ex detachedExecer, podName, container stri
 			return r.stop(ctx)
 		}
 		if err == nil && code == 0 {
-			st, n, serr := r.status(ctx)
+			state, n, serr := r.status(ctx)
 			if ctx.Err() != nil {
 				return r.stop(ctx)
 			}
-			if serr == nil && st == "exited" {
+			if serr == nil && state == "exited" {
 				return n, nil
 			}
-			if serr == nil && st == "died" {
+			if serr == nil && state == "died" {
 				return -1, errDetachedDied
 			}
 			err = serr
 			if err == nil {
-				err = fmt.Errorf("step is %q after its output ended", st)
+				err = fmt.Errorf("step is %q after its output ended", state)
 			}
 		} else if err == nil && code == 2 {
 			return -1, errDetachedDied
+		} else if err == nil && code == followUsageExit {
+			return -1, errors.New("bad ucd-sh follow invocation (agent and shim versions may differ)")
+		} else if err == nil {
+			err = fmt.Errorf("ucd-sh follow exited %d", code)
 		}
 		if r.out.n+r.errw.n > before {
-			failures = 0
+			st = stall{}
 		}
-		failures++
-		if failures >= maxDetachedFailures {
-			if err == nil {
-				err = fmt.Errorf("ucd-sh follow exited %d", code)
-			}
-			return -1, fmt.Errorf("lost contact with detached step: %w", err)
+		ok, werr := r.wait(ctx, &st, err)
+		if werr != nil {
+			return -1, werr
 		}
-		if !sleepCtx(ctx, tm.retryDelay) {
+		if !ok {
 			return r.stop(ctx)
 		}
 	}
@@ -202,8 +307,8 @@ func (r *detachedRun) status(ctx context.Context) (state string, code int, err e
 // waitStarted returns once the step is running or exited, so that follow does
 // not poll a step whose command was never launched.
 func (r *detachedRun) waitStarted(ctx context.Context) error {
-	began := time.Now()
-	failures := 0
+	began := r.tm.now()
+	var stl stall
 	for {
 		st, _, err := r.status(ctx)
 		if ctx.Err() != nil {
@@ -211,9 +316,14 @@ func (r *detachedRun) waitStarted(ctx context.Context) error {
 		}
 		switch {
 		case err != nil:
-			if failures++; failures >= maxDetachedFailures {
-				return fmt.Errorf("lost contact with detached step: %w", err)
+			ok, werr := r.wait(ctx, &stl, err)
+			if werr != nil {
+				return werr
 			}
+			if !ok {
+				return ctx.Err()
+			}
+			continue
 		case st == "running" || st == "exited":
 			return nil
 		case st == "died":
@@ -221,13 +331,14 @@ func (r *detachedRun) waitStarted(ctx context.Context) error {
 		case st == "missing":
 			return agentlib.ErrStepDirMissing
 		case st == "starting":
-			if time.Since(began) >= r.tm.startGrace {
+			if r.tm.now().Sub(began) >= r.tm.startGrace {
 				return errDetachedStartLost
 			}
 		default:
 			return fmt.Errorf("unexpected detached step state %q", st)
 		}
-		if !sleepCtx(ctx, r.tm.retryDelay) {
+		stl = stall{}
+		if !r.tm.sleep(ctx, r.tm.retryDelay) {
 			return ctx.Err()
 		}
 	}
