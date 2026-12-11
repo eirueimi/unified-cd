@@ -110,8 +110,18 @@ func RequiredCaps(spec Spec) []string {
 	if needsPodTemplate {
 		caps = append(caps, CapPodTemplate)
 	}
-	if caps[0] != CapPod && len(HostDroppedPaths(pt)) > 0 {
-		caps = append(caps, CapHostCompat)
+	// hostcompat is required whenever the flag changed the classification: a
+	// host agent from before the flag drops hostCompatible when it decodes the
+	// run and classifies without it, so it must never claim a pod that
+	// classification pins to Kubernetes. That includes droppable keys that are
+	// present but empty or null (they drop nothing and are not logged, but the
+	// older agent would still refuse them).
+	if pt != nil && pt.HostCompatible && caps[0] != CapPod {
+		without := *pt
+		without.HostCompatible = false
+		if KubernetesOnlyReason(&without) != "" {
+			caps = append(caps, CapHostCompat)
+		}
 	}
 	return caps
 }

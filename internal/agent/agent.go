@@ -1146,7 +1146,7 @@ func (a *Agent) executeRunWith(ctx context.Context, c api.ClaimResponse, workDir
 		// settings are ignored on this agent. Say so, once per path, never with
 		// the values.
 		for _, p := range dsl.HostDroppedPaths(c.PodTemplate) {
-			a.warnRun(ctx, c.RunID, p+": ignored on host agent")
+			a.logRun(ctx, c.RunID, p+": ignored on host agent")
 		}
 	}
 
@@ -1401,6 +1401,13 @@ func ClaimWantsClean(c api.ClaimResponse) bool {
 // run-failing. Best-effort, like failRun's log line.
 func (a *Agent) warnRun(ctx context.Context, runID, reason string) {
 	slog.Warn(reason, "runId", runID)
+	a.logRun(ctx, runID, reason)
+}
+
+// logRun appends reason to the run's own log only (step -1, stderr), with no
+// agent-log line. Best-effort. The hostCompatible "ignored on host agent" lines
+// use it: they are for the job author, and the agent log gets no new warnings.
+func (a *Agent) logRun(ctx context.Context, runID, reason string) {
 	_ = a.Client.AppendLogBulk(ctx, a.ID, runID, -1, []api.LogAppendRequest{{
 		RunID:     runID,
 		StepIndex: -1,

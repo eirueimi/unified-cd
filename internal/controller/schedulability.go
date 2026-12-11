@@ -41,7 +41,14 @@ type Schedulability struct {
 // judged here.
 func EvaluateSchedulability(spec dsl.Spec, agents []api.AgentInfo, declaredVolumes map[string]bool) Schedulability {
 	req := dsl.RequiredCaps(spec)
-	ignored := dsl.HostDroppedPaths(spec.PodTemplate)
+	// Only a pod a host agent can run has settings a host agent would ignore; a
+	// pod pinned to Kubernetes by a never-droppable field is not run on a host.
+	// Empty or null droppable keys drop nothing, so they are not listed here
+	// even though RequiredCaps still asks for hostcompat for them.
+	var ignored []string
+	if req[0] != dsl.CapPod {
+		ignored = dsl.HostDroppedPaths(spec.PodTemplate)
+	}
 	reqVols := dsl.RequiredVolumes(spec)
 	vols, volsDependOnParams := judgeableVolumes(reqVols)
 	sel := spec.AgentSelector

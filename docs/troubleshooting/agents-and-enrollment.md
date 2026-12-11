@@ -339,6 +339,21 @@ cannot send the agent the template content, so the agent must not run.
 **Fix:** upgrade the controller first, apply your `PodTemplate` resources, then restart the agents.
 See the [migration guide](../operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md#upgrade-order).
 
+### An agent exits after an upgrade with `status=400` and `unknown capability: hostcompat`
+
+**Symptom:** a new host agent that has a container runtime exits shortly after start and claims no
+jobs. Its log ends with `permanent error, giving up retry`, `status=400` and
+`error=unknown capability: hostcompat` (the controller's response body). Kubernetes agents are not
+affected: they do not advertise `hostcompat`.
+
+**Cause:** the controller is older than the agent. Every host agent with a container runtime
+advertises the `hostcompat` capability (whether or not any job sets `podTemplate.hostCompatible`),
+and a controller that predates it rejects the registration. A 4xx is permanent, so the agent gives
+up instead of retrying.
+
+**Fix:** upgrade the controller first, then restart the agents (or let your service manager's
+restart loop do it). See [Capabilities and routing](../operator-manual/agents.md#capabilities-and-routing).
+
 ### A run fails with `controller did not resolve podTemplate <name>; upgrade the controller`
 
 **Symptom:** a run that names a template fails at once on a new agent, and the first line of its

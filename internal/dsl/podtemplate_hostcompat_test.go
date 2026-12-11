@@ -1,6 +1,8 @@
 package dsl
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -60,7 +62,11 @@ func TestHostCompat_DroppableContainerResources(t *testing.T) {
 
 			with := hcPod(true, nil, map[string]any{"resources": tc.resources})
 			assert.Equal(t, "", KubernetesOnlyReason(with))
-			assert.Equal(t, []string{"podTemplate.spec sets " + tc.path}, HostDroppedPaths(with))
+			logged := tc.path
+			if strings.HasSuffix(tc.path, "resources.limits") {
+				logged += " (unmappable entries)"
+			}
+			assert.Equal(t, []string{"podTemplate.spec sets " + logged}, HostDroppedPaths(with))
 		})
 	}
 }
@@ -76,7 +82,7 @@ func TestHostCompat_RequestsAndLimitsBothReported(t *testing.T) {
 	assert.Equal(t, []string{
 		"podTemplate.spec sets nodeSelector",
 		"podTemplate.spec sets containers[job].resources.requests",
-		"podTemplate.spec sets containers[job].resources.limits",
+		"podTemplate.spec sets containers[job].resources.limits (unmappable entries)",
 	}, HostDroppedPaths(pt))
 }
 
@@ -211,4 +217,47 @@ func TestHostCompat_Capability(t *testing.T) {
 	assert.Contains(t, got, "securitycontext")
 	assert.NotContains(t, NormalizeCapabilities([]string{"container"}), "hostcompat")
 	assert.Equal(t, []string{"pod", "securitycontext", "hostcompat"}, NormalizeCapabilities([]string{"pod", "securitycontext", "hostcompat"}))
+}
+
+// A droppable pod key that is present but empty or null drops nothing, yet
+// without the flag it would pin the pod to Kubernetes. A host agent that
+// predates the flag classifies without it and would refuse the run, so such a
+// pod must still require hostcompat.
+func TestHostCompat_EmptyDroppableKeysStillRequireHostCompat(t *testing.T) {
+	cases := map[string]map[string]any{
+		"empty map":    {"nodeSelector": map[string]any{}},
+		"empty list":   {"tolerations": []any{}},
+		"empty string": {"serviceAccountName": ""},
+		"null":         {"affinity": nil},
+	}
+	for name, keys := range cases {
+		t.Run(name, func(t *testing.T) {
+			pt := hcPod(true, keys, nil)
+			assert.Empty(t, HostDroppedPaths(pt), "nothing is dropped, so nothing is logged")
+			assert.Equal(t, []string{"container", "hostcompat"}, RequiredCaps(Spec{PodTemplate: pt}))
+			off := hcPod(false, keys, nil)
+			assert.Equal(t, []string{"pod"}, RequiredCaps(Spec{PodTemplate: off}))
+		})
+	}
+}
+
+// Invariant: whenever the flag turns a Kubernetes-only classification into a
+// host-runnable one, the run requires hostcompat.
+func TestHostCompat_FlagChangedClassificationRequiresHostCompat(t *testing.T) {
+	pods := []map[string]any{
+		{"nodeSelector": map[string]any{"a": "b"}},
+		{"nodeSelector": map[string]any{}},
+		{"tolerations": []any{}},
+		{"serviceAccountName": ""},
+		{"affinity": nil},
+		{"hostNetwork": true},
+		{"initContainers": []any{map[string]any{"name": "i", "image": "x"}}, "nodeSelector": map[string]any{}},
+		nil,
+	}
+	for _, keys := range pods {
+		on, off := hcPod(true, keys, nil), hcPod(false, keys, nil)
+		caps := RequiredCaps(Spec{PodTemplate: on})
+		changed := KubernetesOnlyReason(off) != "" && KubernetesOnlyReason(on) == ""
+		assert.Equal(t, changed, slices.Contains(caps, CapHostCompat), "%v", keys)
+	}
 }

@@ -99,12 +99,17 @@ Kubernetes-only scheduling and sizing settings and run anyway."
 ### Version skew
 
 - New capability `hostcompat` (name left to the builder). New host agents
-  advertise it unconditionally (no probe or config gate: dropping fields needs
-  no runtime support). `ValidCapability` accepts it. `NormalizeCapabilities` adds it when `pod` is present, like
+  advertise it whenever they have a container runtime (a pod run needs one
+  anyway; no other probe or config gate). `ValidCapability` accepts it. `NormalizeCapabilities` adds it when `pod` is present, like
   `securitycontext`, so Kubernetes agents need no change.
-- `RequiredCaps` appends it when the flag is set **and** at least one
-  droppable path is present. A flagged job with nothing to drop needs nothing
-  new, so it keeps running on old agents.
+- `RequiredCaps` appends it when the flag is set, the pod is not routed to
+  `pod`, **and** the flag changed the classification: classifying the pod
+  without the flag would pin it to Kubernetes. This is wider than "a path is
+  dropped": a droppable key that is present but empty or null (`nodeSelector:
+  {}`, a bare `affinity:`) drops nothing and is not logged, but a host agent
+  from before the flag would classify it without the flag and refuse the run,
+  so it still needs the capability. A flagged job with none of these keys needs
+  nothing new, so it keeps running on old agents.
 - Older host agents lack the capability and therefore never claim such runs.
 
 ### Wire
@@ -113,7 +118,11 @@ Kubernetes-only scheduling and sizing settings and run anyway."
   (`hostCompatible`), copied onto the claim like the rest of the job's
   `podTemplate`. The agent runs the same `dsl` classification itself; the
   controller does not precompute dropped paths.
-- An old controller never sends the flag, so a new agent behaves as today.
+- An old controller never sends the flag, but a new host agent with a
+  container runtime cannot register with it at all: the controller rejects the
+  `hostcompat` capability with `400 unknown capability: hostcompat` and the
+  agent exits (controller first, as for `podtemplate`). A new Kubernetes agent
+  advertises nothing new and is unaffected.
 
 ### Host agent
 
@@ -124,7 +133,7 @@ Kubernetes-only scheduling and sizing settings and run anyway."
   are logged at WARN in the agent log today; pod-level keys are dropped without
   any log. The run log is the user-facing notice for all of them; existing
   agent-log warnings stay as they are, and no new agent-log warnings are
-  added.
+  added: the "ignored on host agent" lines go to the run log only.
 
 ### Validation and visibility
 

@@ -182,3 +182,35 @@ func TestSchedulability_HostCompatOffHasNoIgnoredPaths(t *testing.T) {
 	assert.Empty(t, s.IgnoredOnHost)
 	assert.Equal(t, "requires a Kubernetes agent: podTemplate.spec sets nodeSelector", s.Reason)
 }
+
+// A flagged pod whose droppable key is empty still needs hostcompat: a host agent
+// from before the flag would classify it without the flag and refuse it. Nothing
+// is dropped, so nothing is listed as ignored.
+func TestSchedulability_HostCompatEmptyKeyNeedsCapability(t *testing.T) {
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{HostCompatible: true, Spec: map[string]any{
+		"nodeSelector": map[string]any{},
+		"containers":   []any{map[string]any{"name": "job", "image": "x"}},
+	}}}
+	require.Contains(t, dsl.RequiredCaps(spec), dsl.CapHostCompat)
+	oldHost := agent([]string{"native", "container", "podtemplate"}, nil)
+	newHost := agent([]string{"native", "container", "podtemplate", "hostcompat"}, nil)
+
+	s := EvaluateSchedulability(spec, []api.AgentInfo{oldHost}, nil)
+	assert.False(t, s.Satisfiable)
+	assert.Equal(t, "no registered agent provides capability hostcompat; upgrade the host agents to run jobs that set podTemplate.hostCompatible", s.Reason)
+	assert.Empty(t, s.IgnoredOnHost)
+	assert.True(t, EvaluateSchedulability(spec, []api.AgentInfo{newHost}, nil).Satisfiable)
+}
+
+// A flagged pod that a never-droppable field pins to Kubernetes cannot run on a
+// host, so it reports nothing as ignored on a host.
+func TestSchedulability_HostCompatPinnedReportsNoIgnored(t *testing.T) {
+	spec := dsl.Spec{PodTemplate: &dsl.JobPodTemplate{HostCompatible: true, Spec: map[string]any{
+		"nodeSelector": map[string]any{"a": "b"},
+		"hostNetwork":  true,
+		"containers":   []any{map[string]any{"name": "job", "image": "x"}},
+	}}}
+	s := EvaluateSchedulability(spec, nil, nil)
+	assert.Equal(t, []string{dsl.CapPod}, s.RequiredCaps)
+	assert.Empty(t, s.IgnoredOnHost)
+}

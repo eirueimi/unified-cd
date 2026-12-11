@@ -415,7 +415,9 @@ func hostDroppedResources(c map[string]any) []string {
 		out = append(out, "resources.requests")
 	}
 	if unmappableLimits(res) {
-		out = append(out, "resources.limits")
+		// The host still applies the cpu/memory entries it can map; only the
+		// rest is lost, so the log line says so.
+		out = append(out, "resources.limits (unmappable entries)")
 	}
 	return out
 }
