@@ -232,11 +232,29 @@ func newK8sBackend(a *K8sAgent, runID, jobName, podName, mountPath string, sidec
 	}
 }
 
+// detachedRunner is implemented by executors that can run a step under the
+// in-pod supervisor (*Executor); test fakes of stepExecutor need not.
+type detachedRunner interface {
+	RunDetached(ctx context.Context, podName, container string, se agentlib.StepExec, argv []string, stdout, stderr io.Writer) (int, error)
+}
+
+// execScript runs script in the container. A ctx carrying a StepExec (a
+// journaled, durable step attempt) runs it detached so it survives the agent;
+// any other ctx is a plain ExecStep, exactly as before durable runs.
+func (b *k8sBackend) execScript(ctx context.Context, podName, container, script string, shell, env []string, stdout, stderr io.Writer) (int, error) {
+	if se, ok := agentlib.StepExecFrom(ctx); ok {
+		if dr, ok := b.a.exec.(detachedRunner); ok {
+			return dr.RunDetached(ctx, podName, container, se, buildEnvShellCommand(shell, script, env), stdout, stderr)
+		}
+	}
+	return b.a.exec.ExecStep(ctx, podName, container, script, shell, env, stdout, stderr)
+}
+
 // RunDefault runs a step in the default (pooled/per-run) pod's container,
 // threading step.Shell (the controller-resolved effective interpreter argv;
 // nil means "apply the shim default") through to Executor.ExecStep.
 func (b *k8sBackend) RunDefault(ctx context.Context, step api.ClaimStep, script string, env []string, stdout, stderr io.Writer) (int, error) {
-	ec, err := b.a.exec.ExecStep(ctx, b.podName, execContainer(step), script, step.Shell, env, stdout, stderr)
+	ec, err := b.execScript(ctx, b.podName, execContainer(step), script, step.Shell, env, stdout, stderr)
 	return ec, b.explainPodLoss(ctx, b.podName, err)
 }
 
@@ -262,7 +280,7 @@ func (b *k8sBackend) RunNamedContainer(ctx context.Context, step api.ClaimStep, 
 	if dsl.IsForbiddenStepContainer(container) {
 		return -1, fmt.Errorf("k8s: refusing to exec into reserved container %q", container)
 	}
-	ec, err := b.a.exec.ExecStep(ctx, b.podName, container, script, step.Shell, env, stdout, stderr)
+	ec, err := b.execScript(ctx, b.podName, container, script, step.Shell, env, stdout, stderr)
 	return ec, b.explainPodLoss(ctx, b.podName, err)
 }
 
@@ -287,7 +305,7 @@ func (b *k8sBackend) RunInScope(ctx context.Context, h agentlib.ScopeHandle, scr
 	if !ok {
 		return -1, fmt.Errorf("RunInScope: no scope handle")
 	}
-	ec, err := b.a.exec.ExecStep(ctx, podName, "step", script, shell, env, stdout, stderr)
+	ec, err := b.execScript(ctx, podName, "step", script, shell, env, stdout, stderr)
 	return ec, b.explainPodLoss(ctx, podName, err)
 }
 
@@ -1272,7 +1290,7 @@ func (b *k8sBackend) RunPostHook(ctx context.Context, scope agentlib.ScopeHandle
 	if targetPod == "" {
 		targetPod = b.podName
 	}
-	_, err := b.a.exec.ExecStep(ctx, targetPod, container, script, shell, env, stdout, stderr)
+	_, err := b.execScript(ctx, targetPod, container, script, shell, env, stdout, stderr)
 	return b.explainPodLoss(ctx, targetPod, err)
 }
 
@@ -1315,6 +1333,12 @@ func (b *k8sBackend) StepLogWriters(ctx context.Context, stepIndex int) (stdout,
 	stderrPusher.SetMasker(b.masker)
 	stdoutPusher := agentlib.NewLogPusher(b.a.client, b.a.cfg.AgentID, b.runID, stepIndex, "stdout")
 	stdoutPusher.SetMasker(b.masker)
+	if se, ok := agentlib.StepExecFrom(ctx); ok {
+		// Durable step: resume shipping from the controller-accepted offsets so
+		// a re-followed stream is neither lost nor duplicated.
+		stdoutPusher.TrackOffsets(se.StreamKey("stdout"), se.Offsets.Stdout)
+		stderrPusher.TrackOffsets(se.StreamKey("stderr"), se.Offsets.Stderr)
+	}
 
 	flushCtx, stopAutoFlush := context.WithCancel(ctx)
 	stderrPusher.StartAutoFlush(flushCtx, logAutoFlushInterval)
