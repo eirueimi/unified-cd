@@ -79,9 +79,12 @@ func ValidCapability(s string) bool {
 //   - ... then podtemplate is appended when the job names a PodTemplate
 //     resource (whatever the routing above decided), or when a pod routed to
 //     [container] declares any volumes or container volumeMounts.
-//   - ... then hostcompat is appended last when the pod sets hostCompatible and
-//     HostDroppedPaths is non-empty and the pod is not routed to [pod] (a
-//     Kubernetes agent has hostcompat by construction, so it adds nothing there).
+//   - ... then hostcompat is appended last when the pod sets hostCompatible,
+//     is not routed to [pod], and classifying it without the flag would pin it
+//     to a Kubernetes agent (this includes droppable keys that are present but
+//     empty, which drop nothing but would fail a pre-hostcompat host agent's
+//     guard). A Kubernetes agent has hostcompat by construction, so it adds
+//     nothing there.
 //
 // The merged pod is the controller's snapshot with the job's override applied
 // (effectivePod). A named template without a snapshot classifies as an empty
