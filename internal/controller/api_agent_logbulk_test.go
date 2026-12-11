@@ -204,9 +204,11 @@ func TestLogBulk_OffsetDedupe(t *testing.T) {
 	assert.Equal(t, 0.0, testutil.ToFloat64(m.LogLinesForTest("dropped")), "duplicates must not count as sealed-dropped")
 }
 
-// TestLogBulk_DuplicateNotCountedOrPublished: a batch that is entirely
-// duplicates reports LogSeqDuplicate for every line; none of it is counted.
-func TestLogBulk_DuplicateNotCountedOrPublished(t *testing.T) {
+// TestLogBulk_DuplicateNotCounted: a batch that is entirely duplicates reports
+// LogSeqDuplicate for every line; none of it is counted. NOTIFY publishing
+// happens in the store; see TestAppendLogs_DuplicatesAreNotNotified in
+// internal/store.
+func TestLogBulk_DuplicateNotCounted(t *testing.T) {
 	s, pg := newTestServer(t)
 	m := metrics.New()
 	s.SetMetrics(m)

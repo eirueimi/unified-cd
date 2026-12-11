@@ -115,7 +115,10 @@ func (s *Server) createRunFromJobOrigin(ctx context.Context, jobName string, req
 	if errors.Is(err, store.ErrDuplicateChildRun) {
 		// Lost a race with a concurrent create of the same call: return the winner.
 		existing, gerr := s.store.GetChildRunByIdempotencyKey(ctx, call.ParentRunID, call.Key)
-		if gerr != nil || existing == nil {
+		if gerr != nil {
+			return nil, http.StatusInternalServerError, "create run: re-read duplicate child run: " + gerr.Error()
+		}
+		if existing == nil {
 			return nil, http.StatusInternalServerError, "create run: duplicate child run not found"
 		}
 		return existing, 0, ""

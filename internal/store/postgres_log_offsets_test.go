@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -113,4 +114,81 @@ func TestGetSidecarLogSince_MaxPerIndex(t *testing.T) {
 	require.Len(t, got, 2)
 	assert.True(t, got[dsl.SidecarLogIndexBase].Equal(base.Add(2*time.Second)))
 	assert.True(t, got[dsl.SidecarLogIndexBase+1].Equal(base.Add(time.Second)))
+}
+
+// TestAppendLogs_DuplicatesAreNotNotified: the NOTIFY that drives log SSE is
+// published by the store. An all-duplicate keyed batch must not notify; a
+// mixed batch notifies once, with the last kept (real) seq.
+func TestAppendLogs_DuplicatesAreNotNotified(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	id := newRunningRun(t, pg)
+
+	lctx, cancel := context.WithCancel(ctx)
+	global := make(chan string, 10)
+	perRun := make(chan string, 10)
+	done := make(chan struct{}, 2)
+	go func() {
+		_ = pg.ListenForNotify(lctx, LogAppendedChannel, func(p string) { global <- p })
+		done <- struct{}{}
+	}()
+	go func() {
+		_ = pg.ListenForNotify(lctx, "log_appended:"+id, func(p string) { perRun <- p })
+		done <- struct{}{}
+	}()
+	defer func() { cancel(); <-done; <-done }()
+	time.Sleep(500 * time.Millisecond) // let both LISTENs register
+
+	// Control: a fresh line notifies, proving the listeners are live.
+	_, err := pg.AppendLogs(ctx, []LogAppend{keyed(id, "k/stdout", 10, "a")})
+	require.NoError(t, err)
+	select {
+	case p := <-global:
+		assert.Equal(t, id, p)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no global notification for a fresh line")
+	}
+	select {
+	case <-perRun:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no per-run notification for a fresh line")
+	}
+
+	// All duplicates: no notification on either channel.
+	seqs, err := pg.AppendLogs(ctx, []LogAppend{keyed(id, "k/stdout", 10, "a")})
+	require.NoError(t, err)
+	require.Equal(t, []int64{LogSeqDuplicate}, seqs)
+	select {
+	case p := <-global:
+		t.Fatalf("unexpected global notification %q for an all-duplicate batch", p)
+	case p := <-perRun:
+		t.Fatalf("unexpected per-run notification %q for an all-duplicate batch", p)
+	case <-time.After(1 * time.Second):
+	}
+
+	// Mixed: exactly one notification per channel; the per-run payload is the
+	// last kept seq, never LogSeqDuplicate.
+	seqs, err = pg.AppendLogs(ctx, []LogAppend{keyed(id, "k/stdout", 10, "a"), keyed(id, "k/stdout", 20, "b")})
+	require.NoError(t, err)
+	require.Equal(t, LogSeqDuplicate, seqs[0])
+	select {
+	case p := <-global:
+		assert.Equal(t, id, p)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no global notification for a mixed batch")
+	}
+	select {
+	case p := <-perRun:
+		assert.Equal(t, fmt.Sprintf("%d", seqs[1]), p)
+		assert.NotEqual(t, "-1", p)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no per-run notification for a mixed batch")
+	}
+	select {
+	case p := <-global:
+		t.Fatalf("second global notification %q", p)
+	case p := <-perRun:
+		t.Fatalf("second per-run notification %q", p)
+	case <-time.After(500 * time.Millisecond):
+	}
 }
