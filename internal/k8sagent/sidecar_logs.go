@@ -45,9 +45,20 @@ type k8sSidecarPump struct {
 	masker   *secrets.Masker
 	sidecars []string    // user sidecar container names, declared order
 	since    metav1.Time // stream only logs at/after this run's claim time
+	// sinceByName overrides since for a sidecar a takeover agent resumes from the
+	// latest time the controller stored for it; nil (or absent) means since.
+	sinceByName map[string]metav1.Time
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+}
+
+// sinceFor is the time the named sidecar's log stream starts from.
+func (p *k8sSidecarPump) sinceFor(name string) metav1.Time {
+	if t, ok := p.sinceByName[name]; ok {
+		return t
+	}
+	return p.since
 }
 
 func (p *k8sSidecarPump) Start(ctx context.Context) {
@@ -78,7 +89,7 @@ func (p *k8sSidecarPump) stream(ctx context.Context, ordinal int, name string) {
 	// see the host pump's identical comment in internal/agent/sidecar_logs.go.
 	flushCtx := context.WithoutCancel(ctx)
 	p.reportStatus(flushCtx, name, idx, "running", nil)
-	if err := streamPodContainerLogs(ctx, p.client, p.ns, p.pod, name, p.since, pusher); err != nil {
+	if err := streamPodContainerLogs(ctx, p.client, p.ns, p.pod, name, p.sinceFor(name), pusher); err != nil {
 		slog.Warn("k8s sidecar log stream error", "container", name, "error", err)
 	}
 	pusher.Flush(flushCtx)

@@ -156,11 +156,7 @@ func buildArtifactSidecarContainer(sidecar SidecarSpec) (corev1.Container, []cor
 // for a pod that mounts none, which is every pooled pod. The pod is labelled
 // with each volume it holds, and that label is what BusyVolumes reads.
 func BuildPod(runID, namespace string, jobTmpl *dsl.JobPodTemplate, fallbackImage string, sidecar SidecarSpec, shimImage string, vols []PodVolume) (*corev1.Pod, error) {
-	suffix := runID
-	if len(suffix) > 16 {
-		suffix = suffix[:16]
-	}
-	podName := fmt.Sprintf("ucd-run-%s", suffix)
+	podName := claimPodName(runID)
 
 	labels := map[string]string{
 		"app":              "unified-cd-agent",

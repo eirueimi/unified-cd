@@ -58,6 +58,15 @@ type K8sAgent struct {
 	// dispatch executes one claimed run. Defaults to executeRun; overridable in
 	// tests to exercise the claim loop's drain/concurrency without a pod backend.
 	dispatch func(ctx context.Context, c api.ClaimResponse)
+	// resume continues one durable run taken over from a lost agent. Defaults to
+	// resumeRun; overridable in tests to exercise the takeover loop without a
+	// cluster.
+	resume func(ctx context.Context, runID string, epoch int)
+	// groupStamped is set once a claim carrying this agent's agentName and
+	// capabilities has been answered, so the controller holds this agent's
+	// takeover group. The orphan poll waits for it: an agent whose row was
+	// recreated without the group would otherwise be offered no orphans.
+	groupStamped atomic.Bool
 
 	// podBindings tracks, for every run this process currently has in
 	// flight, the Pod (name + UID) executing it — see podbindings.go. A
@@ -139,6 +148,7 @@ func NewK8sAgent(cfg Config, agentClient *agentlib.Client, pm *PodManager, exec 
 		pool.limitFor = func(pt *dsl.JobPodTemplate) (resource.Quantity, bool) { return resolveWorkspaceSizeLimit(a.cfg, pt) }
 	}
 	a.dispatch = a.executeRun
+	a.resume = a.resumeRun
 	return a
 }
 
@@ -290,9 +300,21 @@ func (a *K8sAgent) Run(ctx context.Context) error {
 // tracks in-flight dispatched runs (shared across both pools so drain waits for
 // all), and activeRuns feeds the heartbeat.
 func (a *K8sAgent) k8sClaimLoop(ctx, runCtx context.Context, labels []string, sem chan struct{}, wg *sync.WaitGroup, activeRuns *agentlib.RunSet, detached bool) {
+	// A durable agent also takes over runs a lost agent of its group left behind
+	// (takeover.go), at most every orphanPollInterval. The claim long poll is
+	// shortened to the same interval, so the loop comes back here in time.
+	claimWait := "30s"
+	if a.cfg.DurableEnabled() {
+		claimWait = fmt.Sprintf("%ds", int(orphanPollInterval/time.Second))
+	}
+	var lastOrphanPoll time.Time
 	for {
 		if ctx.Err() != nil {
 			return
+		}
+		if a.cfg.DurableEnabled() && a.groupStamped.Load() && time.Since(lastOrphanPoll) >= orphanPollInterval {
+			lastOrphanPoll = time.Now()
+			a.pollOrphans(ctx, runCtx, sem, wg, activeRuns, detached)
 		}
 		if sem != nil {
 			select {
@@ -304,7 +326,7 @@ func (a *K8sAgent) k8sClaimLoop(ctx, runCtx context.Context, labels []string, se
 		var resp api.ClaimResponse
 		var err error
 		if detached {
-			resp, err = a.client.ClaimDetached(ctx, a.cfg.AgentID, "30s", labels)
+			resp, err = a.client.ClaimDetached(ctx, a.cfg.AgentID, claimWait, labels)
 		} else {
 			// The volumes this agent declares, and the exclusive ones a live pod
 			// holds (empty for an agent that declares none).
@@ -314,7 +336,10 @@ func (a *K8sAgent) k8sClaimLoop(ctx, runCtx context.Context, labels []string, se
 			// pod back so the row can claim the runs only this agent can run.
 			req.Capabilities = k8sAgentCapabilities(a.cfg.DurableEnabled())
 			req.AgentName = a.takeoverAgentName()
-			resp, err = a.client.Claim(ctx, a.cfg.AgentID, "30s", labels, req)
+			resp, err = a.client.Claim(ctx, a.cfg.AgentID, claimWait, labels, req)
+			if err == nil {
+				a.groupStamped.Store(true)
+			}
 		}
 		if err != nil {
 			if sem != nil {
@@ -551,7 +576,7 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 	if _, err := agentlib.JournalRecord(ctx, j, "run/pod-ready", "run", func() podReadyRecord {
 		return podReadyRecord{
 			PodName: podName, PodUID: podUID, Pooled: usePool, MountPath: mountPath,
-			VolumePaths: volumePaths, Volumes: mounted, ClaimSince: claimSince.Time,
+			VolumePaths: volumePaths, Volumes: mounted, RootVolume: rootVolume, ClaimSince: claimSince.Time,
 		}
 	}); err != nil {
 		if !j.Stopped() {
@@ -635,7 +660,10 @@ type podReadyRecord struct {
 	MountPath   string                   `json:"mountPath"`
 	VolumePaths map[string]string        `json:"volumePaths,omitempty"`
 	Volumes     []agentlib.MountedVolume `json:"volumes,omitempty"`
-	ClaimSince  time.Time                `json:"claimSince"`
+	// RootVolume is true when a volume is the workspace itself, which a takeover
+	// agent needs to decide whether a job's requested wipe still applies.
+	RootVolume bool      `json:"rootVolume,omitempty"`
+	ClaimSince time.Time `json:"claimSince"`
 }
 
 // journaledClear runs clearReusedWorkspace once per run across agent restarts

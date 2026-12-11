@@ -213,6 +213,9 @@ type k8sBackend struct {
 	sidecarNames []string
 	claimSince   metav1.Time
 	sidecarPump  *k8sSidecarPump
+	// sidecarSince, set by a takeover agent, resumes a sidecar's log stream
+	// from the controller's latest stored line instead of from claimSince.
+	sidecarSince map[string]metav1.Time
 
 	// journal is the run's journal for a durable claim (nil otherwise): scope
 	// pod creation is recorded in it so a takeover agent can re-adopt the pods.
@@ -1334,7 +1337,7 @@ func (b *k8sBackend) SetMasker(m *secrets.Masker) {
 	b.sidecarPump = &k8sSidecarPump{
 		client: pm.Client(), logs: b.a.client, ns: b.a.cfg.Namespace,
 		pod: b.podName, agentID: b.a.cfg.AgentID, runID: b.runID,
-		masker: b.masker, sidecars: b.sidecarNames, since: b.claimSince,
+		masker: b.masker, sidecars: b.sidecarNames, since: b.claimSince, sinceByName: b.sidecarSince,
 	}
 	// context.Background(): the streams must outlive per-step cancellation;
 	// Stop (called from CloseScopes) cancels them at claim end.
