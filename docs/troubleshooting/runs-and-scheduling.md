@@ -505,9 +505,11 @@ A Kubernetes run fails with this line in its run log shortly after an agent was 
 The agent was lost before the run's job Pod was `Running`, so no step had run and
 the run should have been requeued. The agent that took it over deleted the partial
 claim Pod and asked the controller to requeue the run, and the controller refused
-(for example the run was cancelled or finished in the meantime, or it no longer
-belongs to the same takeover group). The run is then failed rather than left
-`Running`.
+because the run is no longer `Running` and owned by this agent (for example it
+was cancelled or finished in the meantime). The run is then failed rather than
+left `Running`. (If the requeue call itself errors, for example a `403`, the agent
+only logs `k8s: could not requeue a taken-over run whose pod was never ready` and
+does not fail the run.)
 
 **Fix**
 
