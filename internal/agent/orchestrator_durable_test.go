@@ -1325,3 +1325,31 @@ func TestDurable_OutputsRecoveredAfterStepDeadline(t *testing.T) {
 	}
 	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
 }
+
+// Item B-M4: an agent that stops while it evaluates a step's if: (the journal
+// stopped after the intent row) sends neither the Skipped report nor the
+// fail-closed Failed report: it writes nothing after its own shutdown, and the
+// successor decides and reports once.
+func TestDurable_StoppedDuringIfSendsNoReport(t *testing.T) {
+	for _, tc := range []struct{ name, cond, want string }{
+		{"skipped", "false", "Skipped"},
+		{"fail closed", "nosuchfunc()", "Failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDurableHarness(t)
+			c := h.begin(simpleDurableClaim("run-ifstop", api.ClaimStep{Name: "gated", Run: "echo gated", If: tc.cond}))
+			h.stepsSurviveDeath.Store(true) // make a report the dying agent wrongly sends visible
+			first := newFakeDurableBackend()
+			h.runUntil(c, first, onJournalKey("main/s0/if"))
+			_, haveIntent := h.entry("main/s0/if")
+			_, haveResult := h.entry("main/s0/if#r")
+			require.True(t, haveIntent)
+			require.False(t, haveResult)
+			assert.Empty(t, h.stepStatuses(0), "a stopping agent must not report the if: outcome")
+
+			h.takeover()
+			h.resume(c, first.nextAgent())
+			assert.Equal(t, []string{tc.want}, h.stepStatuses(0), "the successor reports once")
+		})
+	}
+}

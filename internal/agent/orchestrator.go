@@ -1000,6 +1000,12 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 				if out.Warnings == nil {
 					out.Warnings = []string{}
 				}
+				// A stopped journal (taken over, or this agent leaving) writes
+				// no result row for this decision, so the successor evaluates
+				// it again and reports it: this agent sends nothing.
+				if j.Stopped() {
+					return out, nil
+				}
 				if err != nil {
 					// FAIL CLOSED. A condition that cannot be evaluated must never
 					// run the step it gates (a deploy gate failing open is the
