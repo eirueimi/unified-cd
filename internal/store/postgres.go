@@ -1100,12 +1100,15 @@ func (p *Postgres) claimNextRun(ctx context.Context, agentID string, agentLabels
 		       -- the run because the agent row can be deleted before takeover.
 		       durable = (a.takeover_group IS NOT NULL AND 'durable' = ANY(COALESCE(a.capabilities, '{}'))),
 		       takeover_group = a.takeover_group,
-		       claim_epoch = 0,
+		       -- The epoch only ever grows (claim, takeover and requeue each
+		       -- add one), so a driver of an earlier claim of this run never
+		       -- matches the current epoch again, even under the same agent ID.
+		       claim_epoch = r.claim_epoch + 1,
 		       takeover_after = NULL
 		FROM picked LEFT JOIN agents a ON a.id = $1
 		WHERE r.id = picked.id
 		RETURNING r.id, r.job_name, r.status, r.params, r.spec, r.created_at, r.updated_at,
-		          r.triggered_by, r.display_name, COALESCE(r.trigger, ''), r.job_labels, r.job_annotations, r.scheduled_at, r.durable;
+		          r.triggered_by, r.display_name, COALESCE(r.trigger, ''), r.job_labels, r.job_annotations, r.scheduled_at, r.durable, r.claim_epoch;
 	`
 	var cr ClaimedRun
 	var status string
@@ -1113,7 +1116,7 @@ func (p *Postgres) claimNextRun(ctx context.Context, agentID string, agentLabels
 	var displayName *string
 	err := p.pool.QueryRow(ctx, q, agentID, agentLabels, detached, busyVolumes, dsl.LegacyAgentCapabilities()).
 		Scan(&cr.ID, &cr.JobName, &status, &paramsOut, &cr.Spec, &cr.CreatedAt, &cr.UpdatedAt,
-			&cr.TriggeredBy, &displayName, &cr.Trigger, &labelsOut, &annotationsOut, &cr.ScheduledAt, &cr.Durable)
+			&cr.TriggeredBy, &displayName, &cr.Trigger, &labelsOut, &annotationsOut, &cr.ScheduledAt, &cr.Durable, &cr.ClaimEpoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -1135,7 +1138,9 @@ func (p *Postgres) claimNextRun(ctx context.Context, agentID string, agentLabels
 
 // RequeueClaimedRun reverses exactly the columns claimNextRun's UPDATE wrote
 // (status, claimed_by, claimed_at and the durable state: durable, takeover_group,
-// claim_epoch, takeover_after) and deletes the run's journal, so the run goes
+// takeover_after; claim_epoch is advanced, never reset, so no driver of the
+// claim being undone can match a later claim's epoch) and deletes the run's
+// journal, so the run goes
 // back to the queue in the state it was picked from. Nothing else is written between the claim and
 // a caller's decision to requeue: the run's concurrency slot was taken at
 // Pending -> Queued and is untouched here, its planned steps were written at
@@ -1152,7 +1157,7 @@ func (p *Postgres) RequeueClaimedRun(ctx context.Context, runID, agentID string)
 	defer tx.Rollback(ctx)
 	ct, err := tx.Exec(ctx, `
 		UPDATE runs SET status = 'Queued', claimed_by = NULL, claimed_at = NULL, updated_at = NOW(),
-		       durable = false, claim_epoch = 0, takeover_after = NULL, takeover_group = NULL
+		       durable = false, claim_epoch = claim_epoch + 1, takeover_after = NULL, takeover_group = NULL
 		WHERE id = $1 AND status = 'Running' AND claimed_by = $2`, runID, agentID)
 	if err != nil {
 		return false, fmt.Errorf("requeue claimed run: %w", err)

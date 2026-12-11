@@ -52,7 +52,7 @@ func (s *Server) writeClaimSnapshot(ctx context.Context, runID string, resp api.
 	if err != nil {
 		return err
 	}
-	return s.store.AppendRunJournal(ctx, runID, 0, []store.JournalEntry{
+	return s.store.AppendRunJournal(ctx, runID, resp.ClaimEpoch, []store.JournalEntry{
 		{Seq: 0, Key: claimJournalKey, Kind: claimJournalKey, Payload: payload},
 	})
 }

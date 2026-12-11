@@ -103,11 +103,11 @@ func TestClaim_DurableWritesClaimSnapshot(t *testing.T) {
 		AgentName: "ci", Capabilities: []string{"pod", "container", "podtemplate", "durable"},
 	})
 	assert.True(t, resp.Durable)
-	assert.Equal(t, 0, resp.ClaimEpoch)
+	assert.Equal(t, 1, resp.ClaimEpoch, "the first claim advances the epoch from 0")
 
 	epoch, entries, err := pg.GetRunJournal(t.Context(), resp.RunID)
 	require.NoError(t, err)
-	assert.Equal(t, 0, epoch)
+	assert.Equal(t, 1, epoch)
 	require.Len(t, entries, 1)
 	assert.Equal(t, int64(0), entries[0].Seq)
 	assert.Equal(t, "claim", entries[0].Key)
@@ -146,24 +146,24 @@ func TestAppendJournal_StatusCodes(t *testing.T) {
 		return agentReq(t, s, tok, http.MethodPost, journalPath(agent, run), api.JournalAppendRequest{ClaimEpoch: epoch, Entries: entries})
 	}
 
-	assert.Equal(t, http.StatusNoContent, post(owner, durableTestAgent, 0, e(1, "a", `{"x":1}`)).Code)
-	assert.Equal(t, http.StatusUnprocessableEntity, post(owner, durableTestAgent, 0, e(5, "gap", `{}`)).Code)
-	assert.Equal(t, http.StatusUnprocessableEntity, post(owner, durableTestAgent, 0, e(2, "a", `{"x":2}`)).Code)
-	assert.Equal(t, http.StatusConflict, post(owner, durableTestAgent, 1, e(2, "b", `{}`)).Code)
-	assert.Equal(t, http.StatusForbidden, post(other, "k8s:c1:ns:uid2", 0, e(2, "b", `{}`)).Code)
+	assert.Equal(t, http.StatusNoContent, post(owner, durableTestAgent, 1, e(1, "a", `{"x":1}`)).Code)
+	assert.Equal(t, http.StatusUnprocessableEntity, post(owner, durableTestAgent, 1, e(5, "gap", `{}`)).Code)
+	assert.Equal(t, http.StatusUnprocessableEntity, post(owner, durableTestAgent, 1, e(2, "a", `{"x":2}`)).Code)
+	assert.Equal(t, http.StatusConflict, post(owner, durableTestAgent, 2, e(2, "b", `{}`)).Code)
+	assert.Equal(t, http.StatusForbidden, post(other, "k8s:c1:ns:uid2", 1, e(2, "b", `{}`)).Code)
 
 	// Limits: 400.
 	many := make([]api.JournalEntry, 101)
 	for i := range many {
 		many[i] = e(int64(i+2), "m"+strings.Repeat("x", i), `{}`)
 	}
-	assert.Equal(t, http.StatusBadRequest, post(owner, durableTestAgent, 0, many...).Code)
+	assert.Equal(t, http.StatusBadRequest, post(owner, durableTestAgent, 1, many...).Code)
 	big := `"` + strings.Repeat("a", 64*1024) + `"`
-	assert.Equal(t, http.StatusBadRequest, post(owner, durableTestAgent, 0, e(2, "big", big)).Code)
+	assert.Equal(t, http.StatusBadRequest, post(owner, durableTestAgent, 1, e(2, "big", big)).Code)
 
 	rec := agentReq(t, s, owner, http.MethodPost, "/api/v1/agents/"+durableTestAgent+"/runs/"+run+"/finish", map[string]string{"status": "Succeeded"})
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-	rec = post(owner, durableTestAgent, 0, e(2, "late", `{}`))
+	rec = post(owner, durableTestAgent, 1, e(2, "late", `{}`))
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Contains(t, rec.Body.String(), `"alreadyFinalized":true`)
 }
@@ -176,7 +176,7 @@ func TestGetJournal_OwnerOnly(t *testing.T) {
 	owner := issueAgentAccessForTest(t, pg, durableTestAgent, nil, nil)
 	other := issueAgentAccessForTest(t, pg, "k8s:c1:ns:uid2", nil, nil)
 	rec := agentReq(t, s, owner, http.MethodPost, journalPath(durableTestAgent, resp.RunID), api.JournalAppendRequest{
-		Entries: []api.JournalEntry{{Seq: 1, Key: "a", Kind: "k", Payload: json.RawMessage(`{"x":1}`)}},
+		ClaimEpoch: 1, Entries: []api.JournalEntry{{Seq: 1, Key: "a", Kind: "k", Payload: json.RawMessage(`{"x":1}`)}},
 	})
 	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
 
@@ -184,7 +184,7 @@ func TestGetJournal_OwnerOnly(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	var got api.JournalResponse
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
-	assert.Equal(t, 0, got.ClaimEpoch)
+	assert.Equal(t, 1, got.ClaimEpoch)
 	require.Len(t, got.Entries, 2)
 	assert.Equal(t, "claim", got.Entries[0].Key)
 	assert.JSONEq(t, `{"x":1}`, string(got.Entries[1].Payload))
@@ -415,7 +415,7 @@ func TestTakeover_EndpointRaceOneWinner(t *testing.T) {
 		if codes[i] == http.StatusOK {
 			var resp api.TakeoverResponse
 			require.NoError(t, json.Unmarshal([]byte(bodies[i]), &resp))
-			assert.Equal(t, api.TakeoverResponse{RunID: run, ClaimEpoch: 1}, resp)
+			assert.Equal(t, api.TakeoverResponse{RunID: run, ClaimEpoch: 2}, resp)
 		} else {
 			assert.Contains(t, bodies[i], "run is not available for takeover")
 		}

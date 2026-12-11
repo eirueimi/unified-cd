@@ -130,7 +130,7 @@ func TestTakeoverRun_SameGroupWinsOnce(t *testing.T) {
 		if ok {
 			oks++
 			winner = a
-			assert.Equal(t, 1, epoch)
+			assert.Equal(t, 2, epoch)
 		}
 	}
 	require.Equal(t, 1, oks)
@@ -138,7 +138,7 @@ func TestTakeoverRun_SameGroupWinsOnce(t *testing.T) {
 	got, err := pg.GetRun(ctx, id)
 	require.NoError(t, err)
 	assert.Nil(t, got.TakeoverAfter)
-	assert.Equal(t, 1, got.ClaimEpoch)
+	assert.Equal(t, 2, got.ClaimEpoch)
 	var claimedBy string
 	var claimedAt time.Time
 	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT claimed_by, claimed_at FROM runs WHERE id=$1`, id).Scan(&claimedBy, &claimedAt))
@@ -299,7 +299,7 @@ func TestTakeoverRun_SelfRefused(t *testing.T) {
 	assert.False(t, ok)
 	got, err := pg.GetRun(ctx, id)
 	require.NoError(t, err)
-	assert.Equal(t, 0, got.ClaimEpoch)
+	assert.Equal(t, 1, got.ClaimEpoch)
 	assert.NotNil(t, got.TakeoverAfter)
 }
 
@@ -342,4 +342,38 @@ func TestClearTakeoverForOwner(t *testing.T) {
 	got, err := pg.GetRun(ctx, id)
 	require.NoError(t, err)
 	assert.Nil(t, got.TakeoverAfter)
+}
+
+// claim_epoch never goes back: every claim, takeover and requeue advances it,
+// so a driver of an earlier claim of the same run, even by the same agent ID,
+// never matches the current epoch again.
+func TestClaimEpoch_Monotonic(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	id := durableRun(t, pg, "j1", "k1", "G", false)
+	epochOf := func() int {
+		got, err := pg.GetRun(ctx, id)
+		require.NoError(t, err)
+		return got.ClaimEpoch
+	}
+	assert.Equal(t, 1, epochOf(), "a claim advances the epoch")
+
+	addDurableAgent(t, pg, "k2", "G")
+	_, err := pg.MarkRunAwaitingTakeover(ctx, id)
+	require.NoError(t, err)
+	epoch, ok, err := pg.TakeoverRun(ctx, id, "k2", nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, 2, epoch)
+
+	requeued, err := pg.RequeueClaimedRun(ctx, id, "k2")
+	require.NoError(t, err)
+	require.True(t, requeued)
+	assert.Equal(t, 3, epochOf(), "a requeue advances the epoch")
+
+	claimed, err := pg.ClaimNextRun(ctx, "k1", nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, claimed)
+	assert.Equal(t, 4, claimed.ClaimEpoch, "the claim returns the new epoch")
+	assert.Equal(t, 4, epochOf())
 }

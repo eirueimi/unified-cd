@@ -120,7 +120,7 @@ type Run struct {
 	JobLabels      map[string]string `json:"jobLabels,omitempty"`
 	JobAnnotations map[string]string `json:"jobAnnotations,omitempty"`
 	// Durable marks a run journaled for takeover by another agent of the same
-	// group; ClaimEpoch counts takeovers; TakeoverAfter is set while the run
+	// group; ClaimEpoch grows with every claim, takeover and requeue; TakeoverAfter is set while the run
 	// awaits a takeover.
 	Durable       bool       `json:"durable,omitempty"`
 	ClaimEpoch    int        `json:"claimEpoch,omitempty"`
@@ -328,7 +328,8 @@ type ClaimResponse struct {
 	Volumes []dsl.VolumeMount `json:"volumes,omitempty"`
 	// Durable is true when the controller journals this run so another agent of
 	// the same takeover group can resume it. ClaimEpoch is the claim's epoch
-	// (0 for the first claim); journal appends must echo it.
+	// (it grows with every claim, takeover and requeue of the run, and is never
+	// reset); journal appends and the run's finish must echo it.
 	Durable    bool `json:"durable,omitempty"`
 	ClaimEpoch int  `json:"claimEpoch,omitempty"`
 }

@@ -114,13 +114,19 @@ re-filtered. This is documented behaviour.
 
 - Runs claimed by a durable-capable agent are marked durable (`runs.durable
   bool`), set at claim time from a new agent capability `durable`.
-- New column `runs.claim_epoch int`, incremented on each takeover. Every agent
+- New column `runs.claim_epoch int`, incremented on every claim, takeover and
+  requeue and never reset, so a driver of an earlier claim never matches it
+  again (journal appends and a durable run's finish echo it). Every agent
   write for a run already passes the `claimed_by == agentID` guard; after a
   takeover `claimed_by` names the new agent, so the old agent's writes are
   rejected (`runWriteNotOwned`). An old agent that sees this rejection stops
   driving the run and must not delete the job pod or scope pods.
 - Agent group: an agent may take over only runs claimed by an agent of the same
-  configuration (same cluster, namespace and `agentName`; see §9).
+  configuration (same cluster, namespace and `agentName`; see §9), and only runs
+  it could have claimed itself: the claim's label and capability predicate
+  applies to listing and taking over orphans. An agent never takes over a run it
+  owns, and a live owner's heartbeat that reports the run clears
+  `takeover_after`.
 - Orphan detection: today the stuck-run reaper fails a run whose owner's
   heartbeat is older than 90 s, startup `ReconcileRuns` fails the restarted
   agent's runs, and heartbeat reconcile fails runs missing from `ActiveRunIDs`.

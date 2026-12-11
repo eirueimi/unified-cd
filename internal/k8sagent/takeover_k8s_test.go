@@ -403,7 +403,7 @@ func TestTakeover_LongStepContinues_K8s(t *testing.T) {
 	a.kill()
 	stop := e.startReaper()
 	e.waitRunID(runID, "agent B takes the run over", 3*time.Minute, func(r *api.Run) bool {
-		return r.ClaimedBy == b.id && r.ClaimEpoch >= 1
+		return r.ClaimedBy == b.id && r.ClaimEpoch >= 2
 	})
 	stop()
 
@@ -425,7 +425,7 @@ func TestZombieAgent_StopsAndKeepsPod(t *testing.T) {
 	a.kube.Block()
 	stop := e.startReaper()
 	e.waitRunID(runID, "agent B takes the run over", 3*time.Minute, func(r *api.Run) bool {
-		return r.ClaimedBy == b.id && r.ClaimEpoch >= 1
+		return r.ClaimedBy == b.id && r.ClaimEpoch >= 2
 	})
 	stop()
 

@@ -477,7 +477,7 @@ func (s *Server) handleAgentClaim(w http.ResponseWriter, r *http.Request) {
 				// claimed.Durable shadows the embedded Run.Durable; only the
 				// outer field is set by the store.
 				resp.Durable = true
-				resp.ClaimEpoch = 0
+				resp.ClaimEpoch = claimed.ClaimEpoch
 				if err := s.writeClaimSnapshot(r.Context(), claimed.ID, resp); err != nil {
 					s.requeueAfterClaimFailure(r.Context(), claimed.ID, agentID, "write claim snapshot", err)
 					writeJSON(w, http.StatusOK, api.ClaimResponse{})

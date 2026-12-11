@@ -233,12 +233,13 @@ done
 
 # ---- 2. kill the agent pod(s) that own the runs ------------------------------
 
-declare -A OWNER_BEFORE
+declare -A OWNER_BEFORE EPOCH_BEFORE
 OWNERS=""
 CUR=kill
 for l in $LETTERS; do
   CUR=$l
   OWNER_BEFORE[$l]=$(api GET "/api/v1/runs/${RUN[$l]}" | js 'd.claimedBy||""')
+  EPOCH_BEFORE[$l]=$(api GET "/api/v1/runs/${RUN[$l]}" | js 'd.claimEpoch||0')
   OWNERS="$OWNERS ${OWNER_BEFORE[$l]}"
 done
 # Agent IDs are not pod names; the agent registers its hostname (= pod name).
@@ -326,14 +327,18 @@ for l in $LETTERS; do
   bad=$(js 'd.filter(s=>s.kind!=="sidecar"&&s.status!=="Succeeded").map(s=>s.name+"="+s.status).join(",")' <"$steps")
   [ -z "$bad" ] || fail "$l" "steps not Succeeded: $bad"
 
-  # The run was taken over (or, for h, requeued and claimed again).
+  # The run was taken over (or, for h, requeued and claimed again). The claim
+  # epoch only grows: a claim, a takeover and a requeue each add one.
   epoch=$(api GET "/api/v1/runs/$id" | js 'd.claimEpoch||0')
   owner=$(api GET "/api/v1/runs/$id" | js 'd.claimedBy||""')
+  before=${EPOCH_BEFORE[$l]}
   case $l in
-    h) [ "$epoch" = 0 ] || fail h "claimEpoch is $epoch: the run was taken over, expected a requeue (epoch 0) because no step had run" ;;
-    *) [ "$epoch" -ge 1 ] || fail "$l" "claimEpoch is $epoch: the run was never taken over" ;;
+    # h: taken over, requeued (no step had run), then claimed again: at least
+    # three steps past the epoch at the kill. A plain takeover adds only one.
+    h) [ "$epoch" -ge $((before + 3)) ] || fail h "claimEpoch went from $before to $epoch: expected a takeover, a requeue and a fresh claim (+3) because no step had run" ;;
+    *) [ "$epoch" -gt "$before" ] || fail "$l" "claimEpoch stayed at $epoch: the run was never taken over" ;;
   esac
-  echo "   $l: claimEpoch=$epoch owner=$owner (before the kill: ${OWNER_BEFORE[$l]})"
+  echo "   $l: claimEpoch=$before->$epoch owner=$owner (before the kill: ${OWNER_BEFORE[$l]})"
 done
 
 count() { # count LETTER REGEX: lines of the final log matching REGEX

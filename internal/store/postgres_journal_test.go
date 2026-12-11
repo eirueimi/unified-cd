@@ -39,8 +39,8 @@ func TestAppendRunJournal_SeqMustBeContiguous(t *testing.T) {
 	ctx := context.Background()
 	id := newRunningRun(t, pg)
 
-	require.NoError(t, pg.AppendRunJournal(ctx, id, 0, []JournalEntry{je(0, "claim", "claim", `{}`)}))
-	err := pg.AppendRunJournal(ctx, id, 0, []JournalEntry{je(2, "k2", "decision", `{}`)})
+	require.NoError(t, pg.AppendRunJournal(ctx, id, 1, []JournalEntry{je(0, "claim", "claim", `{}`)}))
+	err := pg.AppendRunJournal(ctx, id, 1, []JournalEntry{je(2, "k2", "decision", `{}`)})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrJournalSeq), "got %v", err)
 
@@ -54,7 +54,7 @@ func TestAppendRunJournal_FirstEntryMustBeSeqZero(t *testing.T) {
 	ctx := context.Background()
 	id := newRunningRun(t, pg)
 
-	err := pg.AppendRunJournal(ctx, id, 0, []JournalEntry{je(1, "k", "decision", `{}`)})
+	err := pg.AppendRunJournal(ctx, id, 1, []JournalEntry{je(1, "k", "decision", `{}`)})
 	assert.True(t, errors.Is(err, ErrJournalSeq), "got %v", err)
 }
 
@@ -63,12 +63,12 @@ func TestAppendRunJournal_SameKeySamePayloadIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	id := newRunningRun(t, pg)
 
-	require.NoError(t, pg.AppendRunJournal(ctx, id, 0, []JournalEntry{je(0, "claim", "claim", `{}`)}))
+	require.NoError(t, pg.AppendRunJournal(ctx, id, 1, []JournalEntry{je(0, "claim", "claim", `{}`)}))
 	e := je(1, "k", "decision", `{"a":1}`)
-	require.NoError(t, pg.AppendRunJournal(ctx, id, 0, []JournalEntry{e}))
+	require.NoError(t, pg.AppendRunJournal(ctx, id, 1, []JournalEntry{e}))
 	// jsonb equality ignores whitespace and key order.
 	e.Payload = []byte(`{ "a": 1 }`)
-	require.NoError(t, pg.AppendRunJournal(ctx, id, 0, []JournalEntry{e}))
+	require.NoError(t, pg.AppendRunJournal(ctx, id, 1, []JournalEntry{e}))
 
 	_, entries, err := pg.GetRunJournal(ctx, id)
 	require.NoError(t, err)
@@ -80,9 +80,9 @@ func TestAppendRunJournal_SameKeyDifferentPayloadConflicts(t *testing.T) {
 	ctx := context.Background()
 	id := newRunningRun(t, pg)
 
-	require.NoError(t, pg.AppendRunJournal(ctx, id, 0, []JournalEntry{je(0, "claim", "claim", `{}`)}))
-	require.NoError(t, pg.AppendRunJournal(ctx, id, 0, []JournalEntry{je(1, "k", "decision", `{"a":1}`)}))
-	err := pg.AppendRunJournal(ctx, id, 0, []JournalEntry{je(1, "k", "decision", `{"a":2}`)})
+	require.NoError(t, pg.AppendRunJournal(ctx, id, 1, []JournalEntry{je(0, "claim", "claim", `{}`)}))
+	require.NoError(t, pg.AppendRunJournal(ctx, id, 1, []JournalEntry{je(1, "k", "decision", `{"a":1}`)}))
+	err := pg.AppendRunJournal(ctx, id, 1, []JournalEntry{je(1, "k", "decision", `{"a":2}`)})
 	assert.True(t, errors.Is(err, ErrJournalConflict), "got %v", err)
 }
 
@@ -91,7 +91,7 @@ func TestAppendRunJournal_EpochMismatch(t *testing.T) {
 	ctx := context.Background()
 	id := newRunningRun(t, pg)
 
-	err := pg.AppendRunJournal(ctx, id, 1, []JournalEntry{je(0, "claim", "claim", `{}`)})
+	err := pg.AppendRunJournal(ctx, id, 0, []JournalEntry{je(0, "claim", "claim", `{}`)})
 	assert.True(t, errors.Is(err, ErrJournalEpoch), "got %v", err)
 }
 
@@ -100,8 +100,8 @@ func TestAppendRunJournal_BatchIsAtomic(t *testing.T) {
 	ctx := context.Background()
 	id := newRunningRun(t, pg)
 
-	require.NoError(t, pg.AppendRunJournal(ctx, id, 0, []JournalEntry{je(0, "claim", "claim", `{}`)}))
-	err := pg.AppendRunJournal(ctx, id, 0, []JournalEntry{
+	require.NoError(t, pg.AppendRunJournal(ctx, id, 1, []JournalEntry{je(0, "claim", "claim", `{}`)}))
+	err := pg.AppendRunJournal(ctx, id, 1, []JournalEntry{
 		je(1, "k1", "decision", `{}`),
 		je(3, "k3", "decision", `{}`),
 	})
@@ -118,14 +118,14 @@ func TestAppendRunJournal_BatchAppendsInOrder(t *testing.T) {
 	ctx := context.Background()
 	id := newRunningRun(t, pg)
 
-	require.NoError(t, pg.AppendRunJournal(ctx, id, 0, []JournalEntry{
+	require.NoError(t, pg.AppendRunJournal(ctx, id, 1, []JournalEntry{
 		je(0, "claim", "claim", `{"x":1}`),
 		je(1, "k1", "decision", `{}`),
 		je(2, "k2", "decision", `[1,2]`),
 	}))
 	epoch, entries, err := pg.GetRunJournal(ctx, id)
 	require.NoError(t, err)
-	assert.Equal(t, 0, epoch)
+	assert.Equal(t, 1, epoch)
 	require.Len(t, entries, 3)
 	assert.Equal(t, int64(2), entries[2].Seq)
 	assert.Equal(t, "k2", entries[2].Key)
@@ -140,7 +140,7 @@ func TestAppendRunJournal_TerminalRunRejected(t *testing.T) {
 
 	_, err := pg.FinishRun(ctx, id, api.RunSucceeded)
 	require.NoError(t, err)
-	err = pg.AppendRunJournal(ctx, id, 0, []JournalEntry{je(0, "claim", "claim", `{}`)})
+	err = pg.AppendRunJournal(ctx, id, 1, []JournalEntry{je(0, "claim", "claim", `{}`)})
 	assert.True(t, errors.Is(err, ErrRunFinalized), "got %v", err)
 }
 
@@ -156,7 +156,7 @@ func TestFinishRun_DeletesJournal(t *testing.T) {
 	ctx := context.Background()
 	id := newRunningRun(t, pg)
 
-	require.NoError(t, pg.AppendRunJournal(ctx, id, 0, []JournalEntry{je(0, "claim", "claim", `{}`), je(1, "k", "decision", `{}`)}))
+	require.NoError(t, pg.AppendRunJournal(ctx, id, 1, []JournalEntry{je(0, "claim", "claim", `{}`), je(1, "k", "decision", `{}`)}))
 	_, err := pg.AppendLogs(ctx, []LogAppend{{RunID: id, Stream: "stdout", Timestamp: time.Now(), Line: "x", StreamKey: "k/stdout", EndOffset: 5}})
 	require.NoError(t, err)
 	updated, err := pg.FinishRun(ctx, id, api.RunFailed)
@@ -202,7 +202,7 @@ func TestClaimNextRun_DurableOnlyWithCapabilityAndGroup(t *testing.T) {
 			got, err := pg.GetRun(ctx, run.ID)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got.Durable)
-			assert.Equal(t, 0, got.ClaimEpoch)
+			assert.Equal(t, 1, got.ClaimEpoch, "a claim advances the epoch")
 			assert.Nil(t, got.TakeoverAfter)
 		})
 	}
@@ -245,7 +245,7 @@ func TestRequeueClaimedRun_ResetsDurableState(t *testing.T) {
 	require.NotNil(t, claimed)
 	require.True(t, claimed.Durable)
 
-	require.NoError(t, pg.AppendRunJournal(ctx, run.ID, 0, []JournalEntry{je(0, "claim", "claim", `{}`), je(1, "k", "decision", `{}`)}))
+	require.NoError(t, pg.AppendRunJournal(ctx, run.ID, 1, []JournalEntry{je(0, "claim", "claim", `{}`), je(1, "k", "decision", `{}`)}))
 	_, err = pg.pool.Exec(ctx, `UPDATE runs SET claim_epoch = 2, takeover_after = NOW() WHERE id = $1`, run.ID)
 	require.NoError(t, err)
 
@@ -257,7 +257,7 @@ func TestRequeueClaimedRun_ResetsDurableState(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, api.RunQueued, got.Status)
 	assert.False(t, got.Durable)
-	assert.Equal(t, 0, got.ClaimEpoch)
+	assert.Equal(t, 3, got.ClaimEpoch, "a requeue advances the epoch, never resets it")
 	assert.Nil(t, got.TakeoverAfter)
 	var group *string
 	require.NoError(t, pg.pool.QueryRow(ctx, `SELECT takeover_group FROM runs WHERE id = $1`, run.ID).Scan(&group))
