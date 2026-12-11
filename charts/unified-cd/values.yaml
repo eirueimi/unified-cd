@@ -194,6 +194,16 @@ agent:
   affinity: {}
   # Extra annotations on the agent Pods.
   podAnnotations: {}
+  # Pod terminationGracePeriodSeconds. On SIGTERM (helm upgrade, config change,
+  # rollout) the agent stops claiming and lets in-flight runs finish, but
+  # Kubernetes SIGKILLs the Pod when this period ends, so it is the effective
+  # cap on the agent's drainTimeout (0 = wait forever). Without it Kubernetes
+  # would use its 30s default and fail any step running longer. Set it above
+  # your longest step plus cleanup (5 x finallyTimeout, 50m by default). The
+  # old Pod lingers up to this long after a rollout; the RollingUpdate default
+  # starts the new Pod first, so new runs are not delayed. Does not protect job
+  # Pods from node drains.
+  terminationGracePeriodSeconds: 3600
 
 jobNamespace:
   # Create the namespace in which the agent runs job Pods. The release

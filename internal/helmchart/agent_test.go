@@ -188,3 +188,20 @@ func TestPodAnnotationsMergeWithChecksum(t *testing.T) {
 		assert.NotEmpty(t, podChecksum(t, objs, name))
 	}
 }
+
+func TestAgentTerminationGracePeriod(t *testing.T) {
+	grace := func(objs []Object) any {
+		dep := map[string]any(Find(objs, "Deployment", "unified-cd-k8s-agent"))
+		require.NotNil(t, dep)
+		return dig(t, dep, "spec", "template", "spec", "terminationGracePeriodSeconds")
+	}
+	// The default lets a draining agent outlast Kubernetes' 30s default.
+	assert.Equal(t, 3600, grace(Render(t, "unified-cd")))
+	assert.Equal(t, 7200, grace(Render(t, "unified-cd", "agent.terminationGracePeriodSeconds=7200")))
+
+	// The agent Deployment keeps the default RollingUpdate strategy, so the
+	// new Pod starts before the old one drains.
+	dep := map[string]any(Find(Render(t, "unified-cd"), "Deployment", "unified-cd-k8s-agent"))
+	_, hasStrategy := dep["spec"].(map[string]any)["strategy"]
+	assert.False(t, hasStrategy)
+}

@@ -23,6 +23,11 @@ spec:
         {{- $annotations := merge (deepCopy .Values.agent.podAnnotations) (dict "checksum/config" (include (print $.Template.BasePath "/agent/configmap.yaml") . | sha256sum)) }}
         {{- toYaml $annotations | nindent 8 }}
     spec:
+      {{- /*
+      The agent drains on SIGTERM; this caps how long Kubernetes lets it, so
+      it is the effective upper bound of the agent's drainTimeout.
+      */}}
+      terminationGracePeriodSeconds: {{ .Values.agent.terminationGracePeriodSeconds }}
       serviceAccountName: unified-cd-k8s-agent
       containers:
         - name: k8s-agent

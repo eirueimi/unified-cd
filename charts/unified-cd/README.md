@@ -383,6 +383,7 @@ the agent reaches its own cluster with its ServiceAccount.
 | `agent.tolerations` | `[]` | Agent Pod tolerations. |
 | `agent.affinity` | `{}` | Agent Pod affinity. |
 | `agent.podAnnotations` | `{}` | Extra agent Pod annotations. |
+| `agent.terminationGracePeriodSeconds` | `3600` | Agent Pod grace period. On SIGTERM the agent drains in-flight runs, but Kubernetes SIGKILLs it when this ends, so it caps the agent's `drainTimeout`. Set it above your longest step plus cleanup. See "Upgrading without failing runs" in the Kubernetes integration guide. |
 | `jobNamespace.create` | `true` | Create the namespace where job Pods run. |
 | `jobNamespace.name` | `ci` | Job namespace name. |
 | `jobNamespace.podSecurity.enforce` | `baseline` | Pod Security Admission `enforce` level (`privileged`, `baseline` or `restricted`). |
