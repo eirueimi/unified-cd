@@ -101,7 +101,10 @@ seam) — only the execution backend differs per agent. The remaining intentiona
   but lets in-flight runs keep going, same as the standard agent's `--drain-timeout`; see
   [Resilience & concurrency](#resilience-concurrency) below. Any run still in flight when the
   Pod is actually killed (drain window elapsed, or the process was force-killed) is recovered
-  by the startup reconcile / stuck-run reaper on the next agent start.
+  by the startup reconcile / stuck-run reaper on the next agent start. On Kubernetes the Pod's
+  `terminationGracePeriodSeconds` (chart value `agent.terminationGracePeriodSeconds`, default
+  3600) is the effective cap on the drain: see
+  [Upgrading without failing runs](#upgrading-without-failing-runs).
 
 Feature parity between the two agents is enforced by the shared conformance suite
 (`internal/paritycases`) — new DSL behavior must pass identical expectations on both agents.
@@ -322,7 +325,7 @@ scheduling pressure, during cleanup, and during shutdown:
 | Field (yaml) | Env override | Default | Behavior |
 |---|---|---|---|
 | `podStartTimeout` | `UNIFIED_K8S_POD_START_TIMEOUT` | `5m` | Bounds how long the agent waits for a run Pod to reach `Running` before failing the run. Without this, an unschedulable or `ImagePullBackOff` Pod would wedge the run forever — under `RestartPolicy: Never` a stuck-Pending Pod never transitions to `Failed` on its own. The wait also aborts early (without overriding the controller's status) if the run is already terminal at the controller. |
-| `drainTimeout` | `UNIFIED_K8S_DRAIN_TIMEOUT` | `0` (wait indefinitely) | On SIGTERM/rollout, the agent stops claiming new runs immediately but lets in-flight runs keep going — heartbeats keep beating throughout drain so a draining run isn't reaped as stuck — until they finish or `drainTimeout` elapses, whichever is first. `0`/unset never forces a cutoff. Parity with the standard agent's `--drain-timeout`. |
+| `drainTimeout` | `UNIFIED_K8S_DRAIN_TIMEOUT` | `0` (wait indefinitely) | On SIGTERM/rollout, the agent stops claiming new runs immediately but lets in-flight runs keep going — heartbeats keep beating throughout drain so a draining run isn't reaped as stuck — until they finish or `drainTimeout` elapses, whichever is first. `0`/unset sets no agent-side cutoff, but the Pod's `terminationGracePeriodSeconds` still applies: Kubernetes SIGKILLs the Pod when it ends (chart value `agent.terminationGracePeriodSeconds`, default 3600; Kubernetes' own default is 30s). The effective cap is therefore the smaller of the two; set `drainTimeout` below the grace period if you want the agent to stop on its own. See [Upgrading without failing runs](#upgrading-without-failing-runs). Parity with the standard agent's `--drain-timeout`. |
 | `finallyTimeout` | `UNIFIED_K8S_FINALLY_TIMEOUT` | `10m` | Bounds **each** post-DAG cleanup phase of a run: each `post:`/`cache:` hook drain, the [`spec.finally`](../user-guide/writing-jobs/approval-and-finally.md#finally-block-finally) pipeline, and scope/Pod teardown — plus a **fifth** window on this agent, for the claim Pod's own deletion or return to the idle pool, which runs after the shared cleanup loop returns and so cannot share the fourth. **Size a rollout's `terminationGracePeriodSeconds` against 5 × this value (50m at the default)**; four windows, 40m, is the standard agent's number, which tears its claim pod down inside the fourth. Every one of those windows is enforced against the Kubernetes API server directly; no `rest.Config.Timeout` is set, and none can be, because the same client config drives exec streams and follow-mode log reads, which are legitimately long-lived. Those phases deliberately survive run cancellation, which also discards the job-level `spec.timeoutMinutes` deadline — so without this ceiling a cleanup step that never returns (most easily a `call:` waiting on a child run that will never be claimed) pins the run and its concurrency slot indefinitely, and nothing trips: the stuck-run reaper keys on agent liveness, and the agent keeps heartbeating. Non-positive falls back to the default; "unbounded" is not expressible; an unparseable value is rejected at startup and the agent exits 1. A phase cut short by this budget is recorded on the run's own **System** stream — for a hook drain that record is the only signal, since a post hook never changes a run's status. Parity with the standard agent's `--finally-timeout`. |
 | `maxConcurrent` | — | `100` | Max simultaneous job Pods, enforced by a semaphore around the claim loop. `0`/unset → `100` (raised from the previous default of `5`). A **negative** value (e.g. `-1`) removes the agent-side cap entirely — concurrency is then bounded only by cluster scheduling/quota. A positive value is an exact concurrency bound. |
 
@@ -338,6 +341,31 @@ client limit of 5 QPS is shared by every call and would make a Pod create wait m
 agent's own start-up polling (about 2 QPS per starting run). Step `exec` streams are not counted
 against it. The practical consequence is that a fleet of this agent can send up to that rate to the
 API server, so size `maxConcurrent` against your API server's capacity.
+
+### Upgrading without failing runs
+
+A `helm upgrade` that changes the agent image or config replaces the agent Pods. Kubernetes
+sends SIGTERM, the agent [drains](#resilience-concurrency), and Kubernetes SIGKILLs the Pod
+when its `terminationGracePeriodSeconds` ends, whatever `drainTimeout` says. A step still
+running at that moment is lost: heartbeats stop and the stuck-run reaper fails the run.
+
+- The chart sets `agent.terminationGracePeriodSeconds` to **3600** (1 hour). Without it
+  Kubernetes would use its default of 30 seconds. Set it above your longest step plus
+  cleanup; the cleanup windows alone can take up to 5 × `finallyTimeout` (50 minutes at the
+  default). If you do not use the chart, set `terminationGracePeriodSeconds` on the agent
+  Deployment yourself.
+- A larger value costs time, not capacity: the old Pod lingers for up to that long after a
+  rollout. The agent Deployment uses the Kubernetes default `RollingUpdate` strategy
+  (`maxSurge` and `maxUnavailable` 25%). Surge rounds up and unavailable rounds down, so even
+  with one replica the new Pod starts first (surge 1, unavailable 0) and takes new runs while
+  the old Pod drains. With several replicas some old Pods are replaced per step, so a full
+  rollout can take several grace periods if every old Pod holds a long run.
+- If `drainTimeout` is set, keep it below the grace period; otherwise the grace period wins
+  and the Pod is killed without a clean exit. The chart does not check this because
+  `drainTimeout` lives in the free-form `agent.config`.
+- This protects only the agent Pod. A node drain or a Kubernetes upgrade also evicts the job
+  Pods themselves, and the runs in them fail; the grace period does not prevent that. Drain
+  nodes that run job Pods when no long runs are active, or accept a retry.
 
 ---
 
