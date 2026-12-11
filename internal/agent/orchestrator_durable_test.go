@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -785,4 +786,397 @@ func TestDurable_CallStepReplayReadsOutputsAgain(t *testing.T) {
 	assert.Equal(t, runningBefore, countOf(h.stepStatuses(0), "Running"), "a replayed start does not re-send Running")
 	assert.Equal(t, 1, countOf(h.stepStatuses(0), "Succeeded"))
 	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}
+
+// ---------------------------------------------------------------------------
+// Hooks, finally: and the close phase
+// ---------------------------------------------------------------------------
+
+// waitEntry blocks until the controller holds a journal row with key (or ctx
+// ends). It orders parallel steps without sleeping for a fixed time.
+func waitEntry(ctx context.Context, h *durableHarness, key string) {
+	for {
+		if _, ok := h.entry(key); ok {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Millisecond):
+		}
+	}
+}
+
+// Post hooks run in reverse registration order, and the order survives a
+// takeover: registration sequence numbers are journaled, so the successor
+// resumes the hook the first agent had started (it is not started again) and
+// then runs the rest last-registered-first.
+func TestDurable_PostHookLIFOAfterReplay(t *testing.T) {
+	h := newDurableHarness(t)
+	post := func(n string) *api.PostStep { return &api.PostStep{Run: "post-" + n} }
+	c := api.ClaimResponse{RunID: "run-lifo", JobName: "durable-job"}
+	c.Stages = []api.ClaimStage{{Parallel: []api.ClaimStep{
+		{Index: 0, StageIndex: 0, Name: "A", Run: "a", Post: post("A")},
+		{Index: 1, StageIndex: 0, Name: "B", Run: "b", Post: post("B")},
+		{Index: 2, StageIndex: 0, Name: "C", Run: "c", Post: post("C")},
+	}}}
+	c = h.begin(c)
+
+	first := newFakeDurableBackend().shipLogsTo(h)
+	// B registers first, then A, then C.
+	first.onRun = func(ctx context.Context, step api.ClaimStep) {
+		switch step.Name {
+		case "A":
+			waitEntry(ctx, h, "main/s1/post-reg")
+		case "C":
+			waitEntry(ctx, h, "main/s0/post-reg")
+		}
+	}
+	// The agent dies right after drain 1 started hook C (registered third).
+	h.runUntil(c, first, onJournalKey("drain1/hook/3"))
+
+	for key, seq := range map[string]string{"main/s1/post-reg": "1", "main/s0/post-reg": "2", "main/s2/post-reg": "3"} {
+		raw, ok := h.entry(key)
+		require.True(t, ok, key)
+		assert.JSONEq(t, `{"seq":`+seq+`}`, string(raw), key)
+	}
+	assert.Equal(t, []string{"post-C"}, first.hookScripts(), "a stopping agent starts no further hook")
+	assert.Empty(t, h.finishAttempts())
+
+	h.takeover()
+	second := first.nextAgent().shipLogsTo(h)
+	h.resume(c, second)
+
+	assert.Equal(t, []string{"post-C", "post-A", "post-B"}, second.hookScripts(), "last registered first, across the takeover")
+	ck := ExecKey("run-lifo", "drain1/hook/3")
+	assert.Equal(t, 1, second.startsOf(ck), "hook C was started once")
+	assert.Equal(t, 1, second.resumesOf(ck), "and resumed by the successor")
+	assert.Equal(t, 1, second.startsOf(ExecKey("run-lifo", "drain1/hook/2")))
+	assert.Equal(t, 1, second.startsOf(ExecKey("run-lifo", "drain1/hook/1")))
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}
+
+// finally: sees the status, failures and duration frozen when the first agent
+// entered it, and keeps the phase deadline, however long the takeover took.
+func TestDurable_FinallyReplayKeepsFrozenView(t *testing.T) {
+	h := newDurableHarness(t)
+	t0 := time.Now().UTC()
+	clock := setFakeClock(t, t0)
+	c := simpleDurableClaim("run-frozen", api.ClaimStep{Name: "build", Run: "build"})
+	c.Finally = []api.ClaimStage{{Step: &api.ClaimStep{Name: "cleanup", Index: 1, StageIndex: 1, Run: "cleanup"}}}
+	c = h.begin(c)
+
+	first := newFakeDurableBackend()
+	first.scripts["build"] = durableScript{Exit: 1}
+	h.runUntil(c, first, onJournalKey("finally/s1/a1"))
+
+	raw, ok := h.entry("finally/enter")
+	require.True(t, ok, "entering finally is journaled")
+	var rec map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &rec))
+	for _, k := range []string{"failed", "cancelled", "durationNanos", "failures", "deadline"} {
+		assert.Contains(t, rec, k)
+	}
+	firstEnv := first.envOf("cleanup")
+	firstDL, ok := first.deadlineOf("cleanup")
+	require.True(t, ok)
+
+	*clock = t0.Add(90 * time.Second)
+	h.takeover()
+	second := first.nextAgent()
+	h.resume(c, second)
+
+	pick := func(env []string, name string) string {
+		for _, e := range env {
+			if strings.HasPrefix(e, name+"=") {
+				return e
+			}
+		}
+		return ""
+	}
+	for _, name := range []string{"UNIFIED_RUN_STATUS", "UNIFIED_RUN_FAILURES_JSON", "UNIFIED_RUN_DURATION_SECONDS"} {
+		want := pick(firstEnv, name)
+		require.NotEmpty(t, want, name)
+		assert.Equal(t, want, pick(second.envOf("cleanup"), name), name)
+	}
+	assert.Equal(t, "UNIFIED_RUN_STATUS=Failed", pick(second.envOf("cleanup"), "UNIFIED_RUN_STATUS"))
+	assert.Contains(t, pick(second.envOf("cleanup"), "UNIFIED_RUN_FAILURES_JSON"), `"build"`)
+	secondDL, ok := second.deadlineOf("cleanup")
+	require.True(t, ok)
+	assert.True(t, firstDL.Equal(secondDL), "finally keeps its recorded deadline: %v vs %v", firstDL, secondDL)
+	assert.Equal(t, []string{"Failed"}, h.finishStatuses())
+}
+
+// Hooks and cache saves registered by finally: steps run in drain 2, once each,
+// even when the agent dies between two of them.
+func TestDurable_FinallyHooksDrainOnceEach(t *testing.T) {
+	h := newDurableHarness(t)
+	c := simpleDurableClaim("run-fin-hooks", api.ClaimStep{Name: "main", Run: "main"})
+	c.Finally = []api.ClaimStage{
+		{Step: &api.ClaimStep{Name: "f1", Index: 1, StageIndex: 1, Run: "f1", Post: &api.PostStep{Run: "post-f1"}}},
+		{Step: &api.ClaimStep{Name: "f2", Index: 2, StageIndex: 2, Run: "f2", Post: &api.PostStep{Run: "post-f2"}}},
+		{Step: &api.ClaimStep{Name: "fc", Index: 3, StageIndex: 3, Cache: &dsl.CacheStep{Key: "fc-key", Path: "p"}}},
+	}
+	c = h.begin(c)
+
+	first := newFakeDurableBackend().shipLogsTo(h)
+	// Registration order: post-f1 (1), post-f2 (2), cache save (3). Drain 2 runs
+	// the save, then hooks last-first; the agent dies after hook f2 finished.
+	h.runUntil(c, first, onJournalKey("drain2/hook/2#r"))
+	assert.Equal(t, []string{"post-f2"}, first.hookScripts())
+	assert.Equal(t, []string{"fc-key"}, first.cacheSaveKeys())
+
+	h.takeover()
+	second := first.nextAgent().shipLogsTo(h)
+	h.resume(c, second)
+
+	assert.Equal(t, []string{"post-f1"}, second.hookScripts(), "only the hook that never ran")
+	assert.Equal(t, []string{"fc-key"}, second.cacheSaveKeys(), "the cache is saved once in total")
+	for _, k := range []string{"drain2/hook/1", "drain2/hook/2"} {
+		assert.Equal(t, 1, second.startsOf(ExecKey("run-fin-hooks", k)), k)
+		assert.Equal(t, 0, second.resumesOf(ExecKey("run-fin-hooks", k)), k)
+	}
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}
+
+// Promoting job outputs is journaled: an agent that died after it does not
+// send the outputs again.
+func TestDurable_RunOutputsPromotedOnce(t *testing.T) {
+	h := newDurableHarness(t)
+	c := simpleDurableClaim("run-outs",
+		api.ClaimStep{Name: "x", Run: "emit", Outputs: map[string]string{"url": "{{ .Stdout }}"}})
+	c.JobOutputs = []string{"url"}
+	c = h.begin(c)
+
+	first := newFakeDurableBackend().shipLogsTo(h)
+	first.scripts["x"] = durableScript{Stdout: "http://example.test/r"}
+	h.runUntil(c, first, onJournalKey("close/run-outputs#r"))
+	require.Len(t, h.eventsOf("run-outputs"), 1)
+	assert.Empty(t, h.finishAttempts(), "a stopping agent does not finish the run")
+
+	h.takeover()
+	h.resume(c, first.nextAgent().shipLogsTo(h))
+
+	runOuts := h.eventsOf("run-outputs")
+	require.Len(t, runOuts, 1, "the outputs are promoted once in total")
+	assert.Equal(t, map[string]string{"url": "http://example.test/r"}, runOuts[0].Outputs)
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}
+
+// An agent that stops while hooks are draining writes nothing more: no
+// truncation record, no failure, no finish, and the run's scopes stay.
+func TestDurable_StoppedDuringDrainWritesNothing(t *testing.T) {
+	h := newDurableHarness(t)
+	c := simpleDurableClaim("run-drain-stop", api.ClaimStep{Name: "s", Run: "s", Post: &api.PostStep{Run: "post-s"}})
+	c = h.begin(c)
+	first := newFakeDurableBackend().shipLogsTo(h)
+	first.onHook = func(ctx context.Context, _ string) { <-ctx.Done() }
+	h.runUntil(c, first, onJournalKey("drain1/hook/1"))
+
+	assert.Empty(t, h.finishAttempts())
+	assert.Equal(t, 0, first.closeCount())
+	assert.Empty(t, h.systemLines())
+	_, haveRes := h.entry("drain1/hook/1#r")
+	assert.False(t, haveRes, "an interrupted hook has no result row")
+	_, haveFinally := h.entry("finally/enter")
+	assert.False(t, haveFinally)
+}
+
+// A finally: matrix expands once and its variants replay from the record.
+func TestDurable_FinallyMatrixReplaysRecordedVariants(t *testing.T) {
+	h := newDurableHarness(t)
+	c := simpleDurableClaim("run-fin-matrix", api.ClaimStep{Name: "main", Run: "main"})
+	c.Finally = []api.ClaimStage{{Step: &api.ClaimStep{
+		Name: "fm", Index: 1, StageIndex: 1, Run: "fm",
+		Matrix: &api.ClaimMatrixDef{Dimensions: []api.ClaimMatrixDimension{
+			{Name: "env", Source: api.ClaimForeachSource{Literal: []string{"a", "b"}}},
+		}},
+	}}}
+	c = h.begin(c)
+	first := newFakeDurableBackend()
+	h.runUntil(c, first, onJournalKey("finally/s1/matrix"))
+	_, ok := h.entry("finally/s1/matrix")
+	require.True(t, ok, "finally matrix expansion is journaled")
+
+	h.takeover()
+	second := first.nextAgent()
+	h.resume(c, second)
+	assert.ElementsMatch(t, []string{"fm/a", "fm/b"}, second.ranSteps())
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}
+
+// stepReportMultiset returns the accepted step reports as sorted
+// "index|name|status" entries, one per report (duplicates are kept: a report
+// sent twice is a difference). running selects the "Running" reports; the
+// others are the terminal ones.
+func stepReportMultiset(h *durableHarness, running bool) []string {
+	var out []string
+	for _, e := range h.eventsOf("step") {
+		if (e.Status == "Running") == running {
+			out = append(out, fmt.Sprintf("%d|%s|%s", e.StepIndex, e.Key, e.Status))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// storedLogLines groups the accepted log lines by step index (order within a
+// step is storage order).
+func storedLogLines(h *durableHarness) map[int][]string {
+	out := map[int][]string{}
+	for _, e := range h.eventsOf("log") {
+		out[e.StepIndex] = append(out[e.StepIndex], e.Line)
+	}
+	return out
+}
+
+// equivalenceClaim is a job with a matrix, a parallel group, a retry, post
+// hooks, a cache and a finally: block (matrix included).
+func equivalenceClaim(h *durableHarness, runID string) api.ClaimResponse {
+	mx := func(name string, vals ...string) *api.ClaimMatrixDef {
+		return &api.ClaimMatrixDef{Dimensions: []api.ClaimMatrixDimension{{Name: name, Source: api.ClaimForeachSource{Literal: vals}}}}
+	}
+	c := api.ClaimResponse{RunID: runID, JobName: "durable-job"}
+	c.Stages = []api.ClaimStage{
+		{Step: &api.ClaimStep{Index: 0, StageIndex: 0, Name: "setup", Run: "setup", Post: &api.PostStep{Run: "post-setup"}}},
+		{Step: &api.ClaimStep{Index: 1, StageIndex: 1, Name: "m", Run: "m", Matrix: mx("env", "x", "y")}},
+		{Parallel: []api.ClaimStep{
+			{Index: 2, StageIndex: 2, Name: "p1", Run: "p1", Post: &api.PostStep{Run: "post-p1"}},
+			{Index: 3, StageIndex: 2, Name: "p2", Run: "p2"},
+		}},
+		{Step: &api.ClaimStep{Index: 4, StageIndex: 3, Name: "flaky", Run: "flaky", ContinueOnError: true,
+			Retry: &dsl.RetrySpec{Attempts: 2, Backoff: "1s"}}},
+		{Step: &api.ClaimStep{Index: 5, StageIndex: 4, Name: "deps", Cache: &dsl.CacheStep{Key: "deps-v1", Path: "node_modules"}}},
+	}
+	c.Finally = []api.ClaimStage{
+		{Step: &api.ClaimStep{Index: 6, StageIndex: 5, Name: "fin", Run: "fin", Post: &api.PostStep{Run: "post-fin"}}},
+		{Step: &api.ClaimStep{Index: 7, StageIndex: 6, Name: "fm", Run: "fm", Matrix: mx("v", "a", "b")}},
+	}
+	return h.begin(c)
+}
+
+// equivalenceBackend scripts the equivalence job. The members of a concurrent
+// group run on their own goroutines but start their bodies one after the other
+// (the second waits for the first one's report to be journaled): a death that
+// falls between a report being sent and its result row being appended is
+// at-least-once by design, and with overlapping members such a window would
+// open at almost every append. One member at a time keeps every death point
+// outside any such window, so a duplicate report is a defect.
+func equivalenceBackend(h *durableHarness) *fakeDurableBackend {
+	b := newFakeDurableBackend()
+	b.onRun = equivalenceGate(h)
+	for _, n := range []string{"setup", "m", "p1", "p2", "fin", "fm"} {
+		b.scripts[n] = durableScript{Stdout: "out-" + n + "\n"}
+	}
+	b.scripts["flaky"] = durableScript{Exit: 1, Stdout: "out-flaky\n"}
+	return b
+}
+
+func equivalenceGate(h *durableHarness) func(context.Context, api.ClaimStep) {
+	return func(ctx context.Context, step api.ClaimStep) {
+		switch {
+		case step.Name == "m" && step.MatrixKey == "y":
+			waitEntry(ctx, h, "main/s1/v=x/report#r")
+		case step.Name == "p2":
+			waitEntry(ctx, h, "main/s2/report#r")
+		case step.Name == "fm" && step.MatrixKey == "b":
+			waitEntry(ctx, h, "finally/s7/v=a/report#r")
+		}
+	}
+}
+
+// Whatever journal append the agent dies after, the run the successor finishes
+// is the run an undisturbed agent would have finished: same status, same
+// multiset of step reports, same stored log lines, and no execution started
+// twice.
+func TestDurable_EndToEndEquivalence(t *testing.T) {
+	recordSleeps(t)
+	prevWait := RetryInitialWait
+	RetryInitialWait = time.Millisecond
+	t.Cleanup(func() { RetryInitialWait = prevWait })
+
+	baseH := newDurableHarness(t)
+	baseC := equivalenceClaim(baseH, "run-equiv")
+	baseB := equivalenceBackend(baseH).shipLogsTo(baseH)
+	baseH.resume(baseC, baseB)
+	wantStatus := baseH.finishStatuses()
+	require.Equal(t, []string{"Succeeded"}, wantStatus)
+	wantReports := stepReportMultiset(baseH, false)
+	wantRunning := stepReportMultiset(baseH, true)
+	wantLogs := storedLogLines(baseH)
+	require.NotEmpty(t, wantLogs[0], "the scenario produces step logs")
+	// Journal appends before the run finished (later ones cannot be a death
+	// point: a finished run has no journal).
+	points := 0
+	for _, e := range baseH.events {
+		if e.Kind == "finish" {
+			break
+		}
+		if e.Kind == "journal" {
+			points++
+		}
+	}
+	require.Greater(t, points, 20)
+
+	for k := 1; k <= points; k++ {
+		t.Run(fmt.Sprintf("die-after-append-%d", k), func(t *testing.T) {
+			h := newDurableHarness(t)
+			c := equivalenceClaim(h, "run-equiv")
+			first := equivalenceBackend(h).shipLogsTo(h)
+			n := 0
+			var mu sync.Mutex
+			h.runUntil(c, first, func(e durableEvent) bool {
+				if e.Kind != "journal" {
+					return false
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				n++
+				return n == k
+			})
+			assert.Empty(t, h.finishAttempts(), "the dying agent does not finish the run")
+
+			h.takeover()
+			second := first.nextAgent().shipLogsTo(h)
+			second.onRun = equivalenceGate(h)
+			h.resume(c, second)
+
+			assert.Equal(t, wantStatus, h.finishStatuses())
+			for _, a := range h.finishAttempts() {
+				assert.True(t, strings.HasPrefix(a, "agent-2:"), "only the successor finishes: %v", a)
+			}
+			assert.Equal(t, wantReports, stepReportMultiset(h, false), "terminal step reports, duplicates counted")
+			// Running is advisory and sent only by the agent that recorded the
+			// step's start, so an agent that dies between the record and the
+			// report loses it; it is never sent twice.
+			for _, r := range stepReportMultiset(h, true) {
+				assert.Equal(t, 1, countOf(wantRunning, r), "Running report %q appears in the undisturbed run", r)
+			}
+			assert.Len(t, stepReportMultiset(h, true), len(uniqueStrings(stepReportMultiset(h, true))), "no duplicate Running report")
+			gotLogs := storedLogLines(h)
+			for idx, want := range wantLogs {
+				assert.ElementsMatch(t, want, gotLogs[idx], "log lines of step %d", idx)
+			}
+			assert.Len(t, gotLogs, len(wantLogs))
+			second.execs.mu.Lock()
+			defer second.execs.mu.Unlock()
+			for key, starts := range second.execs.starts {
+				if isExecKey(key) {
+					assert.LessOrEqual(t, starts, 1, "exec %s started %d times", key, starts)
+				}
+			}
+		})
+	}
+}
+
+func uniqueStrings(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }

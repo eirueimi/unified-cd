@@ -158,9 +158,11 @@ func NewJournal(t JournalTransport, runID string, epoch int, entries []api.Journ
 				}
 			}
 			if e.Kind == kindReg {
-				var n int64
-				if json.Unmarshal(e.Payload, &n) == nil && n > j.regSeq {
-					j.regSeq = n
+				var reg struct {
+					Seq int64 `json:"seq"`
+				}
+				if json.Unmarshal(e.Payload, &reg) == nil && reg.Seq > j.regSeq {
+					j.regSeq = reg.Seq
 				}
 			}
 		}

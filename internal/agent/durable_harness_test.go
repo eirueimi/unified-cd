@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,7 +25,8 @@ import (
 
 // durableEvent is one controller-side observation.
 type durableEvent struct {
-	// Kind is "journal", "step", "log", "outputs", "finish" (an accepted
+	// Kind is "journal", "step", "log", "outputs", "run-outputs" (a job-output
+	// promotion, SetRunOutputs), "finish" (an accepted
 	// FinishRun) or "finish-attempt" (every FinishRun request, including ones
 	// the controller rejected).
 	Kind string
@@ -75,6 +77,9 @@ type durableHarness struct {
 	stopMu sync.Mutex
 	stopAt func(durableEvent) bool
 	cancel context.CancelFunc
+	// dead is set when stopAt kills the agent: every later request of that
+	// agent is refused, like the writes of a process that no longer exists.
+	dead atomic.Bool
 }
 
 func newDurableHarness(t *testing.T) *durableHarness {
@@ -98,6 +103,12 @@ func newDurableHarness(t *testing.T) *durableHarness {
 	// ownerOnly rejects requests from an agent that is not the current owner,
 	// like the controller's ownership guard after a takeover.
 	ownerOnly := func(w http.ResponseWriter, r *http.Request) bool {
+		// An agent the harness killed (stopAt) writes nothing more, whichever
+		// goroutine of it is still in flight.
+		if h.dead.Load() {
+			http.Error(w, "agent is dead", http.StatusForbidden)
+			return false
+		}
 		h.mu.Lock()
 		owner := h.owner
 		h.mu.Unlock()
@@ -176,6 +187,13 @@ func newDurableHarness(t *testing.T) *durableHarness {
 		_ = json.NewEncoder(w).Encode(api.AgentFetchSecretsResponse{Secrets: sec})
 	})
 	handle("POST /api/v1/agents/{agent}/runs/{runId}/steps/{idx}/logs/bulk", func(w http.ResponseWriter, r *http.Request) {
+		// A dead agent's log flush is swallowed (accepted, not stored, offsets
+		// unchanged) instead of refused: the pusher would otherwise retry for
+		// seconds, and the successor resumes from the stored offsets anyway.
+		if h.dead.Load() {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if !ownerOnly(w, r) {
 			return
 		}
@@ -220,6 +238,12 @@ func newDurableHarness(t *testing.T) *durableHarness {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	handle("POST /api/v1/agents/{agent}/runs/{runId}/outputs", func(w http.ResponseWriter, r *http.Request) {
+		if !ownerOnly(w, r) {
+			return
+		}
+		var req api.SetOutputsRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		h.fire(durableEvent{Kind: "run-outputs", Outputs: req.Outputs, Agent: r.PathValue("agent")})
 		w.WriteHeader(http.StatusNoContent)
 	})
 	handle("POST /api/v1/agents/{agent}/runs/{runId}/finish", func(w http.ResponseWriter, r *http.Request) {
@@ -311,6 +335,7 @@ func (h *durableHarness) fire(evs ...durableEvent) {
 		stop, cancel := h.stopAt, h.cancel
 		h.stopMu.Unlock()
 		if stop != nil && cancel != nil && stop(ev) {
+			h.dead.Store(true)
 			cancel()
 		}
 	}
@@ -369,6 +394,7 @@ func (h *durableHarness) runUntil(c api.ClaimResponse, b ExecBackend, stopAt fun
 	h.stopMu.Lock()
 	h.stopAt, h.cancel = stopAt, cancel
 	h.stopMu.Unlock()
+	h.dead.Store(false)
 	defer func() {
 		h.stopMu.Lock()
 		h.stopAt, h.cancel = nil, nil
@@ -573,9 +599,13 @@ type fakeDurableBackend struct {
 	mu        sync.Mutex
 	scripts   map[string]durableScript // by step name
 	onRun     func(ctx context.Context, step api.ClaimStep)
+	// onHook, when set, runs at the start of every post: hook.
+	onHook func(ctx context.Context, script string)
 	ran       []string // "name" or "name/matrixKey", in start order
 	runText   map[string]string
+	runEnv    map[string][]string // env of the last start of each step, by step name
 	deadlines map[string]time.Time
+	hookRan   []string // post: hook scripts, in start order
 	closed    int
 	// attachErr is returned by an AttachOnly call (for example ErrStepDirMissing).
 	attachErr error
@@ -592,7 +622,8 @@ type fakeDurableBackend struct {
 func newFakeDurableBackend() *fakeDurableBackend {
 	return &fakeDurableBackend{
 		execs:   &durableExecs{starts: map[string]int{}, resumes: map[string]int{}, attachs: map[string]int{}},
-		scripts: map[string]durableScript{}, runText: map[string]string{}, deadlines: map[string]time.Time{},
+		scripts: map[string]durableScript{}, runText: map[string]string{}, runEnv: map[string][]string{},
+		deadlines: map[string]time.Time{},
 	}
 }
 
@@ -634,7 +665,7 @@ func (b *fakeDurableBackend) StepLogWriters(ctx context.Context, stepIndex int) 
 	return out, errp, func(c context.Context) { out.Flush(c); errp.Flush(c) }
 }
 
-func (b *fakeDurableBackend) RunDefault(ctx context.Context, step api.ClaimStep, script string, _ []string, stdout, _ io.Writer) (int, error) {
+func (b *fakeDurableBackend) RunDefault(ctx context.Context, step api.ClaimStep, script string, env []string, stdout, _ io.Writer) (int, error) {
 	label := step.Name
 	if step.MatrixKey != "" {
 		label += "/" + step.MatrixKey
@@ -651,6 +682,7 @@ func (b *fakeDurableBackend) RunDefault(ctx context.Context, step api.ClaimStep,
 	b.mu.Lock()
 	b.ran = append(b.ran, label)
 	b.runText[step.Name] = script
+	b.runEnv[step.Name] = append([]string(nil), env...)
 	if dl, ok := ctx.Deadline(); ok {
 		b.deadlines[step.Name] = dl
 	}
@@ -699,6 +731,59 @@ func (b *fakeDurableBackend) RunDefault(ctx context.Context, step api.ClaimStep,
 		return -1, sc.ErrAfter
 	}
 	return sc.Exit, nil
+}
+
+// RunPostHook honours StepExec like RunDefault: a hook is started at most once
+// per exec key (a second non-attach call is a resume), and its output
+// "hook:<script>" is written from the accepted stdout offset.
+func (b *fakeDurableBackend) RunPostHook(ctx context.Context, _ ScopeHandle, _, script string, _ []string, _ []string, stdout, _ io.Writer) error {
+	startKey := "hook/" + script
+	var offset int64
+	attach := false
+	if se, ok := StepExecFrom(ctx); ok {
+		startKey, offset, attach = se.Key, se.Offsets.Stdout, se.AttachOnly
+	}
+	if attach {
+		offset = 0
+	}
+	b.mu.Lock()
+	b.hookRan = append(b.hookRan, script)
+	onHook := b.onHook
+	b.mu.Unlock()
+	b.execs.mu.Lock()
+	switch {
+	case attach:
+		b.execs.attachs[startKey]++
+	case b.execs.starts[startKey] == 0 || !isExecKey(startKey):
+		b.execs.starts[startKey]++
+	default:
+		b.execs.resumes[startKey]++
+	}
+	b.execs.mu.Unlock()
+	if onHook != nil {
+		onHook(ctx, script)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if text := "hook:" + script + "\n"; int64(len(text)) > offset {
+		_, _ = io.WriteString(stdout, text[offset:])
+	}
+	return nil
+}
+
+// hookScripts returns the post: hook scripts this agent started, in order.
+func (b *fakeDurableBackend) hookScripts() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.hookRan...)
+}
+
+// envOf is the env the step was last started with.
+func (b *fakeDurableBackend) envOf(step string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.runEnv[step]...)
 }
 
 // isExecKey reports whether a start key is a real exec key (32 hex characters)

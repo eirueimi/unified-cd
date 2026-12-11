@@ -310,8 +310,8 @@ func TestJournalRecord_RowHasNoWrapper(t *testing.T) {
 
 func TestNextRegSeq_ContinuesAfterReplayedMax(t *testing.T) {
 	entries := []api.JournalEntry{
-		{Seq: 1, Key: "reg/1", Kind: "reg", Payload: json.RawMessage(`3`)},
-		{Seq: 2, Key: "reg/2", Kind: "reg", Payload: json.RawMessage(`7`)},
+		{Seq: 1, Key: "reg/1", Kind: "reg", Payload: json.RawMessage(`{"seq":3}`)},
+		{Seq: 2, Key: "reg/2", Kind: "reg", Payload: json.RawMessage(`{"seq":7}`)},
 	}
 	j, _ := newTestJournal(t, &fakeJournalTransport{}, entries)
 	if n := j.NextRegSeq(); n != 8 {

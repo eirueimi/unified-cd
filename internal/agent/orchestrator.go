@@ -148,6 +148,41 @@ type callRec struct {
 // effect ran to completion (a failed one is recorded as an error).
 type effectDone struct{}
 
+// regRec is the journal record "<StepKey>/post-reg" and "<StepKey>/cache-reg":
+// the registration sequence number of a deferred post: hook or cache save. The
+// drains order by it.
+type regRec struct {
+	Seq int64 `json:"seq"`
+}
+
+// drainEnter is the journal record "drain<k>/enter": the absolute deadline of
+// one hook drain.
+type drainEnter struct {
+	Deadline time.Time `json:"deadline"`
+}
+
+// hookRec is the result of "drain<k>/hook/<regSeq>": the hook's exec error, if
+// any (a hook's failure never changes the run's status).
+type hookRec struct {
+	Err string `json:"err"`
+}
+
+// finallyEnter is the journal record "finally/enter": the run outcome frozen
+// when finally: starts, and the absolute deadline of the finally phase.
+type finallyEnter struct {
+	Failed        bool              `json:"failed"`
+	Cancelled     bool              `json:"cancelled"`
+	DurationNanos int64             `json:"durationNanos"`
+	Failures      []dsl.StepFailure `json:"failures"`
+	Deadline      time.Time         `json:"deadline"`
+}
+
+// closeEnter is the journal record "close/enter": the absolute deadline of the
+// scope and pod teardown.
+type closeEnter struct {
+	Deadline time.Time `json:"deadline"`
+}
+
 // reportRec is the result of "<StepKey>/report".
 type reportRec struct {
 	Status string `json:"status"`
@@ -367,7 +402,23 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 		// leaks when it is cut short (a scope container, a claim pod) is a
 		// property of the agent host, not of the job's result — the operator
 		// who can act on it is reading the agent's log, not the run's.
-		scopeCtx, cancelScopes := context.WithTimeout(context.WithoutCancel(ctx), phaseBudget)
+		//
+		// The teardown deadline is journaled like the other phases'. It
+		// normally runs after FinishRun, when the journal is already gone and
+		// the record is a no-op; it matters only when the run is left open.
+		var scopeCtx context.Context
+		var cancelScopes context.CancelFunc
+		closing, cerr := JournalRecord(context.WithoutCancel(ctx), j, "close/enter", "close", func() closeEnter {
+			return closeEnter{Deadline: now().UTC().Add(phaseBudget)}
+		})
+		switch {
+		case cerr != nil && j.Stopped():
+			return
+		case cerr == nil && j.Enabled():
+			scopeCtx, cancelScopes = context.WithDeadline(context.WithoutCancel(ctx), closing.Deadline)
+		default:
+			scopeCtx, cancelScopes = context.WithTimeout(context.WithoutCancel(ctx), phaseBudget)
+		}
 		defer cancelScopes()
 		b.CloseScopes(scopeCtx)
 		if errors.Is(scopeCtx.Err(), context.DeadlineExceeded) {
@@ -733,6 +784,17 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 	var postHooks []deferredHook
 	var hookStack []postHookEntry
 
+	// nextRegSeq numbers hook registrations. A durable run takes the number
+	// from the journal (continuing after a predecessor's); every other run uses
+	// a local counter, so the drains order by regSeq the same way for both.
+	var localRegSeq atomic.Int64
+	nextRegSeq := func() int64 {
+		if j != nil {
+			return j.NextRegSeq()
+		}
+		return localRegSeq.Add(1)
+	}
+
 	// scopes: one scope-tracking structure for the whole claim, created lazily
 	// on first use by a uses-scope step (owned by b). Torn down at claim end
 	// regardless of how the claim finished (success, failure, or
@@ -1042,6 +1104,12 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 				if _, _, rerr := JournalDo(reportCtx, j, stepKey+"/report", "report", ReplayRerun, nil,
 					func(ctx context.Context, _ json.RawMessage) (reportRec, error) {
 						retryUntilSuccess(ctx, func(callCtx context.Context) error {
+							// An agent that is stopping sends nothing more: the
+							// intent stays without a result and the successor
+							// reports.
+							if j.Stopped() {
+								return nil
+							}
 							return client.ReportStep(callCtx, agentID, req)
 						})
 						return reportRec{Status: status}, nil
@@ -1111,7 +1179,17 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 					slog.Error("cache step failed", "step", step.Name, "error", cerr)
 					return finishEffect("Failed")
 				}
-				registerCacheSave(step, rec, b, scope, &postHooksMu, &postHooks)
+				var regSeq int64
+				if rec.Key != "" && rec.Path != "" {
+					reg, rerr := JournalRecord(stepCtx, j, stepKey+"/cache-reg", "reg", func() regRec {
+						return regRec{Seq: nextRegSeq()}
+					})
+					if rerr != nil {
+						return journalFailure(rerr)
+					}
+					regSeq = reg.Seq
+				}
+				registerCacheSave(step, rec, regSeq, b, scope, &postHooksMu, &postHooks)
 				return finishEffect("Succeeded")
 			}
 			if step.UploadArtifact != nil {
@@ -1675,6 +1753,16 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 				if len(hookShell) == 0 {
 					hookShell = step.Shell
 				}
+				// The registration number is journaled: a replaying agent
+				// registers the hook under the same number, so the drain order
+				// does not depend on which parallel member finished first this
+				// time.
+				reg, rerr := JournalRecord(stepCtx, j, stepKey+"/post-reg", "reg", func() regRec {
+					return regRec{Seq: nextRegSeq()}
+				})
+				if rerr != nil {
+					return journalFailure(rerr)
+				}
 				postHooksMu.Lock()
 				hookStack = append(hookStack, postHookEntry{
 					stepName:  step.Name,
@@ -1683,6 +1771,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 					container: container,
 					stepIndex: step.Index,
 					shell:     hookShell,
+					regSeq:    reg.Seq,
 				})
 				postHooksMu.Unlock()
 			}
@@ -1716,6 +1805,10 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 			if _, _, rerr := JournalDo(reportCtx, j, stepKey+"/report", "report", ReplayRerun, nil,
 				func(ctx context.Context, _ json.RawMessage) (reportRec, error) {
 					retryUntilSuccess(ctx, func(callCtx context.Context) error {
+						// A stopping agent sends nothing more (see finishEffect).
+						if j.Stopped() {
+							return nil
+						}
 						return client.ReportStep(callCtx, agentID, reportReq)
 					})
 					return reportRec{Status: status}, nil
@@ -1790,9 +1883,34 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 	// hook that was cut off plus the ones that never started — naming the
 	// phase alone still leaves "which of my three caches is stale?"
 	// unanswered.
-	drainHooks := func(phase string) {
-		hookCtx, cancelHooks := context.WithTimeout(context.WithoutCancel(ctx), phaseBudget)
+	//
+	// Durable runs journal each drain: "drain<k>/enter" records the absolute
+	// deadline (a successor does not grant a fresh budget), every post hook is
+	// "drain<k>/hook/<regSeq>" and every cache save "drain<k>/save/<regSeq>".
+	// The order is by registration sequence number, which is journaled when the
+	// hook registers, so a replay drains in the order of the original. A drain
+	// the agent leaves because its journal stopped writes nothing more.
+	drainHooks := func(drain, phase string) {
+		enter, eerr := JournalRecord(context.WithoutCancel(ctx), j, drain+"/enter", "drain", func() drainEnter {
+			return drainEnter{Deadline: now().UTC().Add(phaseBudget)}
+		})
+		if eerr != nil {
+			if j.Stopped() {
+				return
+			}
+			failForJournal(eerr)
+		}
+		var hookCtx context.Context
+		var cancelHooks context.CancelFunc
+		if eerr == nil && j.Enabled() {
+			hookCtx, cancelHooks = context.WithDeadline(context.WithoutCancel(ctx), enter.Deadline)
+		} else {
+			hookCtx, cancelHooks = context.WithTimeout(context.WithoutCancel(ctx), phaseBudget)
+		}
 		defer cancelHooks()
+		// The drain runs on a non-cancelling context, so the journal stopping
+		// has to end it explicitly: the hook belongs to the next owner.
+		j.OnStop(cancelHooks)
 		// interrupted/skipped are what the truncation record is attributed
 		// to. They are written only from this goroutine — the drain runs on
 		// RunClaim's own goroutine, after the pipeline whose steps registered
@@ -1816,6 +1934,8 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 		postHooks = nil
 		hookStack = nil
 		postHooksMu.Unlock()
+		sort.SliceStable(saves, func(a, b int) bool { return saves[a].regSeq < saves[b].regSeq })
+		sort.SliceStable(hooks, func(a, b int) bool { return hooks[a].regSeq < hooks[b].regSeq })
 
 		// runHook executes one queued item and classifies it for the
 		// truncation record: an item the budget had already expired before we
@@ -1845,6 +1965,9 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 		// one save, where the alternative — today's behaviour, no attribution at
 		// all — costs them the ability to find the truncated save.
 		runHook := func(label string, fn func()) {
+			if j.Stopped() {
+				return
+			}
 			if hookCtx.Err() != nil {
 				skipped = append(skipped, label)
 				return
@@ -1856,7 +1979,20 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 		}
 
 		for _, save := range saves {
-			runHook(save.label, func() { save.fn(hookCtx) })
+			saveKey := fmt.Sprintf("%s/save/%d", drain, save.regSeq)
+			if j.HasResult(saveKey) {
+				continue // done by a previous owner
+			}
+			runHook(save.label, func() {
+				_, _, derr := JournalDo(hookCtx, j, saveKey, "save", ReplayRerun, nil,
+					func(ctx context.Context, _ json.RawMessage) (effectDone, error) {
+						save.fn(ctx)
+						return effectDone{}, nil
+					})
+				if derr != nil {
+					_ = journalFailure(derr)
+				}
+			})
 		}
 		for i := len(hooks) - 1; i >= 0; i-- {
 			entry := hooks[i]
@@ -1879,20 +2015,49 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 			// fresh per hook (not reused from the step's own StepLogWriters call,
 			// which already finished when the step itself completed) so post output
 			// gets its own flush lifecycle independent of the step body's.
+			hookKey := fmt.Sprintf("%s/hook/%d", drain, entry.regSeq)
+			if j.HasResult(hookKey) {
+				continue // done by a previous owner
+			}
 			runHook(fmt.Sprintf("the post: hook of step %q", entry.stepName), func() {
-				postStdout, postStderr, finishPostLogs := b.StepLogWriters(hookCtx, entry.stepIndex)
-				runErr := b.RunPostHook(hookCtx, entry.scope, entry.container, cmd, entry.shell, extraEnv, postStdout, postStderr)
-				finishPostLogs(hookCtx)
-				// Intentionally best-effort: a post: hook's exit code is not
-				// even threaded back by ExecBackend.RunPostHook (see its doc
-				// comment), and runErr here — reserved for exec-level
-				// failures like "couldn't spawn" — only gets logged, never
-				// fails the step or run, on either backend. Do not change
-				// this to markFailed/recordFailure; see
-				// docs/user-guide/writing-jobs/steps.md's "Post-step hooks"
-				// section for the user-facing contract this preserves.
-				if runErr != nil {
-					slog.Warn("post step failed", "step", entry.stepName, "error", runErr)
+				// The hook runs like a step attempt: an intent carrying its exec
+				// key, resumed (not started again) by a successor that finds the
+				// intent without a result.
+				intent := attemptIntent{ExecKey: ExecKey(c.RunID, hookKey), StartedAt: now().UTC()}
+				_, _, derr := JournalDo(hookCtx, j, hookKey, "hook", ReplayResume, intent,
+					func(ctx context.Context, prior json.RawMessage) (hookRec, error) {
+						in := intent
+						if prior != nil {
+							var p attemptIntent
+							if json.Unmarshal(prior, &p) == nil && p.ExecKey != "" {
+								in = p
+							}
+						}
+						execCtx := ctx
+						if j.Enabled() {
+							execCtx = WithStepExec(ctx, StepExec{Key: in.ExecKey, Offsets: j.LogOffsets(in.ExecKey), Detach: j.Stopped})
+						}
+						postStdout, postStderr, finishPostLogs := b.StepLogWriters(execCtx, entry.stepIndex)
+						runErr := b.RunPostHook(execCtx, entry.scope, entry.container, cmd, entry.shell, extraEnv, postStdout, postStderr)
+						finishPostLogs(execCtx)
+						// Intentionally best-effort: a post: hook's exit code is not
+						// even threaded back by ExecBackend.RunPostHook (see its doc
+						// comment), and runErr here — reserved for exec-level
+						// failures like "couldn't spawn" — only gets logged, never
+						// fails the step or run, on either backend. Do not change
+						// this to markFailed/recordFailure; see
+						// docs/user-guide/writing-jobs/steps.md's "Post-step hooks"
+						// section for the user-facing contract this preserves.
+						if runErr != nil {
+							if !j.Stopped() {
+								slog.Warn("post step failed", "step", entry.stepName, "error", runErr)
+							}
+							return hookRec{Err: runErr.Error()}, nil
+						}
+						return hookRec{}, nil
+					})
+				if derr != nil {
+					_ = journalFailure(derr)
 				}
 			})
 		}
@@ -1912,7 +2077,10 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 	}
 
 	// post-hooks run regardless of DAG success/failure (cache save should always attempt).
-	drainHooks("the post:/cache: hook drain that follows the main steps")
+	drainHooks(PhaseDrain1, "the post:/cache: hook drain that follows the main steps")
+	if j.Stopped() {
+		return
+	}
 
 	// Freeze the main-DAG status for finally if: evaluation.
 	cancelled := cancelledByMaster.Load()
@@ -1924,11 +2092,31 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 	// runs). A finally step failure flips the run to Failed even on cancellation.
 	var finallyFailed atomic.Bool
 	if len(c.Finally) > 0 {
+		// The frozen outcome is journaled when finally: is entered, together with
+		// the phase deadline: a successor replaying into finally: sees the same
+		// status, failure list and duration, and does not grant a fresh budget.
+		computeEnter := func() finallyEnter {
+			return finallyEnter{
+				Failed: mainFailed, Cancelled: cancelled,
+				DurationNanos: int64(now().Sub(startedAt)),
+				Failures:      sctx.failures(),
+				Deadline:      now().UTC().Add(phaseBudget),
+			}
+		}
+		enter, eerr := JournalRecord(context.WithoutCancel(ctx), j, "finally/enter", "finally", computeEnter)
+		if eerr != nil {
+			if j.Stopped() {
+				return
+			}
+			failForJournal(eerr)
+			enter = computeEnter()
+		}
+		cancelled, mainFailed = enter.Cancelled, enter.Failed
 		frozen := dsl.RunStatusView{Failed: mainFailed, Cancelled: cancelled}
 		finallyStatus := func() dsl.RunStatusView { return frozen }
 		// The frozen outcome finally: steps see as UNIFIED_RUN_STATUS,
 		// UNIFIED_RUN_FAILURES_JSON, UNIFIED_RUN_DURATION_SECONDS and .Run.*.
-		view := &finalView{Status: "Succeeded", Failures: sctx.failures(), Duration: time.Since(startedAt)}
+		view := &finalView{Status: "Succeeded", Failures: enter.Failures, Duration: time.Duration(enter.DurationNanos)}
 		switch {
 		case cancelled:
 			view.Status = "Cancelled"
@@ -1949,11 +2137,28 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 		// per-step timeoutMinutes waited forever, and nothing else could break
 		// the deadlock. Per-step `timeoutMinutes:` still works inside
 		// `finally:` and remains the precise tool; this is the ceiling.
-		finallyCtx, cancelFinally := context.WithTimeout(context.WithoutCancel(ctx), phaseBudget)
+		var finallyCtx context.Context
+		var cancelFinally context.CancelFunc
+		if eerr == nil && j.Enabled() {
+			finallyCtx, cancelFinally = context.WithDeadline(context.WithoutCancel(ctx), enter.Deadline)
+		} else {
+			finallyCtx, cancelFinally = context.WithTimeout(context.WithoutCancel(ctx), phaseBudget)
+		}
 		defer cancelFinally()
-		if err := RunPipeline(finallyCtx, c.Finally, getData, c.MatrixMaxCombinations, b.ConcurrencyMode(), finallyRunner); err != nil {
-			slog.Warn("finally: structural error", "runId", c.RunID, "error", err)
+		// The phase context does not inherit cancellation, so the journal
+		// stopping has to end it explicitly: the steps belong to the next owner.
+		j.OnStop(cancelFinally)
+		// runPipelineJ, not RunPipeline: a finally: matrix expands once and its
+		// variants replay from the record.
+		if err := runPipelineJ(finallyCtx, j, PhaseFinally, c.Finally, getData, c.MatrixMaxCombinations, b.ConcurrencyMode(), finallyRunner); err != nil {
+			if !j.Stopped() {
+				slog.Warn("finally: structural error", "runId", c.RunID, "error", err)
+			}
 			finallyFailed.Store(true)
+			var rejected *JournalRejectedError
+			if errors.As(err, &rejected) {
+				failForJournal(err)
+			}
 		}
 		// A truncated `finally:` phase is a PHASE-level fact, recorded and
 		// status-affecting independently of any individual step.
@@ -1991,7 +2196,10 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 		// dropping them would reintroduce exactly the silent-skip bug this
 		// call fixes. Still before the deferred CloseScopes, so a scoped
 		// finally step's hook still finds its scope container alive.
-		drainHooks("the post:/cache: hook drain that follows finally:")
+		drainHooks(PhaseDrain2, "the post:/cache: hook drain that follows finally:")
+		if j.Stopped() {
+			return
+		}
 	}
 
 	var overallStatus api.RunStatus
@@ -2035,7 +2243,13 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 	// If this ever does need a ceiling, the missing piece is on the controller
 	// (a reaper predicate that can see a run whose agent is alive but whose
 	// finish never landed), not here.
-	finishCtx := context.WithoutCancel(ctx)
+	//
+	// A durable run that stops here (the journal lost its owner or the agent is
+	// leaving) must not report: finishCtx ends with the journal, so a FinishRun
+	// that is being retried gives up and the next owner reports instead.
+	finishCtx, cancelFinish := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelFinish()
+	j.OnStop(cancelFinish)
 
 	// If the controller already marked this run terminal out-of-band (e.g. the
 	// stuck-run reaper tripped during a partition), it holds the authoritative
@@ -2102,10 +2316,28 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 			// call): a transient failure here must not silently drop job outputs,
 			// matching the pre-refactor k8s agent's RetryUntilSuccess wrapping.
 			// Deliberate reconciliation pick — see Task 8 report.
-			retryUntilSuccess(finishCtx, func(callCtx context.Context) error {
-				return client.SetRunOutputs(callCtx, agentID, c.RunID, safeRunOutputs)
-			})
+			//
+			// Journaled ("close/run-outputs"): a successor that finds the result
+			// does not promote again, and one that finds only the intent does
+			// (the controller stores the same outputs again, harmlessly).
+			_, _, oerr := JournalDo(finishCtx, j, "close/run-outputs", "run-outputs", ReplayRerun, nil,
+				func(ctx context.Context, _ json.RawMessage) (effectDone, error) {
+					retryUntilSuccess(ctx, func(callCtx context.Context) error {
+						return client.SetRunOutputs(callCtx, agentID, c.RunID, safeRunOutputs)
+					})
+					return effectDone{}, nil
+				})
+			if oerr != nil {
+				if j.Stopped() {
+					return
+				}
+				failForJournal(oerr)
+				overallStatus = api.RunFailed
+			}
 		}
+	}
+	if j.Stopped() {
+		return
 	}
 
 	retryUntilSuccess(finishCtx, func(callCtx context.Context) error {
@@ -2256,7 +2488,8 @@ func executeCacheStep(
 	if err != nil {
 		return err
 	}
-	registerCacheSave(step, rec, b, scope, postHooksMu, postHooks)
+	// Test seam without a journal: registration order is append order.
+	registerCacheSave(step, rec, 0, b, scope, postHooksMu, postHooks)
 
 	_ = client.ReportStep(ctx, agentID, api.StepReportRequest{
 		RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Succeeded", StartedAt: started, EndedAt: time.Now().UTC(),
@@ -2355,14 +2588,15 @@ func cacheRestore(ctx context.Context, step api.ClaimStep, sctx *safeStepCtx, b 
 // it captures the final workspace state at claim end. A skipped step (empty
 // key or path) registers nothing. It is also how a replaying agent registers
 // the save from the journaled restore result.
-func registerCacheSave(step api.ClaimStep, rec cacheRec, b ExecBackend, scope ScopeHandle, postHooksMu *sync.Mutex, postHooks *[]deferredHook) {
+func registerCacheSave(step api.ClaimStep, rec cacheRec, regSeq int64, b ExecBackend, scope ScopeHandle, postHooksMu *sync.Mutex, postHooks *[]deferredHook) {
 	if rec.Key == "" || rec.Path == "" {
 		return
 	}
 	capturedPath, capturedKey, ttlDays := rec.Path, rec.Key, rec.TTLDays
 	postHooksMu.Lock()
 	*postHooks = append(*postHooks, deferredHook{
-		label: fmt.Sprintf("the cache: save for step %q (key %q)", step.DisplayName(), capturedKey),
+		regSeq: regSeq,
+		label:  fmt.Sprintf("the cache: save for step %q (key %q)", step.DisplayName(), capturedKey),
 		fn: func(hookCtx context.Context) {
 			if err := b.CacheSave(hookCtx, scope, capturedKey, capturedPath, ttlDays); err != nil {
 				slog.Warn("cache not saved (best-effort)", "key", capturedKey, "error", err)
