@@ -19,24 +19,34 @@ const (
 	// volumes or volumeMounts, requires it; an older host agent would ignore
 	// those fields and build the wrong pod.
 	CapPodTemplate = "podtemplate"
+	// CapHostCompat: the agent drops the Kubernetes-only scheduling and sizing
+	// fields of a podTemplate that sets hostCompatible, and logs each one. A run
+	// whose hostCompatible pod has something to drop requires it; an older host
+	// agent would not know the flag and would not log the drop. pod implies it.
+	CapHostCompat = "hostcompat"
 )
 
 // NormalizeCapabilities returns caps with the implied capabilities added:
-// pod implies securitycontext. It returns a fresh slice and never changes
+// pod implies securitycontext and hostcompat. It returns a fresh slice and never changes
 // caps.
 func NormalizeCapabilities(caps []string) []string {
 	out := append([]string(nil), caps...)
-	hasPod, hasSC := false, false
+	hasPod, hasSC, hasHC := false, false, false
 	for _, c := range out {
 		switch c {
 		case CapPod:
 			hasPod = true
 		case CapSecurityContext:
 			hasSC = true
+		case CapHostCompat:
+			hasHC = true
 		}
 	}
 	if hasPod && !hasSC {
 		out = append(out, CapSecurityContext)
+	}
+	if hasPod && !hasHC {
+		out = append(out, CapHostCompat)
 	}
 	return out
 }
@@ -55,7 +65,7 @@ func LegacyAgentCapabilities() []string {
 
 // ValidCapability reports whether s is a known capability string.
 func ValidCapability(s string) bool {
-	return s == CapNative || s == CapContainer || s == CapPod || s == CapSecurityContext || s == CapPodTemplate
+	return s == CapNative || s == CapContainer || s == CapPod || s == CapSecurityContext || s == CapPodTemplate || s == CapHostCompat
 }
 
 // RequiredCaps infers the capabilities a run of spec needs from an agent:
@@ -69,6 +79,9 @@ func ValidCapability(s string) bool {
 //   - ... then podtemplate is appended when the job names a PodTemplate
 //     resource (whatever the routing above decided), or when a pod routed to
 //     [container] declares any volumes or container volumeMounts.
+//   - ... then hostcompat is appended last when the pod sets hostCompatible and
+//     HostDroppedPaths is non-empty and the pod is not routed to [pod] (a
+//     Kubernetes agent has hostcompat by construction, so it adds nothing there).
 //
 // The merged pod is the controller's snapshot with the job's override applied
 // (effectivePod). A named template without a snapshot classifies as an empty
@@ -96,6 +109,9 @@ func RequiredCaps(spec Spec) []string {
 	}
 	if needsPodTemplate {
 		caps = append(caps, CapPodTemplate)
+	}
+	if caps[0] != CapPod && len(HostDroppedPaths(pt)) > 0 {
+		caps = append(caps, CapHostCompat)
 	}
 	return caps
 }

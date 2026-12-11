@@ -511,6 +511,10 @@
           "description": "CleanWorkspace is the same as spec.cleanWorkspace: it wipes a volume that\nserves as the job's workspace (a volume mounted at \".\"), and nothing else.\nThe two are ORed.",
           "type": "boolean"
         },
+        "hostCompatible": {
+          "description": "HostCompatible lets a host agent run this pod even though it sets\nKubernetes scheduling or sizing fields. The host drops them and says so in\nthe run log; a Kubernetes agent still honours them. Droppable: the pod\nkeys nodeSelector, affinity, tolerations, serviceAccountName,\npriorityClassName and topologySpreadConstraints; per container,\nresources.requests and any resources.limits entry other than a string cpu\nor memory. Every other Kubernetes-only field (initContainers, ports,\nenv valueFrom, non-emptyDir volumes, ...) still requires a Kubernetes\nagent. Default false.",
+          "type": "boolean"
+        },
         "name": {
           "type": "string"
         },

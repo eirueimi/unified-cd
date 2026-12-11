@@ -560,7 +560,17 @@ type JobPodTemplate struct {
 	// CleanWorkspace is the same as spec.cleanWorkspace: it wipes a volume that
 	// serves as the job's workspace (a volume mounted at "."), and nothing else.
 	// The two are ORed.
-	CleanWorkspace bool             `yaml:"cleanWorkspace,omitempty" json:"cleanWorkspace,omitempty"`
+	CleanWorkspace bool `yaml:"cleanWorkspace,omitempty" json:"cleanWorkspace,omitempty"`
+	// HostCompatible lets a host agent run this pod even though it sets
+	// Kubernetes scheduling or sizing fields. The host drops them and says so in
+	// the run log; a Kubernetes agent still honours them. Droppable: the pod
+	// keys nodeSelector, affinity, tolerations, serviceAccountName,
+	// priorityClassName and topologySpreadConstraints; per container,
+	// resources.requests and any resources.limits entry other than a string cpu
+	// or memory. Every other Kubernetes-only field (initContainers, ports,
+	// env valueFrom, non-emptyDir volumes, ...) still requires a Kubernetes
+	// agent. Default false.
+	HostCompatible bool             `yaml:"hostCompatible,omitempty" json:"hostCompatible,omitempty"`
 	Workspace      *WorkspaceConfig `yaml:"workspace,omitempty" json:"workspace,omitempty"`
 	Override       *PodSpecPatch    `yaml:"override,omitempty" json:"override,omitempty"`
 	Spec           map[string]any   `yaml:"spec,omitempty" json:"spec,omitempty"`
