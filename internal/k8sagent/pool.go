@@ -274,7 +274,9 @@ func (p *PodPool) createPoolPod(ctx context.Context, runID, key string, jobTmpl 
 		pod.Annotations = map[string]string{}
 	}
 	pod.Annotations[annoPoolKey] = key
-	created, err := p.pm.CreatePod(ctx, pod)
+	// A requeued run's earlier pod (same deterministic name) may still be
+	// terminating; it is replaced like the non-pooled claim pod's.
+	created, err := createReplacingOwnPod(ctx, p.pm, runID, pod)
 	if err != nil {
 		return nil, err
 	}

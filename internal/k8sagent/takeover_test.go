@@ -14,9 +14,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	agentlib "github.com/eirueimi/unified-cd/internal/agent"
 	"github.com/eirueimi/unified-cd/internal/api"
@@ -46,6 +50,7 @@ type takeoverServer struct {
 	order         []string // "claim:<agentName>:<caps>" and "orphaned", in arrival order
 	owner         string   // answered as the run's claimant by GET /runs/{id}
 	rejectAppends bool     // journal appends answer 403, as after a takeover
+	onRequeue     func()   // called for every requeue request, before it is answered
 }
 
 func newTakeoverServer(t *testing.T) *takeoverServer {
@@ -97,6 +102,12 @@ func newTakeoverServer(t *testing.T) *takeoverServer {
 		_, _ = w.Write([]byte(`{}`))
 	})
 	mux.HandleFunc("POST /api/v1/agents/{agent}/runs/{run}/requeue", func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		hook := s.onRequeue
+		s.mu.Unlock()
+		if hook != nil {
+			hook()
+		}
 		s.mu.Lock()
 		s.requeued = append(s.requeued, r.PathValue("run"))
 		s.mu.Unlock()
@@ -927,4 +938,92 @@ func TestTrackRun_OldDriverExitKeepsNewDriverEntry(t *testing.T) {
 	untrackNew()
 	assert.Empty(t, active.Snapshot())
 	assert.Empty(t, a.podBindings.Snapshot())
+}
+
+// Item C-I2: the next claim of a requeued run reuses the deterministic pod
+// name, so the requeue waits until the discarded pod is really gone (a
+// scheduled pod needs its grace period) before it puts the run back.
+func TestResumeRun_PreReadyWaitsForDiscardedPodBeforeRequeue(t *testing.T) {
+	prev := podGonePollInterval
+	podGonePollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { podGonePollInterval = prev })
+
+	s := newTakeoverServer(t)
+	s.setJournal(t, durableClaim(resumeRunID), nil)
+	pm := &fakePM{getPod: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: claimPodName(resumeRunID)}}} // terminating
+	a := newTakeoverAgent(s, nil)
+	a.pm = pm
+	a.exec = &fakeExec{}
+	var podAtRequeue *corev1.Pod
+	s.onRequeue = func() {
+		pm.mu.Lock()
+		podAtRequeue = pm.getPod
+		pm.mu.Unlock()
+	}
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		pm.mu.Lock()
+		pm.getPod = nil // the pod object is gone
+		pm.mu.Unlock()
+	}()
+
+	a.resumeRun(context.Background(), resumeRunID, 1)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	assert.Equal(t, []string{resumeRunID}, s.requeued)
+	assert.Nil(t, podAtRequeue, "the run is requeued only once its old pod is gone")
+}
+
+// Item C-I2: a pooled claim of a requeued run builds its pod under the run's
+// deterministic name; the discarded pod of the earlier claim (the run's own,
+// by label) is replaced instead of failing the claim.
+func TestCreatePoolPod_ReplacesOwnLeftoverPod(t *testing.T) {
+	const runID = "run-resume-000000C"
+	cs := fake.NewSimpleClientset()
+	_, err := cs.CoreV1().Pods(testVolNS).Create(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: claimPodName(runID), Namespace: testVolNS,
+		Labels: map[string]string{labelRunID: runID}, Annotations: map[string]string{"leftover": "yes"},
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	pool := NewPodPool(cs, testVolNS, NewPodManager(cs, testVolNS, "img"))
+
+	pp, err := pool.createPoolPod(context.Background(), runID, "key", nil, "img", SidecarSpec{}, "shim")
+
+	require.NoError(t, err)
+	assert.Equal(t, claimPodName(runID), pp.PodName)
+	got, err := cs.CoreV1().Pods(testVolNS).Get(context.Background(), claimPodName(runID), metav1.GetOptions{})
+	require.NoError(t, err)
+	assert.NotContains(t, got.Annotations, "leftover")
+}
+
+// Item C-I2: the run's own leftover pod can take its whole termination grace
+// period to disappear; the create keeps retrying for that long (plus a
+// margin), not a fixed ten seconds.
+func TestBuildAndCreate_WaitsOutTerminatingOwnPod(t *testing.T) {
+	prev := ownPodRetryInterval
+	ownPodRetryInterval = 5 * time.Millisecond
+	t.Cleanup(func() { ownPodRetryInterval = prev })
+
+	const runID = "run-resume-000000D"
+	cs := fake.NewSimpleClientset()
+	_, err := cs.CoreV1().Pods(testVolNS).Create(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name: claimPodName(runID), Namespace: testVolNS, Labels: map[string]string{labelRunID: runID},
+	}}, metav1.CreateOptions{})
+	require.NoError(t, err)
+	// The deleted pod is still terminating for the next 40 creates.
+	var creates int
+	cs.PrependReactor("create", "pods", func(clienttesting.Action) (bool, runtime.Object, error) {
+		creates++
+		if creates <= 41 {
+			return true, nil, apierrors.NewAlreadyExists(schema.GroupResource{Resource: "pods"}, claimPodName(runID))
+		}
+		return false, nil, nil
+	})
+	a := &K8sAgent{cfg: Config{AgentID: "k8s-new", Namespace: testVolNS, PodImage: "img", ShimImage: "shim"}, pm: NewPodManager(cs, testVolNS, "img")}
+
+	res, err := a.buildAndCreate(context.Background(), api.ClaimResponse{RunID: runID}, SidecarSpec{}, nil, nil)
+
+	require.NoError(t, err)
+	assert.Equal(t, claimPodName(runID), res.pod.Name)
 }

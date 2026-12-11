@@ -515,7 +515,7 @@ re-attached, not restarted.
 
 The one exception to "never re-queued" is a durable run whose agent was lost **before its job Pod
 was ready** (volume-lock wait, Pod pending, image pull). No step has run, so the taking agent
-deletes any partial claim Pod and requeues the run, and it is claimed again from scratch. If the controller refuses the requeue, the run is failed with `k8s: the run's agent was lost before its pod was ready, and the run could not be put back in the queue`.
+deletes any partial claim Pod, waits (up to the Pod's termination grace period plus 10 s) until it is gone, requeues the run, and it is claimed again from scratch. If the controller refuses the requeue, the run is failed with `k8s: the run's agent was lost before its pod was ready, and the run could not be put back in the queue`.
 
 ### 3. Agent-restart reconcile & force-shutdown report
 

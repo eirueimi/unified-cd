@@ -256,7 +256,12 @@ func (a *K8sAgent) resumeRun(ctx context.Context, runID string, epoch int) {
 // created pod, a pooled pod it had claimed, volume locks) is removed and the
 // run goes back in the queue for a fresh claim.
 func (a *K8sAgent) requeuePreReady(ctx context.Context, j *agentlib.Journal, runID string) {
-	a.discardRunPod(ctx, runID, claimPodName(runID))
+	discarded := a.discardRunPod(ctx, runID, claimPodName(runID))
+	// The next claim of the run creates its pod under the same deterministic
+	// name, so the run goes back to the queue only once the discarded pods are
+	// gone (bounded by their grace period); a claim racing a terminating pod
+	// would otherwise fail with AlreadyExists.
+	a.waitPodsGone(ctx, runID, discarded)
 	requeued, err := a.requeueRun(ctx, runID)
 	switch {
 	case err != nil:
@@ -279,14 +284,63 @@ func (a *K8sAgent) requeueRun(ctx context.Context, runID string) (bool, error) {
 	return requeued, rerr
 }
 
+// podGonePollInterval is how often waitPodsGone checks. A variable for tests.
+var podGonePollInterval = time.Second
+
+// waitPodsGone waits until none of the named pods exists any more, for at
+// most the longest of their termination grace periods plus podGoneMargin. A
+// pod still there at the deadline is logged; the caller goes on (the next
+// claim's create retries over a terminating pod of its own run as well).
+func (a *K8sAgent) waitPodsGone(ctx context.Context, runID string, names []string) {
+	if len(names) == 0 {
+		return
+	}
+	start := time.Now()
+	window := time.Duration(0)
+	for {
+		var left []string
+		for _, n := range names {
+			p, err := a.pm.GetPod(ctx, n)
+			if apierrors.IsNotFound(err) || (err == nil && p == nil) {
+				continue
+			}
+			left = append(left, n)
+			if g := podGraceOf(p); err == nil && g > window {
+				window = g
+			}
+		}
+		if len(left) == 0 {
+			return
+		}
+		names = left
+		if window == 0 {
+			window = defaultPodGracePeriod
+		}
+		if time.Since(start) >= window+podGoneMargin {
+			slog.Warn("k8s: the run's discarded pods are still terminating; requeueing anyway", "runId", runID, "pods", left)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(podGonePollInterval):
+		}
+	}
+}
+
 // discardRunPod deletes the run's claim pod (by podName) and any pooled pod
 // still marked as its own, then releases the run's volume locks. The pods'
 // deletion is issued before the locks are released, as at the end of a run.
-func (a *K8sAgent) discardRunPod(ctx context.Context, runID, podName string) {
+// It returns the names of the pods whose deletion was issued (or which may
+// still exist), for waitPodsGone.
+func (a *K8sAgent) discardRunPod(ctx context.Context, runID, podName string) (discarded []string) {
 	cleanCtx, cancel := a.claimPodTeardownContext(ctx)
 	defer cancel()
 	if err := a.pm.DeletePod(cleanCtx, podName); err != nil && !apierrors.IsNotFound(err) {
 		slog.Warn("k8s: failed to delete the run's pod", "runId", runID, "pod", podName, "error", err)
+		discarded = append(discarded, podName)
+	} else if err == nil {
+		discarded = append(discarded, podName)
 	}
 	if pods, err := a.pm.ListPods(cleanCtx, labelRunID+"="+runID); err != nil {
 		slog.Warn("k8s: failed to list the run's pods", "runId", runID, "error", err)
@@ -299,9 +353,11 @@ func (a *K8sAgent) discardRunPod(ctx context.Context, runID, podName string) {
 			if err := a.pm.DeletePod(cleanCtx, p.Name); err != nil && !apierrors.IsNotFound(err) {
 				slog.Warn("k8s: failed to delete the run's pooled pod", "runId", runID, "pod", p.Name, "error", err)
 			}
+			discarded = append(discarded, p.Name)
 		}
 	}
 	a.unlockRunVolumes(cleanCtx, runID)
+	return discarded
 }
 
 // getRunPod reads the run's pod, retrying errors other than NotFound a few

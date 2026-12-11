@@ -603,23 +603,7 @@ func (a *K8sAgent) buildAndCreate(ctx context.Context, c api.ClaimResponse, side
 	if limit, ok := resolveWorkspaceSizeLimit(a.cfg, c.PodTemplate); ok {
 		applyWorkspaceLimit(pod, limit)
 	}
-	made, err := a.pm.CreatePod(ctx, pod)
-	if apierrors.IsAlreadyExists(err) && a.removeOwnPod(ctx, c.RunID, pod.Name) {
-		// The name is deterministic, so a pod of this very run can already be
-		// there: a lost agent that was still creating it when the run was
-		// requeued, say. It is the run's own and never ran a step for THIS claim,
-		// so it is removed (removeOwnPod deletes only a pod carrying this run's
-		// label, never a foreign one) and the create is retried until the old pod
-		// is gone, bounded.
-		for i := 0; i < 20 && apierrors.IsAlreadyExists(err); i++ {
-			select {
-			case <-ctx.Done():
-				i = 20
-			case <-time.After(500 * time.Millisecond):
-				made, err = a.pm.CreatePod(ctx, pod)
-			}
-		}
-	}
+	made, err := createReplacingOwnPod(ctx, a.pm, c.RunID, pod)
 	if err != nil {
 		if len(vols) > 0 {
 			// A create that timed out client-side may still have succeeded
@@ -647,7 +631,72 @@ func (a *K8sAgent) buildAndCreate(ctx context.Context, c api.ClaimResponse, side
 // land) and is silent; a pod that is there and cannot be removed may still mount
 // the run's volumes, which is worth a warning.
 func (a *K8sAgent) removeOwnPod(ctx context.Context, runID, name string) (removed bool) {
-	pods, err := a.pm.ListPods(ctx, labelRunID+"="+runID)
+	return removeOwnPodWith(ctx, a.pm, runID, name)
+}
+
+// ownPodRetryInterval is how often createReplacingOwnPod retries the create
+// while the run's own old pod terminates. A variable so a test can shorten it.
+var ownPodRetryInterval = 500 * time.Millisecond
+
+// defaultPodGracePeriod is Kubernetes' termination grace period for a pod
+// whose spec sets none.
+const defaultPodGracePeriod = 30 * time.Second
+
+// podGoneMargin is added to a pod's termination grace period when waiting for
+// the pod object to disappear (the kubelet's final status and the API
+// server's removal come after the grace period).
+const podGoneMargin = 10 * time.Second
+
+// podGraceOf is the termination grace period a pod's deletion can take.
+func podGraceOf(p *corev1.Pod) time.Duration {
+	if p == nil {
+		return defaultPodGracePeriod
+	}
+	if p.DeletionGracePeriodSeconds != nil {
+		return time.Duration(*p.DeletionGracePeriodSeconds) * time.Second
+	}
+	if p.Spec.TerminationGracePeriodSeconds != nil {
+		return time.Duration(*p.Spec.TerminationGracePeriodSeconds) * time.Second
+	}
+	return defaultPodGracePeriod
+}
+
+// createReplacingOwnPod creates pod. The name is deterministic, so a pod of
+// this very run can already be there: a lost agent that was still creating
+// it when the run was requeued, or the discarded pod of an earlier claim that
+// is still terminating. It is the run's own and never ran a step for THIS
+// claim, so it is removed (removeOwnPodWith deletes only a pod carrying this
+// run's label, never a foreign one) and the create is retried until the old
+// pod is gone, for as long as its termination grace period can take plus a
+// margin. Used by the claim pod and the pooled pod paths alike.
+func createReplacingOwnPod(ctx context.Context, pm podManager, runID string, pod *corev1.Pod) (*corev1.Pod, error) {
+	made, err := pm.CreatePod(ctx, pod)
+	if !apierrors.IsAlreadyExists(err) || !removeOwnPodWith(ctx, pm, runID, pod.Name) {
+		return made, err
+	}
+	// The pod in the way is ours: its grace period (the one its deletion was
+	// given, else its spec's) bounds how long it can take to disappear.
+	window := defaultPodGracePeriod
+	if old, gerr := pm.GetPod(ctx, pod.Name); gerr == nil {
+		window = podGraceOf(old)
+	} else if apierrors.IsNotFound(gerr) {
+		window = 0
+	}
+	deadline := time.Now().Add(window + podGoneMargin)
+	for apierrors.IsAlreadyExists(err) && time.Now().Before(deadline) {
+		select {
+		case <-ctx.Done():
+			return made, err
+		case <-time.After(ownPodRetryInterval):
+		}
+		made, err = pm.CreatePod(ctx, pod)
+	}
+	return made, err
+}
+
+// removeOwnPodWith is removeOwnPod for any podManager (the pool's included).
+func removeOwnPodWith(ctx context.Context, pm podManager, runID, name string) (removed bool) {
+	pods, err := pm.ListPods(ctx, labelRunID+"="+runID)
 	if err != nil {
 		slog.Warn("k8s: could not look for a pod left by a failed create; it may still mount the run's volumes until the pod GC removes it",
 			"pod", name, "error", err)
@@ -657,7 +706,7 @@ func (a *K8sAgent) removeOwnPod(ctx context.Context, runID, name string) (remove
 		if pods.Items[i].Name != name {
 			continue
 		}
-		if err := a.pm.DeletePod(ctx, name); err != nil && !apierrors.IsNotFound(err) {
+		if err := pm.DeletePod(ctx, name); err != nil && !apierrors.IsNotFound(err) {
 			slog.Warn("k8s: could not remove a pod left by a failed create; it may still mount the run's volumes until the pod GC removes it",
 				"pod", name, "error", err)
 			continue
