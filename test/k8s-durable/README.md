@@ -1,0 +1,72 @@
+# Durable runs on kind
+
+`scripts/e2e/durable-runs.sh` proves that a run owned by a Kubernetes agent
+survives that agent pod being killed with `kubectl delete pod --grace-period=0
+--force`. CI runs it in the `helm` job (step "Durable runs survive agent loss").
+
+## What it does
+
+It applies the jobs in `jobs/`, triggers all nine runs at once and waits until
+every one is in its target state at the same time, force-deletes the agent
+pod(s) that own them, and then asserts that each run finishes `Succeeded` with
+nothing run, logged or reported twice.
+
+| | Job | State when the agent pod is killed |
+|---|---|---|
+| a | `long-step` | a `seq 1 600` step with `sleep 1`; the job holds `concurrency: {mutex: e2e}` |
+| b | `matrix-parallel` | a matrix stage with 3 members running |
+| c | `retry-backoff` | in the 60 s backoff of `retry: {attempts: 3, backoff: 60s}` |
+| d | `post-hook` | inside a 60 s `post:` hook |
+| e | `finally` | inside a 60 s `finally:` step |
+| f | `call-parent`, `call-child` | a `call:` step waiting on a 90 s child run |
+| g | `approval` | waiting for approval (approved through the API after the takeover) |
+| h | `pending-pod` | claim pod Pending (`nodeSelector: {ucd-e2e/release: "yes"}`); the script labels the node afterwards |
+| i | `secret-output` | an `outputs:` expression reads `{{ .Stdout }}` containing the secret `E2E_SECRET` (the script creates it) |
+
+Assertions: every run Succeeded; every step reported once; (a) stdout is
+exactly `1..600`; (b)-(e) each marker line appears exactly once; (c) shows
+attempts 1, 2 and 3 once each (the steps API does not expose an attempt count,
+so the log is the evidence); (f) the parent has exactly one child run; (g) one
+approval, decided once; (h) went back to Queued or was claimed by another
+agent, and its step ran once; (i) the secret value is in neither the log nor the
+log archive and the dependent step saw the output; (a) leaves no
+`mutex_holders` row for `e2e` and a new run with that mutex starts.
+
+The script sets `UNIFIED_TAKEOVER_TIMEOUT=10m` on the controller, starts its own
+port-forward on `18081`, and removes the node label on exit.
+
+## Running it locally
+
+You need a chart install whose controller and agent are built from the tree
+under test, with at least two agent replicas and `agent.config.maxConcurrent=10`
+(nine runs plus a child are in flight at once), a kind (or any) cluster with a
+single schedulable node, and `bash`, `curl`, `kubectl` and `node` on `PATH`.
+
+```bash
+# 1. Build and load the images (see the helm job in .github/workflows/ci.yml for the full list
+#    of third-party images the trial install needs), then install:
+helm install unified-cd charts/unified-cd -n unified-cd --create-namespace \
+  --set controller.image.repository=unified-cd-controller,controller.image.tag=ci \
+  --set agent.image.repository=unified-cd-k8s-agent,agent.image.tag=ci \
+  --set-string agent.config.sidecarImage=unified-cd-artifact-sidecar:ci \
+  --set-string agent.config.shimImage=unified-cd-k8s-agent:ci \
+  --set agent.config.maxConcurrent=10 --wait --timeout 10m
+
+# 2. Exchange the one-time initial admin token for an admin PAT and keep it in a file.
+kubectl -n unified-cd port-forward svc/unified-cd-controller 18080:80 &
+init=$(kubectl -n unified-cd get secret unified-cd-initial-admin-token \
+  -o jsonpath='{.data.UNIFIED_INITIAL_ADMIN_TOKEN}' | base64 -d)
+(umask 077; curl -fsS -X POST -H 'Content-Type: application/json' \
+  -d "{\"initialToken\":\"$init\"}" http://127.0.0.1:18080/api/v1/bootstrap \
+  | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).token)' > /tmp/admin.pat)
+kill %1
+
+# 3. Run it (about 15 minutes).
+NS=unified-cd UCD_TOKEN_FILE=/tmp/admin.pat scripts/e2e/durable-runs.sh
+```
+
+Optional: `JOB_NS` (job namespace, default `ci`) and `TIMEOUT_FINISH` (seconds to
+wait for the runs to finish, default 900).
+
+On failure the script prints `scenario <letter>: <what failed>` for each failed
+scenario and dumps the runs, the pods and the controller log.

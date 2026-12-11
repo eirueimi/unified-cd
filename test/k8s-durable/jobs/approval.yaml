@@ -1,0 +1,18 @@
+# Scenario (g): the run waits for approval when the agent pod is killed.
+# The script approves it through the API after the takeover.
+apiVersion: unified-cd/v1
+kind: Job
+metadata:
+  name: e2e-approval
+spec:
+  agentSelector:
+    - kind:kubernetes
+  steps:
+    - name: build
+      run: echo built
+    - name: gate
+      approval:
+        message: "durable runs e2e"
+        timeoutMinutes: 30
+    - name: after
+      run: echo approved-and-continued

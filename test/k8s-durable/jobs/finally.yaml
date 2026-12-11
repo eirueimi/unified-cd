@@ -1,0 +1,17 @@
+# Scenario (e): the run is inside a 60 s finally: step when the agent pod is killed.
+apiVersion: unified-cd/v1
+kind: Job
+metadata:
+  name: e2e-finally
+spec:
+  agentSelector:
+    - kind:kubernetes
+  steps:
+    - name: main
+      run: echo main-done
+  finally:
+    - name: fin
+      run: |
+        echo fin-start
+        sleep 60
+        echo fin-done

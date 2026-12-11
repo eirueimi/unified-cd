@@ -353,10 +353,12 @@ jobs:
   # accepted by a real API server, and a default (trial) install on kind comes
   # up, enrolls its Kubernetes agent, survives `helm upgrade` with its KEK
   # untouched, and leaves the KEK and the job namespace behind on uninstall.
+  # In between, scripts/e2e/durable-runs.sh force-kills the agent pods that own
+  # in-flight runs and checks the runs still finish (durable runs).
   helm:
     name: Helm chart (lint + kind install)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       NS: unified-cd
     steps:
@@ -511,6 +513,9 @@ jobs:
           [ -n "$admin_pat" ] && [ "$admin_pat" != "null" ] || { echo "bootstrap exchange failed"; exit 1; }
           echo "::add-mask::$admin_pat"
           rm -f bootstrap.json
+          # The durable-runs step reads the admin PAT from a file (never from
+          # the command line or the log).
+          (umask 077; printf '%s' "$admin_pat" > "$RUNNER_TEMP/admin.pat")
           # GET /api/v1/agents returns a bare JSON array of agents, each with a
           # "labels" string array; the Kubernetes agent carries kind:kubernetes.
           # Every call is time-bounded so a half-open port-forward cannot hang
@@ -681,7 +686,23 @@ jobs:
           kubectl -n "$NS" get configmap unified-cd-controller-config -o jsonpath='{.data.controller-config\.yaml}' \
             | grep 'ci-builder' >/dev/null || { echo "ci-builder missing from the rendered store-credential policy"; exit 1; }
           run_job ci-job-sa-cache '{"expect":"hit"}'
-
+      - name: Durable runs survive agent loss
+        # Force-kills the agent pod(s) that own nine kinds of in-flight run and
+        # asserts each run still finishes correctly (see test/k8s-durable/README.md).
+        # Nine runs at once, plus a child, need more than the default slots.
+        shell: bash
+        env:
+          UCD_TOKEN_FILE: ${{ runner.temp }}/admin.pat
+        run: |
+          set -euo pipefail
+          helm upgrade unified-cd charts/unified-cd -n "$NS" --reuse-values \
+            --set agent.config.maxConcurrent=10 --wait --timeout 10m
+          scripts/e2e/durable-runs.sh
+      - name: Upgrade keeps the KEK; uninstall keeps the KEK and the job namespace
+        shell: bash
+        run: |
+          set -euo pipefail
+          init_before=$(kubectl -n "$NS" get secret unified-cd-initial-admin-token -o jsonpath='{.data.UNIFIED_INITIAL_ADMIN_TOKEN}')
           kek_before=$(kubectl -n "$NS" get secret unified-cd-controller-kek -o jsonpath='{.data.kek}')
           [ -n "$kek_before" ]
 

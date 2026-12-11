@@ -1,0 +1,16 @@
+# Scenario (b): a matrix stage with three parallel members running when the agent pod is killed.
+apiVersion: unified-cd/v1
+kind: Job
+metadata:
+  name: e2e-matrix-parallel
+spec:
+  agentSelector:
+    - kind:kubernetes
+  steps:
+    - name: m
+      matrix:
+        n: ["1", "2", "3"]
+      run: |
+        echo "start {{ .Matrix.n }}"
+        sleep 150
+        echo "end {{ .Matrix.n }}"

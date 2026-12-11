@@ -1,0 +1,14 @@
+# Scenario (f): the parent waits on a 90 s child run (call-child.yaml) when the agent pod is killed.
+apiVersion: unified-cd/v1
+kind: Job
+metadata:
+  name: e2e-call-parent
+spec:
+  agentSelector:
+    - kind:kubernetes
+  steps:
+    - name: c
+      call:
+        job: e2e-call-child
+    - name: after
+      run: echo after-call
