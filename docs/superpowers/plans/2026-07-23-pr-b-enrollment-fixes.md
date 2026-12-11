@@ -15,7 +15,7 @@
 - Conflict rule (decided): if BOTH an inline enrollment-token value and a token file resolve to non-empty at agent startup, fail with a clear error.
 - Store tests need Postgres (`store.NewTestPostgres`); may be `[setup failed]`-flaky on first run — rerun once if so.
 - Commit trailer: `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`.
-- Repo root `C:\Users\arimax\unified-cd-project\unified-cd`; prefix Bash with `cd … && …`.
+- Repo root `<repo-root>`; prefix Bash with `cd … && …`.
 
 ---
 

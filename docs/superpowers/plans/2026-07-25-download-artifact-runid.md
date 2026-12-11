@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - All committed text (code, comments, docs, commit messages) must be in English (AGENTS.md).
-- Work happens in the worktree `C:\Users\arimax\unified-cd-project\unified-cd-download-artifact-runid` on branch `download-artifact-runid`; never commit in the main tree.
+- Work happens in the worktree `<workspace>/unified-cd-download-artifact-runid` on branch `download-artifact-runid`; never commit in the main tree.
 - `go` commands in this worktree need `GOFLAGS=-buildvcs=false` (VCS stamping fails in linked worktrees on this machine).
 - `docs/field-reference.md` and `schemas/unified-cd.schema.json` are generated — never hand-edit; run `go generate ./...` after changing `internal/dsl/types.go` and commit the diff (AGENTS.md).
 - The expanded `runId` value must match `^[A-Za-z0-9_-]{1,64}$` (URL-path / S3-key safety); empty-after-expansion is a failure.

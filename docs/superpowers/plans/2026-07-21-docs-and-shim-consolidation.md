@@ -18,7 +18,7 @@
 - **`go install .../cmd/agent` yields a binary named `agent`.** Do not rename `cmd/agent`.
 - **No dangling links:** after Part A, no reference to a deleted migration file may remain outside `docs/superpowers/**`.
 - Every commit message ends with the `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>` trailer.
-- Run all commands from the repo root `C:\Users\arimax\unified-cd-project\unified-cd` (a git repo; the outer `unified-cd-project` is not).
+- Run all commands from the repo root `<repo-root>` (a git repo; the outer `unified-cd-project` is not).
 
 ---
 

@@ -107,6 +107,8 @@ When writing paths in plans, specs, or documentation, use generic placeholders i
 - Use `your-username` or `<username>` when a placeholder username is needed
 - Use `example@example.com` for any example email address
 
+This is enforced by `TestNoPIIInTrackedFiles` (`internal/config/no_pii_test.go`), which CI runs with `go test ./...`. It fails on any tracked file containing a user-home absolute path (`C:\Users\<name>`, `/Users/<name>/`, `/home/<name>/`) or a gmail/yahoo/outlook/icloud address. Documented placeholder names (`<user>`, `<username>`, `john.doe`, `runner`, ...) are allowed; add a new one to `piiPlaceholderNames` in that file.
+
 ## Development
 
 ```bash

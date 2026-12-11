@@ -529,7 +529,7 @@ git commit -m "perf(controller): append a bulk log request in one batch, not one
 
 ## Not a task: the measurement
 
-The spec's stage 3 is a before/after measurement using the load-test harness in `gcp/yuichiro.arima/loadtest/`, which is **not in this repository**. It cannot be a task here.
+The spec's stage 3 is a before/after measurement using the load-test harness in `gcp/<your-project>/loadtest/`, which is **not in this repository**. It cannot be a task here.
 
 The acceptance bar the load test stated: a 200,000-line job completing in seconds to minutes rather than 44, with the fifty execution slots not exhausting. Record it as an owner-run step after the branch merges.
 

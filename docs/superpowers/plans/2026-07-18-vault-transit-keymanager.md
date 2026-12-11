@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Base branch `feat/vault-transit`, worktree `C:/Users/arimax/unified-cd-project/unified-cd-vault-transit`. Never commit to `main`.
+- Base branch `feat/vault-transit`, worktree `<workspace>/unified-cd-vault-transit`. Never commit to `main`.
 - **`secrets.Decrypt` zeroes the DEK returned by `DecryptKey` unconditionally via `defer` (`internal/secrets/crypto.go:66-72`).** Any cache MUST return a **copy** on hit, or the caller zeroes the cache entry and every subsequent hit returns zeros.
 - **Transit ciphertext is already `vault:v1:…`.** `EncryptKey` must NOT add a prefix — that would produce `vault:vault:v1:`. `DecryptKey` checks for the `vault:` prefix and returns `ErrProviderMismatch` otherwise, mirroring `LocalKeyManager` (`internal/secrets/keymanager.go:69-74`).
 - **Renewal renews at half the remaining lease.** A token reporting `renewable: false` is never sent to the renew endpoint.
@@ -2204,7 +2204,7 @@ Expected: no hit referring to the KMS provider.
 - [ ] **Step 4: Full suite on Linux**
 
 ```bash
-wsl.exe -e bash -lc 'cd /mnt/c/Users/arimax/unified-cd-project/unified-cd-vault-transit && ./scripts/prepare-shim-placeholders.sh && TZ=UTC go test ./... -count=1'
+wsl.exe -e bash -lc 'cd <workspace>/unified-cd-vault-transit && ./scripts/prepare-shim-placeholders.sh && TZ=UTC go test ./... -count=1'
 ```
 
 - [ ] **Step 5: Commit**

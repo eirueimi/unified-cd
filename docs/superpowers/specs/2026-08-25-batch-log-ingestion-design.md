@@ -160,7 +160,7 @@ delicate rather than mechanical.
 6. `go build ./...` and `go test ./... -short -count=1` pass. The full suite
    (Docker required) covers the store integration tests.
 7. **A measured before/after.** The benchmark harness lives outside this
-   repository, in `gcp/yuichiro.arima/loadtest/`. The acceptance bar stated by
+   repository, in `gcp/<your-project>/loadtest/`. The acceptance bar stated by
    the load test is a 200,000-line job completing in seconds to minutes rather
    than 44, with the fifty slots not exhausting. This design cannot verify that
    from here; the plan records it as an owner-run step.

@@ -15,7 +15,7 @@
 - **The CLI-side `AgentConfig` struct** (in `agent_install.go`) is distinct from `config.AgentFile`; only the former is removed.
 - **No dangling references:** after the change, a repo-wide scan for the removed command/symbol names (excluding `docs/superpowers/**`, `vendor/`, `.superpowers/`) must be empty. A manual-service-example doc line uses `unified-cd-agent`, not `agent install`.
 - Every commit message ends with the `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>` trailer.
-- Run all commands from the repo root `C:\Users\arimax\unified-cd-project\unified-cd`. Prefix Bash commands with `cd /c/Users/arimax/unified-cd-project/unified-cd && ...` (the Bash working dir can reset between calls).
+- Run all commands from the repo root `<repo-root>`. Prefix Bash commands with `cd <repo-root> && ...` (the Bash working dir can reset between calls).
 - This environment has no cgo/gcc: run Go tests without `-race`.
 
 ---

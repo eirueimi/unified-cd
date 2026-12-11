@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- Web workspace lives in `web/`; run web tests with `cd /c/Users/arimax/unified-cd-project/unified-cd/web && npm test` (a specific file: `npm test -- src/lib/utils.test.js`).
+- Web workspace lives in `web/`; run web tests with `cd <repo-root>/web && npm test` (a specific file: `npm test -- src/lib/utils.test.js`).
 - Do NOT change `flattenJobTree`'s signature or its `collapsed`-set meaning (a set of collapsed folder paths) — `web/src/lib/utils.test.js` relies on it.
 - localStorage access must be wrapped in try/catch and degrade gracefully (mirror `web/src/lib/theme.js`).
 - Keep the existing alphabetical sort; add no sort control.
@@ -51,7 +51,7 @@ describe('folderPaths', () => {
 
 - [ ] **Step 2: Run it — expect FAIL (RED)**
 
-Run: `cd /c/Users/arimax/unified-cd-project/unified-cd/web && npm test -- src/lib/utils.test.js`
+Run: `cd <repo-root>/web && npm test -- src/lib/utils.test.js`
 Expected: FAIL (`folderPaths` is not exported).
 
 - [ ] **Step 3: Implement (GREEN)**
@@ -73,7 +73,7 @@ export function folderPaths(root) {
 
 - [ ] **Step 4: Run it — expect PASS (GREEN)**
 
-Run: `cd /c/Users/arimax/unified-cd-project/unified-cd/web && npm test -- src/lib/utils.test.js`
+Run: `cd <repo-root>/web && npm test -- src/lib/utils.test.js`
 Expected: PASS (new cases + existing `flattenJobTree`/`buildJobTree` tests unchanged).
 
 - [ ] **Step 5: Commit** (`feat(web): add folderPaths helper for the jobs tree`).
@@ -112,7 +112,7 @@ Keep assertions resilient (query by visible text / roles, not brittle DOM struct
 
 - [ ] **Step 2: Run — expect FAIL (RED)**
 
-Run: `cd /c/Users/arimax/unified-cd-project/unified-cd/web && npm test -- src/routes/JobList.test.js`
+Run: `cd <repo-root>/web && npm test -- src/routes/JobList.test.js`
 Expected: FAIL (folders currently start expanded; no pinned section).
 
 - [ ] **Step 3: Collapse-by-default with persisted expanded set (GREEN part 1)**
@@ -191,14 +191,14 @@ In the template, immediately AFTER the `<input class="filter-input" …>` and BE
 
 - [ ] **Step 5: Run — expect PASS (GREEN)**
 
-Run: `cd /c/Users/arimax/unified-cd-project/unified-cd/web && npm test -- src/routes/JobList.test.js`
+Run: `cd <repo-root>/web && npm test -- src/routes/JobList.test.js`
 Expected: PASS. Then the whole web suite:
-Run: `cd /c/Users/arimax/unified-cd-project/unified-cd/web && npm test`
+Run: `cd <repo-root>/web && npm test`
 Expected: PASS (existing JobList description/filter tests still green — the filter still force-expands folders, so any filter test that asserts a nested job is visible while filtering keeps working; if a pre-existing test relied on folders being expanded by default WITHOUT a filter, update it to seed `ucd.joblist.expanded` or apply a filter, and note why).
 
 - [ ] **Step 6: Build + commit**
 
-Run: `cd /c/Users/arimax/unified-cd-project/unified-cd/web && npm run build`
+Run: `cd <repo-root>/web && npm run build`
 Expected: builds clean.
 Commit (`feat(web): collapse job folders by default (persisted) + pin a Running section`).
 

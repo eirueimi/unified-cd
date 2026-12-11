@@ -8,7 +8,7 @@
 
 **Tech Stack:** Go 1.26, chi, pgx + golang-migrate, `github.com/coreos/go-oidc/v3` (GCP/Azure JWT), `github.com/go-jose/go-jose/v4` (test JWKS), `github.com/minio/minio-go/v7/pkg/signer` (SigV4) or a hand-written SigV4, cobra CLI.
 
-**Spec:** `docs/superpowers/specs/2026-11-02-cloud-vm-agent-enrollment-design.md`. Code map with file:line for everything referenced below: `C:\Users\arima\AppData\Local\Temp\claude\C--Users-arima-unified-cd-project\072b4471-dc5d-4ea2-ad3d-e1b2cd4d3a4a\scratchpad\enroll-code-map.md` (read the sections your task names).
+**Spec:** `docs/superpowers/specs/2026-11-02-cloud-vm-agent-enrollment-design.md`. Code map with file:line for everything referenced below: `<scratchpad>/enroll-code-map.md` (read the sections your task names).
 
 ## Global Constraints
 
@@ -18,7 +18,7 @@
 - Errors to callers of `POST /api/v1/agents/enroll` for cloud providers: `403 enrollment policy rejected` (any verification or policy mismatch, unknown provider), `503 <provider> identity unavailable` (JWKS/STS unreachable or 5xx), `403 agent identity disabled` (existing `respondAgentCredentialError`). Details go to the controller log (`slog`) and audit only.
 - Docs must say each cloud provider was verified only against simulated responses in this release.
 - Commits: `git -c user.name=eirueimi -c user.email="128969149+eirueimi@users.noreply.github.com" commit`, conventional subject, body ends with the two trailer lines `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and `Claude-Session: https://claude.ai/code/session_01G3NWwwXnjYtSfzJjZYTrnV`. No `-s`.
-- Docs build: `"C:\Users\arima\AppData\Local\Temp\claude\C--Users-arima-unified-cd-project\072b4471-dc5d-4ea2-ad3d-e1b2cd4d3a4a\scratchpad\mkdocs-venv\Scripts\python" -m mkdocs build --strict -d <new dir under the scratchpad>` from the worktree root, whenever a task touches `docs/` or `mkdocs.yml`.
+- Docs build: `"<scratchpad>/mkdocs-venv/Scripts/python" -m mkdocs build --strict -d <new dir under the scratchpad>` from the worktree root, whenever a task touches `docs/` or `mkdocs.yml`.
 - Controller/store tests need Docker (dockertest Postgres); a "postgres not ready" or timeout failure is contention: re-run that package alone before concluding.
 
 ## Rulings made while planning (deviations from or refinements of the spec)

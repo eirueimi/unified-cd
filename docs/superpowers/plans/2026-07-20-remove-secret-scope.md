@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- Base branch `feat/remove-secret-scope`, worktree `C:/Users/arimax/unified-cd-project/unified-cd-noscope`. Never commit to `main`.
+- Base branch `feat/remove-secret-scope`, worktree `<workspace>/unified-cd-noscope`. Never commit to `main`.
 - **This is a breaking change for every existing secret.** `SecretBinding`'s canonical encoding is AES-GCM AAD; removing two fields changes the AAD, so *all* previously stored ciphertext (including `global` rows) fails authentication with `ErrBindingMismatch`. There are no production secrets to preserve, so migration `016` **deletes existing secret rows** rather than re-encrypting them — the same precedent migration `015` set for `sessions.refresh_token`.
 - Migration house style (match `013`/`014`): filename `NNN_snake_case.{up,down}.sql`, both files; **no explicit `BEGIN`/`COMMIT`** (the runner wraps each file); `public.`-qualified DDL; idempotent guards; a leading `--` comment explaining why, naming the migration that previously owned the object.
 - `SecretBinding` keeps its `kind:"secret"` tag, so it stays distinct from `SessionRefreshBinding`. Only the scope/scopeRef fields go.
@@ -256,6 +256,6 @@ git add docs/ && git commit -m "docs: note that migration 016 clears secrets and
 
 - [ ] Full suite on Linux, `TZ=UTC`:
 ```
-wsl.exe -e bash -lc 'cd /mnt/c/Users/arimax/unified-cd-project/unified-cd-noscope && ./scripts/prepare-shim-placeholders.sh && TZ=UTC go test ./internal/... -count=1'
+wsl.exe -e bash -lc 'cd <workspace>/unified-cd-noscope && ./scripts/prepare-shim-placeholders.sh && TZ=UTC go test ./internal/... -count=1'
 ```
 - [ ] Push and open a PR stating the breaking change: migration 016 removes `scope`/`scope_ref` and clears existing secrets (the AAD change makes old ciphertext unreadable); operators re-set their secrets.

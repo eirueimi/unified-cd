@@ -15,7 +15,7 @@
 - Behavior must be identical — this PR only moves files and updates references.
 - **Repo-wide scan gate:** after the change, `grep -rn "cmd/agent\b" . --include=*.go --include=*.md --include=*.yaml --include=*.yml --include=*.toml --include=*.Dockerfile --include=Makefile | grep -v "docs/superpowers/" | grep -v vendor/ | grep -v "\.superpowers/" | grep -v "cmd/k8s-agent"` must return NOTHING (all `cmd/agent` became `cmd/unified-cd-agent`; `cmd/k8s-agent`, `internal/agent`, `bin/unified-cd-agent` are unrelated and stay).
 - Commit messages end with `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`.
-- Run from repo root `C:\Users\arimax\unified-cd-project\unified-cd`; prefix Bash with `cd /c/Users/arimax/unified-cd-project/unified-cd && …` (working dir can reset).
+- Run from repo root `<repo-root>`; prefix Bash with `cd <repo-root> && …` (working dir can reset).
 
 ---
 

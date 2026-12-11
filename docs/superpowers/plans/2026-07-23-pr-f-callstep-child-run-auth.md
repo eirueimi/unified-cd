@@ -11,7 +11,7 @@
 ## Global Constraints
 
 - Module `github.com/eirueimi/unified-cd`. No cgo/gcc → run tests WITHOUT `-race`.
-- Repo root is the working dir; prefix Bash with `cd /c/Users/arimax/unified-cd-project/unified-cd && …`.
+- Repo root is the working dir; prefix Bash with `cd <repo-root> && …`.
 - Commit trailer on every commit: `Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>`.
 - Authorization basis for an agent creating a child run is the parent run's existing, immutable `claimed_by` ownership (via `agentRunGuard`) — never a capability, role, or self-declared field. Labels/capabilities are untouched here.
 - Controller unit tests are Postgres-backed; a transient `[setup failed]` on the first run is a known flake — rerun once.
@@ -302,7 +302,7 @@ Expected: PASS (the impersonation matrix and human auth still hold; `/runs/{id}`
 
 - [ ] **Step 1: Find and update the CreateRun test expectation (RED)**
 
-Run: `cd /c/Users/arimax/unified-cd-project/unified-cd && grep -rn 'CreateRun\|/api/v1/runs"' internal/agent/*_test.go`
+Run: `cd <repo-root> && grep -rn 'CreateRun\|/api/v1/runs"' internal/agent/*_test.go`
 In whichever test asserts the request path/shape for the call-step create (a fake `httptest` server matching `POST /api/v1/runs`), change the expected path to `POST /api/v1/agents/<agentID>/runs/<parentRunID>/children` and, if the test calls `client.CreateRun` directly, switch it to `client.CreateChildRun(ctx, agentID, parentRunID, job, params)`. If no direct unit test exists for this path, add one to `internal/agent/callstep_test.go` asserting the fake server receives the `.../children` path.
 
 - [ ] **Step 2: Run it — expect FAIL (RED)**
@@ -387,7 +387,7 @@ Expected on Linux/mac: PASS — the child run is created through `/api/v1/agents
 - [ ] **Step 3: Remove the now-unused helper**
 
 Delete `issueCallStepAgentToken` and its doc comment (`test/e2e/phase5_test.go:94-113`). Confirm no other references remain:
-Run: `cd /c/Users/arimax/unified-cd-project/unified-cd && grep -rn 'issueCallStepAgentToken' test/`
+Run: `cd <repo-root> && grep -rn 'issueCallStepAgentToken' test/`
 Expected: no output.
 
 - [ ] **Step 4: Build + vet + full short suite**

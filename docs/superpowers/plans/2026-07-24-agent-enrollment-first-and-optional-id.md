@@ -10,7 +10,7 @@
 
 ## Global Constraints
 
-- Module `github.com/eirueimi/unified-cd`. No cgo → run Go tests WITHOUT `-race`. Prefix Bash with `cd /c/Users/arimax/unified-cd-project/unified-cd && …`.
+- Module `github.com/eirueimi/unified-cd`. No cgo → run Go tests WITHOUT `-race`. Prefix Bash with `cd <repo-root> && …`.
 - **Fallback trigger is exactly HTTP 401** (`credentialRequestError.status == http.StatusUnauthorized`). 503/429/network (retryable) are retried by `exchangeWithRetry` and surfaced, never a fallback trigger. 403 (disabled) surfaces.
 - Enroll is attempted **at most once per process** (guard with a `bootstrapDone` flag); after it resolves, only refresh runs.
 - `--id` set → keep the identity **assertion** (mismatch = error). `--id` omitted → **adopt** the resolved `AgentID`. Never silently switch a configured identity.

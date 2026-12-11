@@ -150,7 +150,7 @@ jobs:
 
 - [ ] **Step 2: Validate the workflow file**
 
-Run (worktree root `C:/Users/arimax/unified-cd-project/unified-cd-ci-arm`):
+Run (worktree root `<workspace>/unified-cd-ci-arm`):
 
 ```bash
 # Structural YAML check (always available)
