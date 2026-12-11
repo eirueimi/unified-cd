@@ -24,7 +24,9 @@ import (
 
 // durableEvent is one controller-side observation.
 type durableEvent struct {
-	// Kind is "journal", "step", "log" or "finish".
+	// Kind is "journal", "step", "log", "outputs", "finish" (an accepted
+	// FinishRun) or "finish-attempt" (every FinishRun request, including ones
+	// the controller rejected).
 	Kind string
 	// Key and EntryKind describe a journal row (Key includes any "#r" suffix).
 	Key       string
@@ -32,9 +34,12 @@ type durableEvent struct {
 	// Status is the step status for "step" and the run status for "finish".
 	Status    string
 	StepIndex int
-	// Line is the text of a "log" event.
-	Line  string
-	Agent string
+	// Line is the text of a "log" event; StreamKey is the stream key it carried.
+	Line      string
+	StreamKey string
+	// Outputs is the body of an "outputs" event (SetStepOutputs).
+	Outputs map[string]string
+	Agent   string
 }
 
 type durableHarness struct {
@@ -51,6 +56,7 @@ type durableHarness struct {
 	events     []durableEvent
 	requests   map[string]int // "METHOD path-pattern" -> count
 	logOffsets map[string]int64
+	secrets    map[string]string
 
 	// stopAt, when set for the current run, is called for every event after it
 	// was applied; returning true cancels the agent's lifecycle context.
@@ -127,7 +133,11 @@ func newDurableHarness(t *testing.T) *durableHarness {
 			return
 		}
 		h.mu.Lock()
-		resp := api.JournalResponse{ClaimEpoch: h.epoch, Entries: append([]api.JournalEntry(nil), h.entries...), LogOffsets: h.logOffsets}
+		offs := make(map[string]int64, len(h.logOffsets))
+		for k, v := range h.logOffsets {
+			offs[k] = v
+		}
+		resp := api.JournalResponse{ClaimEpoch: h.epoch, Entries: append([]api.JournalEntry(nil), h.entries...), LogOffsets: offs}
 		h.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(resp)
 	})
@@ -144,7 +154,13 @@ func newDurableHarness(t *testing.T) *durableHarness {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	handle("POST /api/v1/agents/{agent}/secrets/fetch", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(api.AgentFetchSecretsResponse{Secrets: map[string]string{}})
+		h.mu.Lock()
+		sec := map[string]string{}
+		for k, v := range h.secrets {
+			sec[k] = v
+		}
+		h.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(api.AgentFetchSecretsResponse{Secrets: sec})
 	})
 	handle("POST /api/v1/agents/{agent}/runs/{runId}/steps/{idx}/logs/bulk", func(w http.ResponseWriter, r *http.Request) {
 		if !ownerOnly(w, r) {
@@ -153,27 +169,47 @@ func newDurableHarness(t *testing.T) *durableHarness {
 		idx, _ := strconv.Atoi(r.PathValue("idx"))
 		var reqs []api.LogAppendRequest
 		_ = json.NewDecoder(r.Body).Decode(&reqs)
+		// Like the controller: a keyed line whose EndOffset is already covered is
+		// a resend and is dropped.
+		h.mu.Lock()
 		evs := make([]durableEvent, 0, len(reqs))
 		for _, l := range reqs {
-			evs = append(evs, durableEvent{Kind: "log", StepIndex: idx, Line: l.Line, Agent: r.PathValue("agent")})
+			if l.StreamKey != "" {
+				if l.EndOffset <= h.logOffsets[l.StreamKey] {
+					continue
+				}
+				h.logOffsets[l.StreamKey] = l.EndOffset
+			}
+			evs = append(evs, durableEvent{Kind: "log", StepIndex: idx, Line: l.Line, StreamKey: l.StreamKey, Agent: r.PathValue("agent")})
 		}
+		h.mu.Unlock()
 		h.fire(evs...)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	handle("POST /api/v1/agents/{agent}/runs/{runId}/steps/{idx}/outputs", func(w http.ResponseWriter, r *http.Request) {
+		if !ownerOnly(w, r) {
+			return
+		}
+		idx, _ := strconv.Atoi(r.PathValue("idx"))
+		var req api.SetOutputsRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		h.fire(durableEvent{Kind: "outputs", StepIndex: idx, Outputs: req.Outputs, Agent: r.PathValue("agent")})
 		w.WriteHeader(http.StatusNoContent)
 	})
 	handle("POST /api/v1/agents/{agent}/runs/{runId}/outputs", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	handle("POST /api/v1/agents/{agent}/runs/{runId}/finish", func(w http.ResponseWriter, r *http.Request) {
-		if !ownerOnly(w, r) {
-			return
-		}
 		var body struct {
 			Status string `json:"status"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		// Every request is recorded, accepted or not: a lost agent that wrongly
+		// calls FinishRun is rejected with 403 and would otherwise go unseen.
+		h.fire(durableEvent{Kind: "finish-attempt", Status: body.Status, Agent: r.PathValue("agent")})
+		if !ownerOnly(w, r) {
+			return
+		}
 		h.fire(durableEvent{Kind: "finish", Status: body.Status, Agent: r.PathValue("agent")})
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -328,6 +364,38 @@ func (h *durableHarness) finishStatuses() []string {
 	return out
 }
 
+// finishAttempts returns the status of every FinishRun request the controller
+// saw, including ones it rejected as coming from a non-owner.
+func (h *durableHarness) finishAttempts() []string {
+	var out []string
+	for _, e := range h.eventsOf("finish-attempt") {
+		out = append(out, e.Agent+":"+e.Status)
+	}
+	return out
+}
+
+// stepOutputs returns the accepted SetStepOutputs bodies for one step index.
+func (h *durableHarness) stepOutputs(stepIndex int) []map[string]string {
+	var out []map[string]string
+	for _, e := range h.eventsOf("outputs") {
+		if e.StepIndex == stepIndex {
+			out = append(out, e.Outputs)
+		}
+	}
+	return out
+}
+
+// logLines returns the accepted log lines of one step index, in storage order.
+func (h *durableHarness) logLines(stepIndex int) []durableEvent {
+	var out []durableEvent
+	for _, e := range h.eventsOf("log") {
+		if e.StepIndex == stepIndex {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // systemLines returns the run's own log lines (step index -1).
 func (h *durableHarness) systemLines() []string {
 	var out []string
@@ -365,31 +433,97 @@ func onJournalKey(key string) func(durableEvent) bool {
 type durableScript struct {
 	Exit   int
 	Stdout string
+	// Lines, when positive, makes the step print lines "l001\n", "l002\n", ...
+	// (5 bytes each) one write at a time instead of Stdout.
+	Lines int
+	// HangAfter, when positive, blocks the step after it printed that many lines
+	// until its context ends (the agent "dies" while the step is mid-stream).
+	HangAfter int
+	// ErrAfter, when set, makes the step return it as an exec error once all
+	// output is written.
+	ErrAfter error
+}
+
+// durableExecs models the executions that live in the pod and so survive an
+// agent: shared by every fakeDurableBackend of one test.
+type durableExecs struct {
+	mu     sync.Mutex
+	starts map[string]int // by exec key, or "name/matrixKey" without a StepExec
 }
 
 // fakeDurableBackend is a scripted ExecBackend that honours StepExec: an
-// execution is started at most once per exec key, a step handed AttachOnly is
-// not started again, and stdout is written from the accepted offset. Steps run
-// without a StepExec are counted by name and matrix key.
+// execution is started at most once per exec key (across backends sharing the
+// same pod state), a step handed AttachOnly is not started again and prints
+// its whole output, and stdout is written from the accepted offset. Steps run
+// without a StepExec are counted by name and matrix key. Without shipTo the
+// step log writers discard; with it they are LogPushers that track offsets.
 type fakeDurableBackend struct {
 	probeBackend
+
+	execs *durableExecs
 
 	mu        sync.Mutex
 	scripts   map[string]durableScript // by step name
 	onRun     func(ctx context.Context, step api.ClaimStep)
-	starts    map[string]int // by exec key, or "name/matrixKey" without a StepExec
-	ran       []string       // "name" or "name/matrixKey", in start order
+	ran       []string // "name" or "name/matrixKey", in start order
+	runText   map[string]string
 	deadlines map[string]time.Time
 	closed    int
+	// attachErr is returned by an AttachOnly call (for example ErrStepDirMissing).
+	attachErr error
+
+	shipClient  *Client
+	shipAgent   string
+	shipRunID   string
+	shipEnabled bool
 }
 
 func newFakeDurableBackend() *fakeDurableBackend {
 	return &fakeDurableBackend{
-		scripts: map[string]durableScript{}, starts: map[string]int{}, deadlines: map[string]time.Time{},
+		execs:   &durableExecs{starts: map[string]int{}},
+		scripts: map[string]durableScript{}, runText: map[string]string{}, deadlines: map[string]time.Time{},
 	}
 }
 
-func (b *fakeDurableBackend) RunDefault(ctx context.Context, step api.ClaimStep, _ string, _ []string, stdout, _ io.Writer) (int, error) {
+// nextAgent returns a backend for the agent that takes over: same pod state,
+// fresh per-agent bookkeeping, same scripts unless the test changes them.
+func (b *fakeDurableBackend) nextAgent() *fakeDurableBackend {
+	n := newFakeDurableBackend()
+	n.execs = b.execs
+	b.mu.Lock()
+	for k, v := range b.scripts {
+		n.scripts[k] = v
+	}
+	b.mu.Unlock()
+	return n
+}
+
+// shipLogsTo makes the step log writers ship to the harness's controller as the
+// current owner (call after takeover for the new agent's backend).
+func (b *fakeDurableBackend) shipLogsTo(h *durableHarness) *fakeDurableBackend {
+	owner, _ := h.currentOwner()
+	b.shipClient, b.shipAgent, b.shipEnabled = h.client(), owner, true
+	h.mu.Lock()
+	b.shipRunID = h.runID
+	h.mu.Unlock()
+	return b
+}
+
+func (b *fakeDurableBackend) StepLogWriters(ctx context.Context, stepIndex int) (io.Writer, io.Writer, func(context.Context)) {
+	if !b.shipEnabled {
+		return io.Discard, io.Discard, func(context.Context) {}
+	}
+	out := NewLogPusher(b.shipClient, b.shipAgent, b.shipRunID, stepIndex, "stdout")
+	errp := NewLogPusher(b.shipClient, b.shipAgent, b.shipRunID, stepIndex, "stderr")
+	out.flushBytes, errp.flushBytes = 1, 1
+	if se, ok := StepExecFrom(ctx); ok {
+		out.TrackOffsets(se.StreamKey("stdout"), se.Offsets.Stdout)
+		errp.TrackOffsets(se.StreamKey("stderr"), se.Offsets.Stderr)
+	}
+	return out, errp, func(c context.Context) { out.Flush(c); errp.Flush(c) }
+}
+
+func (b *fakeDurableBackend) RunDefault(ctx context.Context, step api.ClaimStep, script string, _ []string, stdout, _ io.Writer) (int, error) {
 	label := step.Name
 	if step.MatrixKey != "" {
 		label += "/" + step.MatrixKey
@@ -400,25 +534,68 @@ func (b *fakeDurableBackend) RunDefault(ctx context.Context, step api.ClaimStep,
 	if se, ok := StepExecFrom(ctx); ok {
 		startKey, offset, attach = se.Key, se.Offsets.Stdout, se.AttachOnly
 	}
-	b.mu.Lock()
-	if !attach {
-		b.starts[startKey]++
+	if attach {
+		offset = 0 // an attach reads the whole output file
 	}
+	b.mu.Lock()
 	b.ran = append(b.ran, label)
+	b.runText[step.Name] = script
 	if dl, ok := ctx.Deadline(); ok {
 		b.deadlines[step.Name] = dl
 	}
-	script := b.scripts[step.Name]
+	sc := b.scripts[step.Name]
 	onRun := b.onRun
+	attachErr := b.attachErr
 	b.mu.Unlock()
+	if attach && attachErr != nil {
+		return 0, attachErr
+	}
+	if !attach {
+		b.execs.mu.Lock()
+		if b.execs.starts[startKey] == 0 || !isExecKey(startKey) {
+			b.execs.starts[startKey]++
+		}
+		b.execs.mu.Unlock()
+	}
 
 	if onRun != nil {
 		onRun(ctx, step)
 	}
-	if int64(len(script.Stdout)) > offset {
-		_, _ = io.WriteString(stdout, script.Stdout[offset:])
+	if sc.Lines > 0 {
+		for i := 1; i <= sc.Lines; i++ {
+			if int64(i*5) <= offset {
+				continue
+			}
+			if ctx.Err() != nil {
+				return -1, ctx.Err()
+			}
+			_, _ = io.WriteString(stdout, fmt.Sprintf("l%03d\n", i))
+			if sc.HangAfter > 0 && i == sc.HangAfter && !attach {
+				<-ctx.Done()
+				return -1, ctx.Err()
+			}
+		}
+	} else if int64(len(sc.Stdout)) > offset {
+		_, _ = io.WriteString(stdout, sc.Stdout[offset:])
 	}
-	return script.Exit, nil
+	if sc.ErrAfter != nil {
+		return -1, sc.ErrAfter
+	}
+	return sc.Exit, nil
+}
+
+// isExecKey reports whether a start key is a real exec key (32 hex characters)
+// rather than a "name/matrixKey" label.
+func isExecKey(k string) bool {
+	if len(k) != 32 {
+		return false
+	}
+	for _, r := range k {
+		if (r < '0' || r > '9') && (r < 'a' || r > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 func (b *fakeDurableBackend) CloseScopes(context.Context) {
@@ -433,10 +610,19 @@ func (b *fakeDurableBackend) ranSteps() []string {
 	return append([]string(nil), b.ran...)
 }
 
+// startsOf is how many times the execution (or name label) was really started
+// across every agent sharing the pod state.
 func (b *fakeDurableBackend) startsOf(key string) int {
+	b.execs.mu.Lock()
+	defer b.execs.mu.Unlock()
+	return b.execs.starts[key]
+}
+
+// scriptOf is the script text the step was last run with.
+func (b *fakeDurableBackend) scriptOf(step string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.starts[key]
+	return b.runText[step]
 }
 
 func (b *fakeDurableBackend) deadlineOf(step string) (time.Time, bool) {

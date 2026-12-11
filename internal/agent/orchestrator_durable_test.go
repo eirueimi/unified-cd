@@ -3,7 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -253,10 +256,252 @@ func TestDurable_LostStopsWithoutFinishOrTeardown(t *testing.T) {
 	h.runUntil(c, b, nil)
 
 	assert.Empty(t, h.finishStatuses(), "a lost agent must not finish the run")
+	assert.Empty(t, h.finishAttempts(), "a lost agent must not even try to finish the run (a rejected attempt is still a bug)")
 	assert.Equal(t, 0, b.closeCount(), "a lost agent must not tear down the claim pod or scopes")
 	ran := b.ranSteps()
 	assert.Equal(t, []string{"long"}, ran, "no later step and no finally: step may start: %v", ran)
 	for _, l := range h.systemLines() {
 		assert.False(t, strings.Contains(l, "cleanup"), "no cleanup phase output: %s", l)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Step attempts, retry, timeouts and outputs (Task 9)
+// ---------------------------------------------------------------------------
+
+// recordSleeps replaces retrySleep for one test: it records every requested
+// wait and returns at once.
+func recordSleeps(t *testing.T) func() []time.Duration {
+	t.Helper()
+	var mu sync.Mutex
+	var got []time.Duration
+	prev := retrySleep
+	retrySleep = func(_ context.Context, d time.Duration) error {
+		mu.Lock()
+		got = append(got, d)
+		mu.Unlock()
+		return nil
+	}
+	t.Cleanup(func() { retrySleep = prev })
+	return func() []time.Duration {
+		mu.Lock()
+		defer mu.Unlock()
+		out := got
+		got = nil
+		return out
+	}
+}
+
+func TestDurable_FinishedStepNotRerun(t *testing.T) {
+	claim := func() api.ClaimResponse {
+		return simpleDurableClaim("run-fin",
+			api.ClaimStep{Name: "one", Run: "echo one"},
+			api.ClaimStep{Name: "two", Run: "echo two"})
+	}
+	reportsOf := func(h *durableHarness) [][]string {
+		return [][]string{h.stepStatuses(0), h.stepStatuses(1), h.finishStatuses()}
+	}
+
+	ref := newDurableHarness(t)
+	rc := ref.begin(claim())
+	ref.runUntil(rc, newFakeDurableBackend(), nil)
+
+	h := newDurableHarness(t)
+	c := h.begin(claim())
+	first := newFakeDurableBackend()
+	h.runUntil(c, first, onJournalKey("main/s0/a1#r"))
+	h.takeover()
+	second := first.nextAgent()
+	h.resume(c, second)
+
+	execKey := ExecKey("run-fin", "main/s0/a1")
+	assert.Equal(t, 1, second.startsOf(execKey), "the finished step must not be started again")
+	assert.Equal(t, []string{"two"}, second.ranSteps(), "the replaying agent runs only the unfinished step")
+	assert.Equal(t, reportsOf(ref), reportsOf(h), "reports must equal a run without loss")
+}
+
+func TestDurable_ResumeMidStepNoLossNoDup(t *testing.T) {
+	h := newDurableHarness(t)
+	c := h.begin(simpleDurableClaim("run-mid",
+		api.ClaimStep{Name: "one", Run: "echo one"},
+		api.ClaimStep{Name: "two", Run: "stream"}))
+
+	first := newFakeDurableBackend().shipLogsTo(h)
+	first.scripts["two"] = durableScript{Lines: 100, HangAfter: 50}
+	// The controller accepts up to line 30, then the agent dies mid-stream.
+	h.runUntil(c, first, func(e durableEvent) bool { return e.Kind == "log" && e.StepIndex == 1 && e.Line == "l030" })
+	require.NotEmpty(t, h.logLines(1))
+
+	h.takeover()
+	second := first.nextAgent().shipLogsTo(h)
+	second.scripts["two"] = durableScript{Lines: 100, ErrAfter: errors.New("exec stream broke")}
+	h.resume(c, second)
+
+	execKey := ExecKey("run-mid", "main/s1/a1")
+	assert.Equal(t, 1, second.startsOf(execKey), "step two must be started once across both agents")
+
+	var stored, diag []string
+	for _, e := range h.logLines(1) {
+		if e.StreamKey != "" {
+			stored = append(stored, e.Line)
+			continue
+		}
+		diag = append(diag, e.Line)
+	}
+	var want []string
+	for i := 1; i <= 100; i++ {
+		want = append(want, fmt.Sprintf("l%03d", i))
+	}
+	assert.Equal(t, want, stored, "stored stdout lines must be exactly 1..100 in order")
+	require.Len(t, diag, 1, "the exec-error diagnostic is one untracked line: %v", diag)
+	assert.Contains(t, diag[0], "failed to execute")
+}
+
+func TestDurable_RetryBackoffResumesAtRecordedWake(t *testing.T) {
+	sleeps := recordSleeps(t)
+	h := newDurableHarness(t)
+	t0 := time.Now().UTC()
+	clock := setFakeClock(t, t0)
+	c := h.begin(simpleDurableClaim("run-backoff",
+		api.ClaimStep{Name: "flaky", Run: "false", Retry: &dsl.RetrySpec{Attempts: 2, Backoff: "10s"}}))
+
+	first := newFakeDurableBackend().shipLogsTo(h)
+	first.scripts["flaky"] = durableScript{Exit: 1}
+	h.runUntil(c, first, onJournalKey("main/s0/a1/backoff"))
+	assert.Empty(t, sleeps(), "the dying agent must not sleep")
+
+	*clock = t0.Add(4 * time.Second)
+	h.takeover()
+	second := first.nextAgent().shipLogsTo(h)
+	h.resume(c, second)
+
+	assert.Equal(t, []time.Duration{6 * time.Second}, sleeps(), "only the remainder of the recorded backoff is waited")
+	assert.Equal(t, 1, second.startsOf(ExecKey("run-backoff", "main/s0/a1")))
+	assert.Equal(t, 1, second.startsOf(ExecKey("run-backoff", "main/s0/a2")), "attempt numbering continues at 2")
+	seps := 0
+	for _, e := range h.logLines(0) {
+		if strings.Contains(e.Line, "retry 2/2") {
+			seps++
+		}
+	}
+	assert.Equal(t, 1, seps, "the retry separator is written once")
+	assert.Equal(t, []string{"Failed"}, h.finishStatuses())
+}
+
+func TestDurable_StepTimeoutUsesRecordedDeadline(t *testing.T) {
+	h := newDurableHarness(t)
+	t0 := time.Now().UTC().Add(-5 * time.Second)
+	clock := setFakeClock(t, t0)
+	c := h.begin(simpleDurableClaim("run-sto", api.ClaimStep{Name: "a", Run: "echo a", TimeoutMinutes: 1}))
+
+	first := newFakeDurableBackend()
+	h.runUntil(c, first, onJournalKey("main/s0/start"))
+	require.Empty(t, first.ranSteps())
+	raw, ok := h.entry("main/s0/start")
+	require.True(t, ok)
+	var rec struct {
+		StartedAt time.Time  `json:"startedAt"`
+		Deadline  *time.Time `json:"deadline"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &rec))
+	assert.True(t, rec.StartedAt.Equal(t0))
+	require.NotNil(t, rec.Deadline)
+	assert.True(t, rec.Deadline.Equal(t0.Add(time.Minute)))
+
+	*clock = t0.Add(30 * time.Second)
+	h.takeover()
+	second := first.nextAgent()
+	h.resume(c, second)
+
+	dl, ok := second.deadlineOf("a")
+	require.True(t, ok)
+	assert.True(t, dl.Equal(t0.Add(time.Minute)), "deadline %v, want the recorded %v", dl, t0.Add(time.Minute))
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}
+
+// Review Focus 2: an agent that stops leaves the attempt open for its successor.
+func TestDurable_DrainCancelLeavesAttemptOpen(t *testing.T) {
+	h := newDurableHarness(t)
+	c := h.begin(simpleDurableClaim("run-drain",
+		api.ClaimStep{Name: "long", Run: "sleep"},
+		api.ClaimStep{Name: "never", Run: "echo never"}))
+	c.Finally = []api.ClaimStage{{Step: &api.ClaimStep{Name: "cleanup", Index: 2, StageIndex: 2, Run: "echo cleanup"}}}
+
+	b := newFakeDurableBackend().shipLogsTo(h)
+	b.onRun = func(ctx context.Context, step api.ClaimStep) {
+		if step.Name == "long" {
+			<-ctx.Done()
+		}
+	}
+	// The agent's lifecycle ends right after the attempt's intent row.
+	h.runUntil(c, b, onJournalKey("main/s0/a1"))
+
+	_, haveIntent := h.entry("main/s0/a1")
+	_, haveResult := h.entry("main/s0/a1#r")
+	assert.True(t, haveIntent, "the attempt intent is journaled")
+	assert.False(t, haveResult, "no result row: the next agent resumes the attempt")
+	assert.Equal(t, []string{"Running"}, h.stepStatuses(0), "no Failed or Cancelled report from a stopping agent")
+	assert.Empty(t, h.finishAttempts(), "a stopping agent must not finish the run")
+	assert.Equal(t, 0, b.closeCount())
+	assert.Equal(t, []string{"long"}, b.ranSteps())
+	for _, l := range h.logLines(0) {
+		assert.NotContains(t, l.Line, "failed to execute", "no failure diagnostic from a stopping agent")
+	}
+}
+
+func TestDurable_SecretOutputReevaluatedFromStdout(t *testing.T) {
+	const secret = "s3cr3t-value-xyz"
+	h := newDurableHarness(t)
+	h.secrets = map[string]string{"TOKEN": secret}
+	c := h.begin(simpleDurableClaim("run-secout",
+		api.ClaimStep{Name: "pre", Run: "echo pre"},
+		api.ClaimStep{Name: "x", Run: "emit", Outputs: map[string]string{"k": "{{ .Stdout }}"}},
+		api.ClaimStep{Name: "use", Run: "use {{ .Steps.x.Outputs.k }}"}))
+	c.SecretsNeeded = []string{"TOKEN"}
+
+	first := newFakeDurableBackend()
+	first.scripts["x"] = durableScript{Stdout: secret}
+	h.runUntil(c, first, onJournalKey("main/s1/outputs#r"))
+	assert.Empty(t, h.stepOutputs(1), "a secret-bearing output is never sent")
+	raw, ok := h.entry("main/s1/outputs#r")
+	require.True(t, ok)
+	assert.JSONEq(t, `{"value":{"sent":[]},"error":""}`, string(raw))
+
+	h.takeover()
+	second := first.nextAgent()
+	h.resume(c, second)
+
+	assert.Contains(t, second.scriptOf("use"), secret, "the output is re-evaluated from stdout for later steps")
+	assert.Empty(t, h.stepOutputs(1), "and still never sent")
+	assert.Equal(t, 1, second.startsOf(ExecKey("run-secout", "main/s1/a1")), "the attach does not start the step again")
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}
+
+func TestDurable_OutputFileGoneFailsExplicitly(t *testing.T) {
+	h := newDurableHarness(t)
+	c := h.begin(simpleDurableClaim("run-gone",
+		api.ClaimStep{Name: "x", Run: "emit", Outputs: map[string]string{"k": "{{ .Stdout }}"}},
+		api.ClaimStep{Name: "after", Run: "echo after"}))
+
+	first := newFakeDurableBackend()
+	first.scripts["x"] = durableScript{Stdout: "hello"}
+	h.runUntil(c, first, onJournalKey("main/s0/a1#r"))
+
+	h.takeover()
+	second := first.nextAgent()
+	second.attachErr = ErrStepDirMissing
+	h.resume(c, second)
+
+	st := h.stepStatuses(0)
+	require.NotEmpty(t, st)
+	assert.Equal(t, "Failed", st[len(st)-1])
+	found := false
+	for _, l := range h.systemLines() {
+		if strings.Contains(l, "outputs cannot be re-evaluated") {
+			found = true
+		}
+	}
+	assert.True(t, found, "the run log must say why: %v", h.systemLines())
+	assert.Empty(t, second.ranSteps()[1:], "later steps are skipped after the failure")
+	assert.Equal(t, []string{"Failed"}, h.finishStatuses())
 }

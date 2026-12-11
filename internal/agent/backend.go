@@ -10,6 +10,17 @@ import (
 
 // ExecBackend is the narrow seam between the shared step-orchestration loop
 // and a concrete execution environment (host process / k8s pod).
+//
+// Durable runs: for a journaled step attempt the orchestrator passes a
+// StepExec through the ctx of RunDefault, RunNamedContainer, RunInScope and
+// StepLogWriters (read it with StepExecFrom). A backend that can outlive its
+// agent uses it to name the execution (StepExec.Key), resume log shipping
+// from the accepted offsets (StepExec.Offsets), attach to an execution a
+// previous agent started instead of starting it again, or only attach
+// (StepExec.AttachOnly, which also returns ErrStepDirMissing when the
+// execution's output is gone), and to leave the execution running when the
+// agent stops (StepExec.Detach). The host backend ignores it, and a ctx
+// without a StepExec means a plain, non-journaled execution.
 type ExecBackend interface {
 	// RunDefault and RunNamedContainer receive the full step, so they can
 	// read step.Shell (the controller-resolved effective interpreter argv,
