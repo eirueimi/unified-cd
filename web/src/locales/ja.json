@@ -218,11 +218,54 @@
     "requires": "{permission}が必要です",
     "requiresOn": "{job}に対する{permission}が必要です"
   },
+  "jobList": {
+    "title": "ジョブ",
+    "empty": "ジョブがありません。ジョブのYAMLを適用して始めましょう。",
+    "filterPlaceholder": "ジョブを絞り込み...",
+    "running": "実行中",
+    "allJobs": "すべてのジョブ",
+    "waitingForAgent": "利用可能なエージェントを待っています",
+    "runs": "実行履歴 →",
+    "recentRuns": "最近の実行",
+    "viewAll": "すべて表示 →",
+    "noRuns": "実行はありません。",
+    "noMatch": "「{query}」に一致するジョブはありません。",
+    "columns": {
+      "name": "名前",
+      "status": "状態",
+      "lastRun": "最終実行",
+      "duration": "所要時間",
+      "updated": "更新日時"
+    }
+  },
+  "jobDetail": {
+    "back": "← ジョブ",
+    "history": "履歴",
+    "run": "▶ 実行",
+    "unschedulable": "⚠ このジョブは現在スケジュールできません: {reason}。一致するエージェントが登録されるまで、実行は待機中のままです。",
+    "ignoredOnHost": "ホストエージェントでは次の設定は無視されます:",
+    "notFound": "ジョブが見つかりません",
+    "noRuns": "まだ実行がありません。",
+    "runId": "実行ID",
+    "triggeredBy": "実行者",
+    "params": "パラメーター",
+    "logs": "ログ →"
+  },
+  "jobRun": {
+    "prefilledPre": "入力元の実行:",
+    "prefilledPost": "。値を確認してから実行してください。",
+    "noParams": "このジョブにはパラメーターがありません。",
+    "select": "-- 選択 --",
+    "run": "実行",
+    "submitting": "実行中...",
+    "differentJob": "実行 {id} は別のジョブのものです。既定値を表示しています。",
+    "loadFailed": "実行 {id} を読み込めませんでした。既定値を表示しています。"
+  },
   "runDetail": {
     "title": "実行の詳細",
     "rerun": "↺ 再実行",
     "editRerun": "✎ 編集して再実行",
-    "editRerunTitle": "この実行のパラメーターを入力済みにした実行フォームを開きます",
+    "editRerunTitle": "この実行のパラメーターを入力した状態で実行フォームを開きます",
     "tabLogs": "ログ",
     "notFound": "実行が見つかりません",
     "calledBy": "呼び出し元",

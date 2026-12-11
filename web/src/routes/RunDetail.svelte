@@ -1325,7 +1325,7 @@
                 on:keydown={(e) => e.key === 'Enter' && selectStep(s.index)}
               >
                 {#if s.status}
-                  <span class="sidecar-dot {sidecarDotClass(s)}" title={s.status}></span>
+                  <span class="sidecar-dot {sidecarDotClass(s)}" title={$t(sidecarStatusMsg(s).key, sidecarStatusMsg(s).params)}></span>
                 {/if}
                 <span class="step-name">{s.name}</span>
                 {#if s.status}

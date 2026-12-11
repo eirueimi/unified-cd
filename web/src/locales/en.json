@@ -218,6 +218,49 @@
     "requires": "requires {permission}",
     "requiresOn": "requires {permission} on {job}"
   },
+  "jobList": {
+    "title": "Jobs",
+    "empty": "No jobs yet. Apply a job YAML to get started.",
+    "filterPlaceholder": "Filter jobs...",
+    "running": "Running",
+    "allJobs": "All jobs",
+    "waitingForAgent": "Waiting for an available agent",
+    "runs": "Runs →",
+    "recentRuns": "Recent runs",
+    "viewAll": "View all →",
+    "noRuns": "No runs.",
+    "noMatch": "No jobs match \"{query}\".",
+    "columns": {
+      "name": "Name",
+      "status": "Status",
+      "lastRun": "Last run",
+      "duration": "Duration",
+      "updated": "Updated"
+    }
+  },
+  "jobDetail": {
+    "back": "← Jobs",
+    "history": "History",
+    "run": "▶ Run",
+    "unschedulable": "⚠ This job can't be scheduled right now: {reason}. Runs will stay Queued until a matching agent registers.",
+    "ignoredOnHost": "On a host agent these settings are ignored:",
+    "notFound": "Job not found",
+    "noRuns": "No runs yet.",
+    "runId": "Run ID",
+    "triggeredBy": "Triggered by",
+    "params": "Params",
+    "logs": "Logs →"
+  },
+  "jobRun": {
+    "prefilledPre": "Prefilled from run",
+    "prefilledPost": ". Review the values before running.",
+    "noParams": "This job has no parameters.",
+    "select": "-- select --",
+    "run": "Run",
+    "submitting": "Running...",
+    "differentJob": "Run {id} belongs to a different job; showing defaults.",
+    "loadFailed": "Could not load run {id}; showing defaults."
+  },
   "runDetail": {
     "title": "Run Detail",
     "rerun": "↺ Rerun",
