@@ -61,7 +61,7 @@ See the "Development" section in the [README](https://github.com/eirueimi/unifie
 commands (`make build`, `make test`, `make dev-go`, `make dev-ui`, …). Please run
 the tests before opening a pull request.
 
-### Local git hooks (PII guard)
+### Local git hooks (secret and PII guard)
 
 Run `make hooks` once per clone. It installs `pre-commit` and `commit-msg` hooks
 into the shared git hooks directory (all worktrees; `core.hooksPath` is not used,
@@ -73,6 +73,28 @@ placeholder allowlist are in `scripts/pii-patterns.txt`, shared with the CI test
 `TestNoPIIInTrackedFiles`. Use a noreply address
 (`<id>+<name>@users.noreply.github.com`) as your git email; `git commit --no-verify`
 bypasses the hooks.
+
+`pre-commit` also runs [gitleaks](https://github.com/gitleaks/gitleaks) on the
+staged changes (`gitleaks git --pre-commit --staged --redact`) and blocks the
+commit on a finding; matches are redacted in the output. It is skipped with a
+one-line hint if `gitleaks` is not on your `PATH`, so install it once:
+
+```bash
+winget install gitleaks.gitleaks   # Windows
+brew install gitleaks              # macOS
+# Linux: download the release tarball from https://github.com/gitleaks/gitleaks/releases
+# (or use your distribution's package, if it has one)
+```
+
+CI runs the same scan over the full history and the tree (the `secret-scan` job),
+so a bypassed or missing hook is still caught on the pull request. Rules and
+allowlists are in `.gitleaks.toml`, which extends the gitleaks defaults. If a
+finding is a placeholder (`$TOKEN`, `<token>`) or a test fixture, prefer changing
+the text to a placeholder or building the value at runtime in the test; if that is
+not possible, add the narrowest entry that fits (one rule, one path or one
+placeholder pattern) with a comment saying why. A real credential must be
+rotated, never allowlisted; removing it in a later commit does not remove it
+from history. `git commit --no-verify` bypasses the local hook only.
 
 ### Changing GitHub Actions workflows
 

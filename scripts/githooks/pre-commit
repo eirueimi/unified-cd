@@ -1,15 +1,28 @@
 #!/bin/sh
-# Blocks personal information at commit time: webmail in the author/committer
-# identity and PII on added lines of the staged diff. Bypass: git commit --no-verify.
-# Patterns live in scripts/pii-patterns.txt (shared with the CI Go test).
+# Blocks sensitive content at commit time: secrets in the staged diff (gitleaks,
+# when installed), webmail in the author/committer identity, and PII on added
+# lines of the staged diff. Bypass: git commit --no-verify.
+# PII patterns live in scripts/pii-patterns.txt (shared with the CI Go test);
+# gitleaks rules and allowlists live in .gitleaks.toml (also run by CI).
 
 top=$(git rev-parse --show-toplevel) || exit 0
-lib="$top/scripts/githooks/pii-lib.sh"
-[ -f "$lib" ] || { echo "pii pre-commit: $lib not found, skipping" >&2; exit 0; }
-. "$lib"
-pii_available || { echo "pii pre-commit: $PII_PATTERNS not found, skipping" >&2; exit 0; }
 
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/piihook.XXXXXX") || exit 0
+# Secret scan (reads $top/.gitleaks.toml when present). Skipped with a hint
+# when gitleaks is not installed; CI scans regardless.
+gl=0
+if command -v gitleaks >/dev/null 2>&1; then
+	gitleaks git --pre-commit --staged --redact --no-banner "$top" || gl=1
+	[ "$gl" -eq 0 ] || echo "gitleaks: commit blocked. Remove the secret, or if it is a placeholder/test fixture add a narrow entry to .gitleaks.toml; override with --no-verify." >&2
+else
+	echo "gitleaks not found, skipping secret scan (install: see CONTRIBUTING.md)" >&2
+fi
+
+lib="$top/scripts/githooks/pii-lib.sh"
+[ -f "$lib" ] || { echo "pii pre-commit: $lib not found, skipping" >&2; exit "$gl"; }
+. "$lib"
+pii_available || { echo "pii pre-commit: $PII_PATTERNS not found, skipping" >&2; exit "$gl"; }
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/piihook.XXXXXX") || exit "$gl"
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 fail=0
 
@@ -49,4 +62,4 @@ if [ "$fail" -ne 0 ]; then
 	echo "pii: set an identity with 'git config user.email <id>+<name>@users.noreply.github.com'; override with --no-verify." >&2
 	exit 1
 fi
-exit 0
+exit "$gl"
