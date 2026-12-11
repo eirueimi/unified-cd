@@ -172,7 +172,7 @@ func TestJournalDo_Forbidden403MarksLostAndStops(t *testing.T) {
 }
 
 func TestJournalDo_OtherClientErrorsAreRejectedNotRetried(t *testing.T) {
-	for _, status := range []int{400, 409, 422} {
+	for _, status := range []int{400, 422} {
 		ft := &fakeJournalTransport{err: &HTTPError{StatusCode: status}}
 		j, _ := newTestJournal(t, ft, nil)
 		_, _, err := JournalDo(context.Background(), j, "k", "step", ReplayRerun, nil, double)
@@ -341,5 +341,16 @@ func TestJournal_LogOffsets(t *testing.T) {
 	j := NewJournal(&fakeJournalTransport{}, "r", 0, nil, map[string]int64{"e1/stdout": 10, "e1/stderr": 4}, context.Background())
 	if got := j.LogOffsets("e1"); got != (LogOffsets{Stdout: 10, Stderr: 4}) {
 		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestJournalDo_Conflict409MeansOwnershipMoved(t *testing.T) {
+	ft := &fakeJournalTransport{err: &HTTPError{StatusCode: 409}}
+	j, _ := newTestJournal(t, ft, nil)
+	n := 0
+	j.OnStop(func() { n++ })
+	_, _, err := JournalDo(context.Background(), j, "k", "step", ReplayRerun, nil, double)
+	if !errors.Is(err, ErrRunTakenOver) || !j.Lost() || n != 1 || ft.calls != 1 {
+		t.Fatalf("err=%v lost=%v n=%d calls=%d", err, j.Lost(), n, ft.calls)
 	}
 }

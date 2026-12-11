@@ -347,7 +347,7 @@ func (j *Journal) appendSerialized(ctx context.Context, key, kind string, raw js
 		}
 		var he *HTTPError
 		if errors.As(err, &he) && he.StatusCode < 500 {
-			if he.StatusCode == 403 {
+			if he.StatusCode == 403 || he.StatusCode == 409 {
 				return ErrRunTakenOver
 			}
 			return &JournalRejectedError{Key: key, Status: he.StatusCode}
