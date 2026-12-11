@@ -222,6 +222,14 @@ English enum values.
   `document.title`. If a literal is genuinely not translatable (a symbol, a
   protocol name), add it to the small `ALLOWED` list at the top of that file
   with a comment saying why.
+  It also flags literals passed to `new Error(`/`new ApiError(`/`throw` and
+  literals assigned to variables named like `error`, `msg`, `message`, `*Error`
+  (`.svelte` and `lib/*.js`). `ALLOWED` entries are exact-match and apply to
+  every file. The guard does not catch English built through other variable
+  names, string concatenation, or JS data tables rendered later; review those by
+  hand. UI-generated `ApiError`s carry an i18n `key`; their message is translated
+  when thrown, so an error banner already on screen keeps the language it was
+  raised in.
 - Per-screen `*.l10n.test.js` files render screens in Japanese. The test setup
   resets the locale to English before each test.
 

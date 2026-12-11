@@ -242,3 +242,18 @@ describe('stored PAT under SSO without manual token entry', () => {
     allowTokenEntry.set(true);
   });
 });
+
+describe('apiFetch 401 without SSO', () => {
+  it('throws an ApiError whose message follows the current language', async () => {
+    const { setLocale } = await import('./i18n.js');
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 401 });
+    const fail = () => apiFetch('/api/v1/jobs').then(() => null, (e) => e);
+    let e = await fail();
+    expect(e.status).toBe(401);
+    expect(e.key).toBe('api.unauthorized');
+    expect(e.message).toBe('Unauthorized — check your token');
+    setLocale('ja');
+    e = await fail();
+    expect(e.message).toBe('認証されていません。トークンを確認してください。');
+  });
+});

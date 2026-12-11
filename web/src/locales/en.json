@@ -313,5 +313,8 @@
     "logLoading": "Loading…",
     "noLogLines": "No log lines for this selection.",
     "waitingForLogs": "Waiting for logs…"
+  },
+  "api": {
+    "unauthorized": "Unauthorized — check your token"
   }
 }

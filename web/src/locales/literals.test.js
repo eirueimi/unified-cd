@@ -17,6 +17,11 @@ const ALLOWED = new Set([
   '.tar.gz', // file extension
 ]);
 
+// Exact-match internal tokens thrown as errors that never reach the screen.
+const ALLOWED_THROWN = new Set([
+  'sso-redirect', // sentinel for a browser redirect to the IdP; callers swallow it
+]);
+
 const ATTRS = ['placeholder', 'title', 'aria-label'];
 
 // blankBraces replaces every balanced {...} expression with spaces so that
@@ -94,6 +99,28 @@ export function findDialogLiterals(source) {
   return found;
 }
 
+// findThrownLiterals returns string literals passed to `new Error(`,
+// `new ApiError(` or thrown directly, plus literals assigned to variables whose
+// name marks them as user-facing messages (`error`, `msg`, `message`, `*Error`,
+// `*Message`). Empty strings and ALLOWED_THROWN tokens are ignored.
+export function findThrownLiterals(source) {
+  const found = [];
+  const lit = '(["\'`])((?:\\\\.|(?!\\1)[^\\\\])*)\\1';
+  const res = [
+    new RegExp('\\bnew\\s+(?:Api)?Error\\s*\\(\\s*' + lit, 'g'),
+    new RegExp('\\bthrow\\s+' + lit, 'g'),
+    new RegExp('\\b(?:[A-Za-z_$]*(?:[Ee]rror|[Mm]sg|[Mm]essage)|msg|message|error)\\s*=\\s*' + lit, 'g'),
+  ];
+  for (const re of res) {
+    let m;
+    while ((m = re.exec(source)) !== null) {
+      const text = m[2];
+      if (hasLetters(text.replace(/\$\{[^}]*\}/g, '')) && !ALLOWED_THROWN.has(text)) found.push(text);
+    }
+  }
+  return found;
+}
+
 function files(dir, exts, out = []) {
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
@@ -103,7 +130,7 @@ function files(dir, exts, out = []) {
   return out;
 }
 
-const srcDir = join(__dirname, '..');
+const srcDir = join(import.meta.dirname, '..');
 const rel = (p) => relative(srcDir, p).split(sep).join('/');
 
 describe('markup literal scanner', () => {
@@ -139,6 +166,21 @@ describe('dialog literal scanner', () => {
   });
 });
 
+describe('thrown/assigned message scanner', () => {
+  it('flags error constructors, throws and message assignments', () => {
+    expect(findThrownLiterals("throw new ApiError('Unauthorized', 401);")).toEqual(['Unauthorized']);
+    expect(findThrownLiterals('throw new Error(`Bad ${x}`)')).toEqual(['Bad ${x}']);
+    expect(findThrownLiterals("catch (e) { actionError = 'Could not save'; }")).toEqual(['Could not save']);
+    expect(findThrownLiterals("msg = \"Done\"")).toEqual(['Done']);
+  });
+
+  it('accepts translated, empty and internal-token values', () => {
+    expect(findThrownLiterals("throw new ApiError(translate('api.unauthorized'), 401);")).toEqual([]);
+    expect(findThrownLiterals("throw new Error('sso-redirect');")).toEqual([]);
+    expect(findThrownLiterals("error = ''; loading = true; error = e.message;")).toEqual([]);
+  });
+});
+
 describe('no hard-coded UI literals in the tree', () => {
   it('has no untranslated text in .svelte markup', () => {
     const bad = [];
@@ -152,6 +194,14 @@ describe('no hard-coded UI literals in the tree', () => {
     const bad = [];
     for (const f of [...files(srcDir, ['.svelte']), ...files(join(srcDir, 'lib'), ['.js'])]) {
       for (const lit of findDialogLiterals(readFileSync(f, 'utf8'))) bad.push(rel(f) + ': ' + lit);
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it('has no literal error or message text in code', () => {
+    const bad = [];
+    for (const f of [...files(srcDir, ['.svelte']), ...files(join(srcDir, 'lib'), ['.js'])]) {
+      for (const lit of findThrownLiterals(readFileSync(f, 'utf8'))) bad.push(rel(f) + ': ' + lit);
     }
     expect(bad).toEqual([]);
   });

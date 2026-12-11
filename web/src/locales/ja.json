@@ -313,5 +313,8 @@
     "logLoading": "読み込み中…",
     "noLogLines": "この選択範囲のログ行はありません。",
     "waitingForLogs": "ログを待っています…"
+  },
+  "api": {
+    "unauthorized": "認証されていません。トークンを確認してください。"
   }
 }
