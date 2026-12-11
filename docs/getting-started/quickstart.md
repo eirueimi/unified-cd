@@ -465,6 +465,7 @@ http://localhost:8080/ui/
 
 The UI lets you:
 - Browse jobs and their run history
+- Sort the job list by name, last update, last run, last run status or duration; "Recent runs" shows a job's latest runs
 - Trigger runs with a form-based UI (for jobs that declare `inputs`)
 - Stream live logs
 - View job YAML definitions

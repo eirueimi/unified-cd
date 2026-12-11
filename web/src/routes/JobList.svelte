@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import AuthSetup from '../components/AuthSetup.svelte';
   import { apiFetch } from '../lib/api.js';
-  import { fmtTime, fmtRelative, statusBadge, buildJobTree, flattenJobTree, folderPaths } from '../lib/utils.js';
+  import { fmtTime, fmtRelative, fmtDuration, statusBadge, buildJobTree, flattenJobTree, folderPaths, loadSort, saveSort, runDurationMs } from '../lib/utils.js';
 
   let jobs = [], loading = true, error = '';
   let filterQuery = '';
@@ -28,7 +28,28 @@
   let expanded = loadExpanded();
   $: tree = buildJobTree(jobs);
   $: collapsed = new Set(folderPaths(tree).filter((p) => !expanded.has(p)));
-  $: rows = flattenJobTree(tree, collapsed, filterQuery);
+  let sort = loadSort();
+  $: rows = flattenJobTree(tree, collapsed, filterQuery, sort);
+
+  const COLUMNS = [
+    { key: 'name', label: 'Name' },
+    { key: 'status', label: 'Status' },
+    { key: 'lastRun', label: 'Last run' },
+    { key: 'duration', label: 'Duration' },
+    { key: 'updated', label: 'Updated' },
+  ];
+  // Clicking the active column reverses it; a newly chosen column starts
+  // ascending for Name and Status (failed first) and descending (newest / longest) otherwise.
+  function setSort(key) {
+    sort = sort.key === key
+      ? { key, dir: sort.dir === 'asc' ? 'desc' : 'asc' }
+      : { key, dir: key === 'name' || key === 'status' ? 'asc' : 'desc' };
+    saveSort(sort);
+  }
+  function lastRunDuration(job) {
+    const ms = runDurationMs(job.lastRun);
+    return ms == null ? '' : fmtDuration(ms);
+  }
 
   $: runningJobs = jobs
     .filter((j) => activeRunsByJob[j.name]?.length)
@@ -51,9 +72,20 @@
     finally { loading = false; }
   }
 
+  // Re-fetch the job list in place (no loading flag, no state reset) so
+  // lastRun stays consistent with the live badges.
+  async function reloadJobs() {
+    try { jobs = await apiFetch('/api/v1/jobs'); } catch (_) { /* keep stale data */ }
+  }
+
+  let activeIds = null;
   async function refreshActive() {
     try {
       const runs = await apiFetch('/api/v1/runs/active');
+      const ids = runs.map((r) => r.id).sort().join(',');
+      const changed = activeIds !== null && ids !== activeIds;
+      activeIds = ids;
+      if (changed) await reloadJobs();
       const byJob = {};
       for (const r of runs) {
         if (!byJob[r.jobName]) byJob[r.jobName] = [];
@@ -134,12 +166,23 @@
     <div class="empty">No jobs match "{filterQuery}".</div>
   {:else}
   <table>
-    <thead><tr><th>Name</th><th>Updated</th><th></th></tr></thead>
+    <thead>
+      <tr>
+        {#each COLUMNS as c (c.key)}
+          <th aria-sort={sort.key === c.key ? (sort.dir === 'asc' ? 'ascending' : 'descending') : undefined}>
+            <button type="button" class="sort-btn" on:click={() => setSort(c.key)}>
+              {c.label}{#if sort.key === c.key}<span aria-hidden="true"> {sort.dir === 'asc' ? '▲' : '▼'}</span>{/if}
+            </button>
+          </th>
+        {/each}
+        <th></th>
+      </tr>
+    </thead>
     <tbody>
       {#each rows as row (row.kind === 'folder' ? 'D:' + row.path : 'J:' + row.job.name)}
         {#if row.kind === 'folder'}
           <tr style="cursor:pointer" on:click={() => toggleFolder(row.path)}>
-            <td colspan="3" style="padding-left:{0.75 + row.depth * 1.4}rem">
+            <td colspan="6" style="padding-left:{0.75 + row.depth * 1.4}rem">
               <span class="meta">{collapsed.has(row.path) && !filterQuery ? '▸' : '▾'}</span>
               📁 {row.name}
             </td>
@@ -147,12 +190,6 @@
         {:else}
           <tr style="cursor:pointer" on:click={() => toggleExpand(row.job.name)}>
             <td style="padding-left:{0.75 + (row.depth + 1) * 1.4}rem">
-              <span
-                class="meta expand-caret"
-                style="display:inline-block;width:1em"
-                title={expandedJob === row.job.name ? 'Hide recent runs' : 'Show recent runs'}
-                aria-label={expandedJob === row.job.name ? 'Collapse recent runs' : 'Expand recent runs'}
-              >{expandedJob === row.job.name ? '▾' : '▸'}</span>
               <a href="#/jobs/{encodeURIComponent(row.job.name)}" on:click|stopPropagation>{row.job.leaf}</a>
               {#if activeRunsByJob[row.job.name]?.length}
                 {@const _runs = activeRunsByJob[row.job.name]}
@@ -177,12 +214,30 @@
                 <div class="meta" style="font-size:0.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:40rem">{row.job.description}</div>
               {/if}
             </td>
+            <td class="meta">
+              {#if row.job.lastRun}
+                <span class={statusBadge(row.job.lastRun.status)}>{row.job.lastRun.status}</span>
+              {/if}
+            </td>
+            <td class="meta">
+              {#if row.job.lastRun}{fmtRelative(row.job.lastRun.createdAt)}{/if}
+            </td>
+            <td class="meta">{lastRunDuration(row.job)}</td>
             <td class="meta">{fmtTime(row.job.updatedAt)}</td>
-            <td><a href="#/jobs/{encodeURIComponent(row.job.name)}" class="btn" on:click|stopPropagation>Runs →</a></td>
+            <td>
+              <button
+                type="button"
+                class="btn"
+                aria-label="Recent runs"
+                aria-expanded={expandedJob === row.job.name ? 'true' : 'false'}
+                on:click|stopPropagation={() => toggleExpand(row.job.name)}
+              >Recent runs {expandedJob === row.job.name ? '▴' : '▾'}</button>
+              <a href="#/jobs/{encodeURIComponent(row.job.name)}" class="btn" on:click|stopPropagation>Runs →</a>
+            </td>
           </tr>
           {#if expandedJob === row.job.name}
             <tr>
-              <td colspan="3" style="padding:0">
+              <td colspan="6" style="padding:0">
                 <div style="background:var(--bg-elev);border-top:1px solid var(--border);padding:0.5rem 1rem">
                   {#if expandedLoading}
                     <div class="meta" style="padding:0.25rem 0">Loading...</div>
@@ -214,3 +269,15 @@
   {/if}
   {/if}
 </div>
+
+<style>
+  .sort-btn {
+    background: none;
+    border: none;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+  }
+  .sort-btn:hover { text-decoration: underline; }
+</style>

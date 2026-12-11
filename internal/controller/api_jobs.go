@@ -147,9 +147,16 @@ func (s *Server) listJobsDecorated(ctx context.Context) ([]api.Job, error) {
 	if jobs == nil {
 		jobs = []api.Job{}
 	}
+	lastRuns, err := s.store.LastRunsByJob(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for i := range jobs {
 		jobs[i].Inputs, jobs[i].Description = specMeta(jobs[i].Spec)
 		jobs[i].Path, jobs[i].Leaf = dsl.SplitQualifiedName(jobs[i].Name)
+		if lr, ok := lastRuns[jobs[i].Name]; ok {
+			jobs[i].LastRun = &lr
+		}
 	}
 	return jobs, nil
 }

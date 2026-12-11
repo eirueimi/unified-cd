@@ -270,6 +270,9 @@ type Store interface {
 	UpsertJob(ctx context.Context, name, apiVersion string, spec []byte, meta JobMeta) (*api.Job, error)
 	GetJob(ctx context.Context, name string) (*api.Job, error)
 	ListJobs(ctx context.Context) ([]api.Job, error)
+	// LastRunsByJob returns the most recently created run of every job name
+	// that has at least one run, keyed by job name.
+	LastRunsByJob(ctx context.Context) (map[string]api.JobLastRun, error)
 	DeleteJob(ctx context.Context, name string) error
 	// RenameJob re-keys a job from oldName to newName and repoints run history,
 	// in a single transaction. If newName already exists, the oldName row is
