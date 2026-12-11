@@ -278,6 +278,34 @@ controller's accepted offsets. Sidecar log pumps resume from a journaled
   as today. Scope pods have their own `/.ucd`. Files hold raw output (masking
   happens in the agent before logs are sent), and they disappear with the pod.
 
+### 10. Rulings from planning
+
+- **Cancelled runs.** Cancelling finalizes the run at once, which deletes the
+  journal, so the cleanup that follows a cancel (`finally:`, hook drains) is
+  not durable: if the agent is lost during it, that cleanup stops. Accepted for
+  the first version and documented.
+- **Takeover group on the run.** The agent row is deleted on deregister and by
+  stale-agent cleanup, so the group key is also stamped on the run at claim
+  time (`runs.takeover_group`); the orphan query filters on the run.
+- **Sidecar log resume point.** Sidecar logs resume from the latest sidecar log
+  time the controller stored, truncated to the second, falling back to the
+  claim time. A line still buffered in the lost agent can be lost (best effort,
+  as §9 says).
+- **The agent's own shutdown.** When the agent's drain timeout or shutdown
+  cancels its run context, it writes nothing more for its durable runs (no
+  failure, no step result) and leaves them for takeover.
+- **Heartbeat after takeover.** `claimed_at` is unchanged by a takeover, so the
+  new owner adds the run to its active set before calling takeover, to keep
+  heartbeat reconcile from orphaning it again.
+- **Ownership cache.** The controller's `claimed_by` cache assumed ownership
+  never changes; durable runs are not cached.
+- **Volume locks.** PVC locks held under the run ID are released and re-taken
+  by the new owner on takeover.
+- **Step directories.** `/.ucd/steps` is created world-writable with the sticky
+  bit so each step can create its own 0700 directory.
+- **Agent identity in templates.** After a takeover, `.Agent` and
+  `UNIFIED_AGENT_*` name the new agent for the steps that run afterwards.
+
 ## Testing (what must be shown)
 
 - Unit: `Do` semantics (replay returns recorded result, intent without result
