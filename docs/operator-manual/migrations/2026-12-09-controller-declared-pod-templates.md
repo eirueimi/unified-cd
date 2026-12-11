@@ -49,10 +49,12 @@ because an old host agent drops pod `volumes` and `volumeMounts` silently; keepi
 what stops a job that used to be pinned to Kubernetes from losing its volumes on an old host agent.
 
 A **new agent against an old controller** is refused at registration. The controller answers
-`400 unknown capability: podtemplate`. The text is in the response body, so it appears wherever the
-agent reports the failure: the standard (host) agent logs it as `error=unknown capability: podtemplate`
-on a `permanent error, giving up retry` line with `status=400` (that line is the host agent's only; the
-Kubernetes agent returns the registration error directly, with no retry wrapper, and exits). Upgrade the
+`400 unknown capability: podtemplate`, but the text is only in the HTTP response body, which the
+agents discard: the standard (host) agent logs a `permanent error, giving up retry` line with
+`status=400` and `error="response omitted"`, and the Kubernetes agent (no retry wrapper) logs
+`k8s agent run` with `error="http 400: response omitted"` and exits. Neither log names the
+capability, and the controller does not log the rejection either; see
+[An agent exits after an upgrade](../../troubleshooting/agents-and-enrollment.md#an-agent-exits-after-an-upgrade-with-status400-and-unknown-capability-podtemplate). Upgrade the
 controller and restart the agent. An agent that does get a claim for a template name with no snapshot (a run
 created before the controller upgrade and claimed after) fails the run with:
 

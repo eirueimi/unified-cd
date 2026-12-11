@@ -438,8 +438,10 @@ hours:
   ends. A volume lock held by a live run of a different ID is only logged, not replaced.
 - The step supervisor needs the job container to reap its children. `ucd-sh pause` does this
   when it is PID 1 (the default keep-alive). If you replace PID 1 with something that does not
-  reap, a killed supervisor stays a zombie, is not detected as `died`, and the agent keeps
-  waiting for the step for up to its 10-minute stall budget before failing it.
+  reap, a killed supervisor stays a zombie and is not detected as `died`: the step still looks
+  running, so the agent keeps following it until the step's `timeout:` or the job's timeout ends
+  it, and waits forever if neither is set. (The 10-minute stall budget applies only while the
+  agent cannot reach the step at all, not to a step that looks alive.)
 
 Troubleshooting: [agent lost and no agent took the run over](../troubleshooting/runs-and-scheduling.md#run-failed-with-agent-lost-and-no-agent-took-the-run-over),
 [outputs cannot be re-evaluated](../troubleshooting/steps-and-execution.md#step-failed-its-outputs-cannot-be-re-evaluated-after-an-agent-takeover).
