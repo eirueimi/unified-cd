@@ -1,4 +1,4 @@
-.PHONY: hooks build test test-short ha-test lint clean fmt dev dev-go dev-ui ui-build generate manifests vscode-build vscode-package docs-build docs-serve
+.PHONY: third-party-licenses hooks build test test-short ha-test lint clean fmt dev dev-go dev-ui ui-build generate manifests vscode-build vscode-package docs-build docs-serve
 
 GO ?= go
 GOFLAGS ?= -trimpath
@@ -15,6 +15,15 @@ build: ui-build
 	$(GO) build $(GOFLAGS) -ldflags "-X github.com/eirueimi/unified-cd/internal/controller.Version=$(VERSION)" -o bin/unified-cd-controller ./cmd/controller
 	$(GO) build $(GOFLAGS) -ldflags "-X github.com/eirueimi/unified-cd/internal/agent.Version=$(VERSION)" -o bin/unified-cd-agent ./cmd/unified-cd-agent
 	$(GO) build $(GOFLAGS) -ldflags "-X github.com/eirueimi/unified-cd/internal/cli.version=$(VERSION)" -o bin/unified-cli ./cmd/unified-cli
+
+# Regenerates THIRD_PARTY_LICENSES (Go modules linked into the shipped binaries
+# plus the runtime npm packages of the Web UI and the VS Code extension).
+# Needs network for `npm ci` and the Go module cache. CI fails when the
+# committed file is stale.
+third-party-licenses:
+	cd web && npm ci --ignore-scripts --no-audit --no-fund
+	cd editors/vscode && npm ci --ignore-scripts --no-audit --no-fund
+	$(GO) run ./scripts/thirdparty -o THIRD_PARTY_LICENSES
 
 generate:
 	$(GO) generate ./...

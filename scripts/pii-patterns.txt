@@ -20,6 +20,8 @@ email;[A-Za-z0-9._%+-]+@(gmail|googlemail|yahoo|outlook|hotmail|icloud)\.[a-z.]+
 skip;internal/config/no_pii_test.go
 skip;internal/config/githooks_test.go
 skip;scripts/pii-patterns.txt
+# Generated file of upstream license notices, reproduced verbatim as the licenses require.
+skip;THIRD_PARTY_LICENSES
 
 # allow;<user-name segment, lowercase>  (documented placeholders and service accounts)
 allow;user

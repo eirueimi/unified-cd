@@ -20,6 +20,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o /ucd-sh ./cmd/ucd-sh
 
 # Stage 2: Minimal runtime image
 FROM gcr.io/distroless/static-debian12
+# See docs/reference/licenses.md for the licenses of the OS packages in this image.
+LABEL org.opencontainers.image.source="https://github.com/eirueimi/unified-cd" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.base.name="gcr.io/distroless/static-debian12"
+COPY LICENSE NOTICE THIRD_PARTY_LICENSES /usr/share/doc/unified-cd/
 COPY --from=go-build /k8s-agent /k8s-agent
 COPY --from=go-build /ucd-sh /ucd-sh
 ENTRYPOINT ["/k8s-agent"]

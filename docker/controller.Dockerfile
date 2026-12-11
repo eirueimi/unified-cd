@@ -25,7 +25,12 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
 # git CLI at runtime (internal/gittemplate: git ls-remote / fetch) to resolve
 # and read repo contents. distroless has no git, causing "exec: git: not found".
 FROM alpine:3.24
+# See docs/reference/licenses.md for the licenses of the OS packages in this image.
+LABEL org.opencontainers.image.source="https://github.com/eirueimi/unified-cd" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.base.name="docker.io/library/alpine:3.24"
 RUN apk add --no-cache git ca-certificates
+COPY LICENSE NOTICE THIRD_PARTY_LICENSES /usr/share/doc/unified-cd/
 COPY --from=go-build /controller /controller
 COPY --from=node-build /src/dist /ui
 ENV UNIFIED_WEB_DIR=/ui

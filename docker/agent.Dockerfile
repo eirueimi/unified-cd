@@ -21,6 +21,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
 
 # Stage 2: runtime with a shell (bash) for run: steps and git for uses: templates
 FROM alpine:3.24
+# See docs/reference/licenses.md for the licenses of the OS packages in this image.
+LABEL org.opencontainers.image.source="https://github.com/eirueimi/unified-cd" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.base.name="docker.io/library/alpine:3.24"
 RUN apk add --no-cache bash coreutils git ca-certificates docker-cli
+COPY LICENSE NOTICE THIRD_PARTY_LICENSES /usr/share/doc/unified-cd/
 COPY --from=build /agent /usr/local/bin/agent
 ENTRYPOINT ["agent"]
