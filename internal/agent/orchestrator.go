@@ -819,6 +819,27 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 			cancelRun()
 		})
 	}
+	// afterResultCtx is the context for a durable step's bookkeeping once its
+	// attempt has a result: sending the step's outputs, and re-reading its
+	// stdout to evaluate them after a takeover. That work is about a command
+	// that already finished, so it must not inherit the step's (or the job's)
+	// deadline or a master cancel: a step that finished in time would
+	// otherwise be reported Failed with a deadline error that is journaled and
+	// replayed, and a cancel would read as a journal failure. Like finishCtx,
+	// it ends only when the journal stops (a takeover, or this agent leaving),
+	// and keeps parent's values. A host run (no journal) keeps parent as is.
+	journalStopCtx, cancelJournalStop := context.WithCancel(context.Background())
+	defer cancelJournalStop()
+	j.OnStop(cancelJournalStop)
+	afterResultCtx := func(parent context.Context) (context.Context, context.CancelFunc) {
+		if !j.Enabled() {
+			return parent, func() {}
+		}
+		bctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+		stop := context.AfterFunc(journalStopCtx, cancel)
+		return bctx, func() { stop(); cancel() }
+	}
+
 	// journalFailure maps an error from a journaled call to the step runner's
 	// return value: a stopped journal ends the step quietly, anything else
 	// fails the run.
@@ -1280,7 +1301,11 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 				if len(outs) == 0 {
 					return nil
 				}
-				_, _, oerr := JournalDo(stepCtx, j, stepKey+"/outputs", "outputs", ReplayRerun, nil,
+				// The attempt has a result: the send runs on afterResultCtx, not
+				// on the step's deadline (see afterResultCtx).
+				sendCtx, cancelSend := afterResultCtx(stepCtx)
+				defer cancelSend()
+				_, _, oerr := JournalDo(sendCtx, j, stepKey+"/outputs", "outputs", ReplayRerun, nil,
 					func(context.Context, json.RawMessage) (outputsRec, error) {
 						sent := []string{}
 						safe := FilterSecretOutputs(outs, masker, func(k string) {
@@ -1301,10 +1326,16 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 						// idempotent). A permanent rejection is recorded as an error
 						// and fails the run explicitly on replay.
 						var sendErr error
-						retryUntilSuccess(stepCtx, func(callCtx context.Context) error {
+						retryUntilSuccess(sendCtx, func(callCtx context.Context) error {
 							sendErr = client.SetStepOutputs(callCtx, agentID, c.RunID, step.Index, step.MatrixKey, safe)
 							return sendErr
 						})
+						if sendErr != nil && sendCtx.Err() != nil {
+							// The journal stopped mid-send: JournalDo records no
+							// result for a stopped journal, and the successor
+							// sends again.
+							return outputsRec{}, sendCtx.Err()
+						}
 						if sendErr != nil {
 							return outputsRec{}, fmt.Errorf("store step outputs: %w", sendErr)
 						}
@@ -1681,8 +1712,13 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 						// was replayed from the journal or resumed mid-stream):
 						// read it again from the execution's output file.
 						var buf bytes.Buffer
-						attachCtx := WithStepExec(stepCtx, StepExec{Key: lastExecKey, AttachOnly: true})
-						if _, aerr := lastInvoke(attachCtx, &buf, io.Discard); aerr != nil {
+						// The attempt finished (it has a result), so reading its
+						// output file again is not bound by the step's deadline.
+						readCtx, cancelRead := afterResultCtx(stepCtx)
+						attachCtx := WithStepExec(readCtx, StepExec{Key: lastExecKey, AttachOnly: true})
+						_, aerr := lastInvoke(attachCtx, &buf, io.Discard)
+						cancelRead()
+						if aerr != nil {
 							if j.Stopped() {
 								// The agent is leaving: not a verdict on the step.
 								return errJournalStopped

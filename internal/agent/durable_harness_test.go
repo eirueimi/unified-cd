@@ -61,6 +61,9 @@ type durableHarness struct {
 	secrets    map[string]string
 	// outputsFail is how many SetStepOutputs requests still answer 500.
 	outputsFail int
+	// onOutputs, when set, is called for every SetStepOutputs request before
+	// outputsFail is applied.
+	onOutputs func()
 	// children are the child-run create requests the controller saw, and
 	// childByKey the child each idempotency key created (like the controller,
 	// a repeated key returns the existing child).
@@ -230,6 +233,12 @@ func newDurableHarness(t *testing.T) *durableHarness {
 	handle("POST /api/v1/agents/{agent}/runs/{runId}/steps/{idx}/outputs", func(w http.ResponseWriter, r *http.Request) {
 		if !ownerOnly(w, r) {
 			return
+		}
+		h.mu.Lock()
+		hook := h.onOutputs
+		h.mu.Unlock()
+		if hook != nil {
+			hook()
 		}
 		h.mu.Lock()
 		fail := h.outputsFail > 0

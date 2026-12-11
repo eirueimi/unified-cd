@@ -1236,3 +1236,92 @@ func TestDurable_DeathAfterReportIntentSendsReportOnce(t *testing.T) {
 	assert.Equal(t, []string{"two"}, second.ranSteps(), "the finished step one is not run again")
 	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
 }
+
+// Item B-I1 (a): the step finished in time, then the controller was out long
+// enough for the step's deadline to pass while its outputs were being sent.
+// The send is bookkeeping for a finished attempt: it must not inherit the
+// step's deadline, so the outputs land and the step is reported with its real
+// result, and no journal failure is recorded.
+func TestDurable_OutputSendOutlivesStepDeadline(t *testing.T) {
+	prevInit := RetryInitialWait
+	RetryInitialWait = 50 * time.Millisecond
+	t.Cleanup(func() { RetryInitialWait = prevInit })
+
+	h := newDurableHarness(t)
+	h.outputsFail = 5 // about 1.5s of retries, past the 0.3s step deadline
+	c := h.begin(simpleDurableClaim("run-outdeadline",
+		api.ClaimStep{Name: "x", Run: "emit", TimeoutMinutes: 0.005, Outputs: map[string]string{"k": "v"}}))
+	b := newFakeDurableBackend()
+	h.runUntil(c, b, nil)
+
+	assert.Equal(t, []map[string]string{{"k": "v"}}, h.stepOutputs(0), "the outputs reach the controller")
+	st := h.stepStatuses(0)
+	require.NotEmpty(t, st)
+	assert.Equal(t, "Succeeded", st[len(st)-1])
+	raw, ok := h.entry("main/s0/outputs#r")
+	require.True(t, ok)
+	assert.JSONEq(t, `{"value":{"sent":["k"]},"error":""}`, string(raw), "no deadline error is journaled as the send's result")
+	for _, l := range h.systemLines() {
+		assert.NotContains(t, l, "run journal failure")
+	}
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}
+
+// Item B-I1 (a): a master cancel that arrives while the outputs are being sent
+// does not turn into a journal failure: no false "run journal failure" line,
+// a finally step gated on failure() does not run, the step gets its terminal
+// report and the run finishes Cancelled.
+func TestDurable_MasterCancelDuringOutputSendIsNoFailure(t *testing.T) {
+	prevInit := RetryInitialWait
+	RetryInitialWait = 50 * time.Millisecond
+	t.Cleanup(func() { RetryInitialWait = prevInit })
+
+	h := newDurableHarness(t)
+	h.outputsFail = 4
+	h.onOutputs = func() {
+		h.mu.Lock()
+		h.runStatus = api.RunCancelled
+		h.mu.Unlock()
+	}
+	c := h.begin(simpleDurableClaim("run-outcancel",
+		api.ClaimStep{Name: "x", Run: "emit", Outputs: map[string]string{"k": "v"}}))
+	c.Finally = []api.ClaimStage{{Step: &api.ClaimStep{Name: "onfail", Index: 1, StageIndex: 1, Run: "onfail", If: "failure()"}}}
+	b := newFakeDurableBackend()
+	h.runUntil(c, b, nil)
+
+	for _, l := range h.systemLines() {
+		assert.NotContains(t, l, "run journal failure")
+	}
+	assert.NotContains(t, b.ranSteps(), "onfail", "a cancel is not a failure()")
+	st := h.stepStatuses(0)
+	require.NotEmpty(t, st)
+	assert.NotEqual(t, "Running", st[len(st)-1], "the step gets its terminal report")
+	assert.NotEqual(t, "Failed", st[len(st)-1])
+	assert.Equal(t, []string{"Cancelled"}, h.finishStatuses())
+}
+
+// Item B-I1 (b): the agent died after the attempt's result and before the
+// outputs were sent, and the successor arrives after the step's deadline. The
+// step finished in time, so re-reading its stdout for the outputs must not
+// fail on the expired deadline.
+func TestDurable_OutputsRecoveredAfterStepDeadline(t *testing.T) {
+	h := newDurableHarness(t)
+	c := h.begin(simpleDurableClaim("run-outlate",
+		api.ClaimStep{Name: "x", Run: "emit", TimeoutMinutes: 0.005, Outputs: map[string]string{"k": "{{ .Stdout }}"}}))
+	first := newFakeDurableBackend()
+	first.scripts["x"] = durableScript{Stdout: "hello"}
+	h.runUntil(c, first, onJournalKey("main/s0/a1#r"))
+
+	time.Sleep(500 * time.Millisecond) // past the step's 0.3s deadline
+	h.takeover()
+	h.resume(c, first.nextAgent())
+
+	assert.Equal(t, []map[string]string{{"k": "hello"}}, h.stepOutputs(0))
+	st := h.stepStatuses(0)
+	require.NotEmpty(t, st)
+	assert.Equal(t, "Succeeded", st[len(st)-1])
+	for _, l := range h.systemLines() {
+		assert.NotContains(t, l, "re-evaluated")
+	}
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}
