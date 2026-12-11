@@ -233,13 +233,10 @@ describe('JobList — sorting', () => {
   it('first click on Name toggles from the default ascending to descending', async () => {
     mockJobs();
     const { container, getByRole } = render(JobList);
-    await vi.waitFor(() => expect(names(container)).toHaveLength(3));
-    await fireEvent.click(getByRole('button', { name: /Duration/ }));
-    expect(header(container, 'Duration').getAttribute('aria-sort')).toBe('descending');
-    await fireEvent.click(getByRole('button', { name: /^Name/ }));
-    expect(names(container)).toEqual(['alpha', 'bravo', 'charlie']);
+    await vi.waitFor(() => expect(names(container)).toEqual(['alpha', 'bravo', 'charlie']));
     await fireEvent.click(getByRole('button', { name: /^Name/ }));
     expect(names(container)).toEqual(['charlie', 'bravo', 'alpha']);
+    expect(header(container, 'Name').getAttribute('aria-sort')).toBe('descending');
   });
 
   it('shows last run badge and compact duration', async () => {
@@ -248,5 +245,45 @@ describe('JobList — sorting', () => {
     await vi.waitFor(() => expect(container.textContent).toContain('1m 05s'));
     expect(container.textContent).toContain('Succeeded');
     expect(container.textContent).toContain('Failed');
+  });
+
+  it('has a Recent runs toggle button instead of the caret', async () => {
+    mockJobs();
+    const { container, getAllByRole } = render(JobList);
+    await vi.waitFor(() => expect(names(container)).toHaveLength(3));
+    expect(container.querySelector('.expand-caret')).toBeNull();
+
+    const btns = getAllByRole('button', { name: 'Recent runs' });
+    expect(btns).toHaveLength(3);
+    const btn = btns[0];
+    expect(btn.getAttribute('aria-expanded')).toBe('false');
+    expect(btn.textContent.trim()).toBe('Recent runs ▾');
+  });
+
+  it('Recent runs button toggles the panel; name link does not', async () => {
+    global.fetch = vi.fn((url) => {
+      const u = String(url);
+      if (u.includes('/api/v1/runs/active')) return jsonResponse([]);
+      if (u.includes('/api/v1/runs?')) return jsonResponse([{ id: 'abcdef123456', status: 'Succeeded', createdAt: '2026-01-01T00:00:00Z' }]);
+      if (u.includes('/api/v1/jobs')) {
+        return jsonResponse([{ name: 'solo', leaf: 'solo', path: '', updatedAt: '2026-07-01T00:00:00Z' }]);
+      }
+      return jsonResponse({});
+    });
+    const { container, getByRole, getByText } = render(JobList);
+    await vi.waitFor(() => getByText('solo'));
+
+    await fireEvent.click(getByText('solo'));
+    expect(container.textContent).not.toContain('abcdef12');
+
+    const btn = getByRole('button', { name: 'Recent runs' });
+    await fireEvent.click(btn);
+    await vi.waitFor(() => expect(container.textContent).toContain('abcdef12'));
+    expect(btn.getAttribute('aria-expanded')).toBe('true');
+    expect(btn.textContent.trim()).toBe('Recent runs ▴');
+
+    await fireEvent.click(btn);
+    await vi.waitFor(() => expect(container.textContent).not.toContain('abcdef12'));
+    expect(btn.getAttribute('aria-expanded')).toBe('false');
   });
 });

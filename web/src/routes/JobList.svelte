@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import AuthSetup from '../components/AuthSetup.svelte';
   import { apiFetch } from '../lib/api.js';
-  import { fmtTime, fmtRelative, fmtDuration, statusBadge, buildJobTree, flattenJobTree, folderPaths, loadSort, saveSort } from '../lib/utils.js';
+  import { fmtTime, fmtRelative, fmtDuration, statusBadge, buildJobTree, flattenJobTree, folderPaths, loadSort, saveSort, runDurationMs } from '../lib/utils.js';
 
   let jobs = [], loading = true, error = '';
   let filterQuery = '';
@@ -46,9 +46,8 @@
     saveSort(sort);
   }
   function lastRunDuration(job) {
-    const r = job.lastRun;
-    if (!r || !r.startedAt || !r.finishedAt) return '';
-    return fmtDuration(new Date(r.finishedAt).getTime() - new Date(r.startedAt).getTime());
+    const ms = runDurationMs(job.lastRun);
+    return ms == null ? '' : fmtDuration(ms);
   }
 
   $: runningJobs = jobs
@@ -179,12 +178,6 @@
         {:else}
           <tr style="cursor:pointer" on:click={() => toggleExpand(row.job.name)}>
             <td style="padding-left:{0.75 + (row.depth + 1) * 1.4}rem">
-              <span
-                class="meta expand-caret"
-                style="display:inline-block;width:1em"
-                title={expandedJob === row.job.name ? 'Hide recent runs' : 'Show recent runs'}
-                aria-label={expandedJob === row.job.name ? 'Collapse recent runs' : 'Expand recent runs'}
-              >{expandedJob === row.job.name ? '▾' : '▸'}</span>
               <a href="#/jobs/{encodeURIComponent(row.job.name)}" on:click|stopPropagation>{row.job.leaf}</a>
               {#if activeRunsByJob[row.job.name]?.length}
                 {@const _runs = activeRunsByJob[row.job.name]}
@@ -217,7 +210,16 @@
             </td>
             <td class="meta">{lastRunDuration(row.job)}</td>
             <td class="meta">{fmtTime(row.job.updatedAt)}</td>
-            <td><a href="#/jobs/{encodeURIComponent(row.job.name)}" class="btn" on:click|stopPropagation>Runs →</a></td>
+            <td>
+              <button
+                type="button"
+                class="btn"
+                aria-label="Recent runs"
+                aria-expanded={expandedJob === row.job.name ? 'true' : 'false'}
+                on:click|stopPropagation={() => toggleExpand(row.job.name)}
+              >Recent runs {expandedJob === row.job.name ? '▴' : '▾'}</button>
+              <a href="#/jobs/{encodeURIComponent(row.job.name)}" class="btn" on:click|stopPropagation>Runs →</a>
+            </td>
           </tr>
           {#if expandedJob === row.job.name}
             <tr>

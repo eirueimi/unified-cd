@@ -97,6 +97,13 @@ function timeOf(ts) {
   return Number.isNaN(t) ? null : t;
 }
 
+// runDurationMs returns finishedAt - startedAt in ms for a run, or null when
+// either timestamp is missing or unparsable.
+export function runDurationMs(run) {
+  const s = run && timeOf(run.startedAt), f = run && timeOf(run.finishedAt);
+  return s == null || f == null ? null : f - s;
+}
+
 // sortValue returns a number for the key, or null when the job has no value
 // (never run, no finished run). Null values sort after all others.
 function sortValue(job, key) {
@@ -109,10 +116,7 @@ function sortValue(job, key) {
       const i = STATUS_ORDER.indexOf(r.status);
       return i < 0 ? STATUS_ORDER.length : i;
     }
-    case 'duration': {
-      const s = r && timeOf(r.startedAt), f = r && timeOf(r.finishedAt);
-      return s == null || f == null ? null : f - s;
-    }
+    case 'duration': return runDurationMs(r);
     default: return null;
   }
 }
