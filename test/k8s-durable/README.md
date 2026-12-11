@@ -28,7 +28,9 @@ exactly `1..600`; (b)-(e) each marker line appears exactly once; (c) shows
 attempts 1, 2 and 3 once each (the steps API does not expose an attempt count,
 so the log is the evidence); (f) the parent has exactly one child run; (g) one
 approval, decided once; (h) went back to Queued or was claimed by another
-agent with `claimEpoch` still 0 (a requeue, not a takeover), and its step ran once; (i) the secret value is in neither the log nor the
+agent with `claimEpoch` at least 3 above its value at the kill (a takeover, a
+requeue and a fresh claim, because no step had run), and its step ran once; (i)
+the secret value is in neither the log nor the
 log archive and the dependent step saw the output; (a) leaves no
 `mutex_holders` row for `e2e` and a new run with that mutex starts.
 
