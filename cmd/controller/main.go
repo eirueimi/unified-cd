@@ -188,10 +188,10 @@ type serverFlags struct {
 	auditRetentionDays, runRetentionDays, logTrimDays                        *int
 	matrixMax, webhookMaxBodyBytes                                           *int
 	storeCredPerSecond                                                       *float64
-	customMetricsTTL, gitTimeout                                             *time.Duration
+	customMetricsTTL, gitTimeout, takeoverTimeout                           *time.Duration
 
 	// Set while registering, before the logger exists; logged by main.
-	matrixMaxEnvWarning, webhookMaxBodyBytesEnvWarning string
+	matrixMaxEnvWarning, webhookMaxBodyBytesEnvWarning, takeoverTimeoutEnvWarning string
 }
 
 // registerServerFlags registers the controller server flags on fs with the
@@ -255,6 +255,7 @@ func registerServerFlags(fs *flag.FlagSet, eff *config.ControllerConfig, configF
 	sf.logTrimDays = fs.Int("log-trim-days", logTrimDaysDefault(), "days after archival to delete a run's DB log rows (reads switch to the archive); 0 = never trim (env: UNIFIED_LOG_TRIM_DAYS)")
 	sf.matrixMax = fs.Int("matrix-max-combinations", envIntOr("UNIFIED_MATRIX_MAX_COMBINATIONS", 64, &sf.matrixMaxEnvWarning), "max combinations a matrix step may expand to (env: UNIFIED_MATRIX_MAX_COMBINATIONS)")
 	sf.webhookMaxBodyBytes = fs.Int("webhook-max-body-bytes", envIntOr("UNIFIED_WEBHOOK_MAX_BODY_BYTES", 1<<20, &sf.webhookMaxBodyBytesEnvWarning), "max webhook ingress request body size in bytes; larger bodies are rejected with 413 instead of being truncated (env: UNIFIED_WEBHOOK_MAX_BODY_BYTES)")
+	sf.takeoverTimeout = fs.Duration("takeover-timeout", envDurationOr("UNIFIED_TAKEOVER_TIMEOUT", 10*time.Minute, &sf.takeoverTimeoutEnvWarning), "how long a durable run whose agent was lost may wait for another agent of its group before it is failed (env: UNIFIED_TAKEOVER_TIMEOUT)")
 	sf.gitTimeout = fs.Duration("git-timeout", gitTimeoutDefault(), "maximum time for one controller-side git operation (AppSource fetch, ls-remote, git:// template fetch) before its process tree is killed (env: UNIFIED_GIT_TIMEOUT)")
 	sf.gitMaxRepoBytes = fs.Int64("git-max-repo-bytes", gitMaxRepoBytesDefault(), "abort a controller-side git fetch whose repository exceeds this many bytes; 0 = no limit (default 1 GiB, env: UNIFIED_GIT_MAX_REPO_BYTES)")
 	sf.gitKnownHostsFlag = fs.String("git-known-hosts-file", os.Getenv("UNIFIED_GIT_KNOWN_HOSTS_FILE"), "persistent SSH known_hosts file for trust-on-first-use of git SSH host keys when a GitCredential has no knownHosts; defaults to <data-dir>/.ssh/known_hosts, else a temp dir (env: UNIFIED_GIT_KNOWN_HOSTS_FILE)")
@@ -318,8 +319,8 @@ func main() {
 	auditRetentionDays, runRetentionDays, logTrimDays := sf.auditRetentionDays, sf.runRetentionDays, sf.logTrimDays
 	matrixMax, webhookMaxBodyBytes := sf.matrixMax, sf.webhookMaxBodyBytes
 	storeCredPerSecond := sf.storeCredPerSecond
-	customMetricsTTL, gitTimeout := sf.customMetricsTTL, sf.gitTimeout
-	matrixMaxEnvWarning, webhookMaxBodyBytesEnvWarning := sf.matrixMaxEnvWarning, sf.webhookMaxBodyBytesEnvWarning
+	customMetricsTTL, gitTimeout, takeoverTimeout := sf.customMetricsTTL, sf.gitTimeout, sf.takeoverTimeout
+	matrixMaxEnvWarning, webhookMaxBodyBytesEnvWarning, takeoverTimeoutEnvWarning := sf.matrixMaxEnvWarning, sf.webhookMaxBodyBytesEnvWarning, sf.takeoverTimeoutEnvWarning
 	_ = f // registered to prevent "flag provided but not defined" error
 
 	level, err := config.ParseLogLevel(*logLevel)
@@ -342,6 +343,9 @@ func main() {
 	}
 	if webhookMaxBodyBytesEnvWarning != "" {
 		slog.Warn(webhookMaxBodyBytesEnvWarning)
+	}
+	if takeoverTimeoutEnvWarning != "" {
+		slog.Warn(takeoverTimeoutEnvWarning)
 	}
 	trustedProxyPrefixes, err := config.ParseTrustedProxies(config.SplitCSV(*trustedProxies))
 	if err != nil {
@@ -674,7 +678,7 @@ func main() {
 	// then daily); it only reads the database, so no leader is needed.
 	go controller.RunPATExpiryCheck(ctx, backgroundSt, m)
 	go controller.RunCustomMetricsSweeper(ctx, backgroundSt, m.Custom(), customCfg.TTL)
-	go controller.RunStuckRunReaper(ctx, backgroundSt, 30*time.Second, 90*time.Second, 60*time.Second)
+	go controller.RunStuckRunReaper(ctx, backgroundSt, 30*time.Second, 90*time.Second, 60*time.Second, *takeoverTimeout)
 	// Fail runs that have sat Queued for longer than the grace period (default
 	// 5m, configurable via UNIFIED_QUEUED_RUN_GRACE) with no live agent able to
 	// claim them (the agent they need disconnected), so they don't stay
@@ -820,6 +824,23 @@ func buildKubernetesEnrollmentConfig(kubeconfig string) (*rest.Config, error) {
 		return inClusterKubernetesConfig()
 	}
 	return clientcmd.BuildConfigFromFlags("", kubeconfig)
+}
+
+// envDurationOr parses a Go duration environment variable, falling back to def
+// when unset, malformed or not positive. Like envIntOr it records a warning
+// instead of logging, because it runs before the logger exists.
+func envDurationOr(name string, def time.Duration, warning *string) time.Duration {
+	if v := os.Getenv(name); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		} else if warning != nil {
+			if err == nil {
+				err = fmt.Errorf("duration must be positive")
+			}
+			*warning = fmt.Sprintf("malformed %s=%q, falling back to default %s: %v", name, v, def, err)
+		}
+	}
+	return def
 }
 
 // envIntOr parses an integer environment variable, falling back to def when

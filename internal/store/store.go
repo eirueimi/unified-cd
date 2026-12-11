@@ -355,6 +355,9 @@ type Store interface {
 	GetRunJournal(ctx context.Context, runID string) (epoch int, entries []JournalEntry, err error)
 	// SetAgentTakeoverGroup stores the agent's takeover group; "" stores NULL.
 	SetAgentTakeoverGroup(ctx context.Context, agentID, group string) error
+	// GetAgentTakeoverGroup returns the agent's stored takeover group, or ""
+	// when it has none or is unknown.
+	GetAgentTakeoverGroup(ctx context.Context, agentID string) (string, error)
 	// MarkRunAwaitingTakeover flags a Running durable run as orphaned
 	// (takeover_after = NOW(), kept if already set). durable is false when the
 	// run is not a Running durable run.

@@ -183,7 +183,7 @@ func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 					if _, ok := reported[id]; ok {
 						continue
 					}
-					if ferr := failOrphanedRun(r.Context(), s.store, id); ferr != nil {
+					if _, ferr := orphanRun(r.Context(), s.store, id); ferr != nil {
 						slog.Warn("heartbeat reconcile: fail orphaned run", "runID", id, "error", ferr)
 					}
 				}
@@ -1449,8 +1449,9 @@ func (s *Server) handleAgentCreateChildRun(w http.ResponseWriter, r *http.Reques
 // restarted process no longer executes runs its previous incarnation claimed
 // — the stuck-run reaper cannot catch this case because the same agent ID
 // immediately resumes heartbeating) and best-effort on force shutdown.
-// Semantics match the stuck-run reaper via failOrphanedRun: Failed (never
-// re-queued), locks released, call: descendants cascade-cancelled.
+// Semantics match the stuck-run reaper via orphanRun: Failed (never
+// re-queued; a durable run instead awaits takeover), locks released,
+// call: descendants cascade-cancelled.
 func (s *Server) handleAgentReconcileRuns(w http.ResponseWriter, r *http.Request) {
 	agentID := chi.URLParam(r, "agentId")
 	ids, err := s.store.ListRunningRunIDsByAgent(r.Context(), agentID)
@@ -1460,8 +1461,13 @@ func (s *Server) handleAgentReconcileRuns(w http.ResponseWriter, r *http.Request
 	}
 	failed := 0
 	for _, id := range ids {
-		if err := failOrphanedRun(r.Context(), s.store, id); err != nil {
+		awaiting, err := orphanRun(r.Context(), s.store, id)
+		if err != nil {
 			slog.Error("agent reconcile: mark failed", "runId", id, "agentId", agentID, "error", err)
+			continue
+		}
+		if awaiting {
+			slog.Warn("agent reconcile: durable run awaits takeover (agent process replaced)", "runId", id, "agentId", agentID)
 			continue
 		}
 		slog.Warn("agent reconcile: failed orphaned run (agent process replaced)", "runId", id, "agentId", agentID)

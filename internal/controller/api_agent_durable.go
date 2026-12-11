@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/eirueimi/unified-cd/internal/api"
@@ -134,4 +135,84 @@ func (s *Server) handleAgentGetJournal(w http.ResponseWriter, r *http.Request) {
 		resp.Entries = append(resp.Entries, api.JournalEntry{Seq: e.Seq, Key: e.Key, Kind: e.Kind, Payload: e.Payload})
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+const (
+	defaultOrphanedRunsLimit = 10
+	maxOrphanedRunsLimit     = 100
+)
+
+// handleAgentListOrphanedRuns lists the durable runs awaiting takeover in the
+// caller's stored takeover group. An agent without a group gets an empty list.
+func (s *Server) handleAgentListOrphanedRuns(w http.ResponseWriter, r *http.Request) {
+	agentID := chi.URLParam(r, "agentId")
+	limit := defaultOrphanedRunsLimit
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			http.Error(w, "invalid limit", http.StatusBadRequest)
+			return
+		}
+		limit = min(n, maxOrphanedRunsLimit)
+	}
+	detached := r.URL.Query().Get("kind") == "detached"
+	out := []api.OrphanedRun{}
+	group, err := s.store.GetAgentTakeoverGroup(r.Context(), agentID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if group != "" {
+		refs, err := s.store.ListOrphanedRuns(r.Context(), group, detached, limit)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		for _, ref := range refs {
+			out = append(out, api.OrphanedRun{RunID: ref.ID, Detached: ref.Detached, TakeoverAfter: ref.TakeoverAfter})
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// handleAgentTakeoverRun hands a run awaiting takeover to the calling agent.
+// It is not owner-guarded: the caller is not the owner until it wins. The
+// store decides atomically, so concurrent callers get exactly one winner.
+func (s *Server) handleAgentTakeoverRun(w http.ResponseWriter, r *http.Request) {
+	agentID := chi.URLParam(r, "agentId")
+	runID := chi.URLParam(r, "runId")
+	epoch, ok, err := s.store.TakeoverRun(r.Context(), runID, agentID)
+	if err != nil {
+		slog.Error("takeover run", "runId", runID, "agentId", agentID, "error", err)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !ok {
+		s.auditAgentEvent(r, agentID, "run.takeover", runID, http.StatusConflict, nil)
+		http.Error(w, "run is not available for takeover", http.StatusConflict)
+		return
+	}
+	s.auditAgentEvent(r, agentID, "run.takeover", runID, http.StatusOK, nil)
+	writeJSON(w, http.StatusOK, api.TakeoverResponse{RunID: runID, ClaimEpoch: epoch})
+}
+
+// handleAgentRequeueRun puts a run the calling agent owns back in the queue.
+func (s *Server) handleAgentRequeueRun(w http.ResponseWriter, r *http.Request) {
+	agentID := chi.URLParam(r, "agentId")
+	runID := chi.URLParam(r, "runId")
+	v, err := s.agentRunGuard(r.Context(), agentID, runID, true)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if respondRunWriteVerdict(w, v, runID) {
+		return
+	}
+	requeued, err := s.store.RequeueClaimedRun(r.Context(), runID, agentID)
+	if err != nil {
+		slog.Error("requeue run", "runId", runID, "agentId", agentID, "error", err)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"requeued": requeued})
 }

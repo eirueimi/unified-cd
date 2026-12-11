@@ -31,6 +31,15 @@ func (f *fakeReaperStore) MarkRunStepsInterrupted(ctx context.Context, runID str
 	return 0, nil
 }
 
+// MarkRunAwaitingTakeover reports no run as durable, so the reaper fails them.
+func (f *fakeReaperStore) MarkRunAwaitingTakeover(ctx context.Context, runID string) (bool, error) {
+	return false, nil
+}
+
+func (f *fakeReaperStore) ListExpiredTakeovers(ctx context.Context, timeout time.Duration) ([]string, error) {
+	return nil, nil
+}
+
 func (f *fakeReaperStore) AcquireAdvisoryLock(ctx context.Context, key int64) (func(), error) {
 	if !f.lockAcquired {
 		return nil, nil
@@ -71,7 +80,7 @@ func TestStuckRunReaper_FailsStuckRunsAsLeader(t *testing.T) {
 		lockAcquired: true,
 		stuck:        staleHeartbeat("r1", "r2"),
 	}
-	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, map[string]time.Time{})
+	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, 10*time.Minute, map[string]time.Time{})
 	assert.ElementsMatch(t, []string{"r1", "r2"}, st.finishedFailed)
 	// Each reaped run must also have its in-flight steps terminalized, so a
 	// Failed orphaned run never leaves a step stuck showing Running.
@@ -83,13 +92,13 @@ func TestStuckRunReaper_FailsStuckRunsAsLeader(t *testing.T) {
 // under an already-Failed run the reaper can never re-see.
 func TestStuckRunReaper_StepReconcileErrorBlocksRunFail(t *testing.T) {
 	st := &fakeReaperStore{lockAcquired: true, stuck: staleHeartbeat("r1"), stepsInterruptErr: assert.AnError}
-	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, map[string]time.Time{})
+	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, 10*time.Minute, map[string]time.Time{})
 	assert.Empty(t, st.finishedFailed)
 }
 
 func TestStuckRunReaper_FollowerDoesNothing(t *testing.T) {
 	st := &fakeReaperStore{lockAcquired: false, stuck: staleHeartbeat("r1")}
-	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, map[string]time.Time{})
+	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, 10*time.Minute, map[string]time.Time{})
 	assert.Empty(t, st.finishedFailed)
 }
 
@@ -106,7 +115,7 @@ func TestStuckRunReaper_MissingAgentRowIsNotReapedOnFirstSight(t *testing.T) {
 		stuck:        []store.StuckRunRef{{ID: "r1", AgentMissing: true}},
 	}
 	missing := map[string]time.Time{}
-	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, missing)
+	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, 10*time.Minute, missing)
 	assert.Empty(t, st.finishedFailed, "a first observation of an absent agents row must not fail the run")
 	assert.Contains(t, missing, "r1", "the observation must be recorded so it can be confirmed later")
 }
@@ -120,17 +129,17 @@ func TestStuckRunReaper_MissingAgentRowObservationClearedWhenAgentReturns(t *tes
 		stuck:        []store.StuckRunRef{{ID: "r1", AgentMissing: true}},
 	}
 	missing := map[string]time.Time{}
-	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, missing)
+	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, 10*time.Minute, missing)
 
 	// The row is back, so the run no longer matches the reaper's predicate at all.
 	st.stuck = nil
-	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, missing)
+	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, 10*time.Minute, missing)
 	assert.NotContains(t, missing, "r1")
 
 	// It goes missing again later: this must be a FRESH observation, not one that
 	// inherits the age of the first.
 	st.stuck = []store.StuckRunRef{{ID: "r1", AgentMissing: true}}
-	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, missing)
+	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, 10*time.Minute, missing)
 	assert.Empty(t, st.finishedFailed)
 }
 
@@ -143,7 +152,7 @@ func TestStuckRunReaper_MissingAgentRowReapedOnceConfirmed(t *testing.T) {
 	}
 	// Seed an observation older than staleAfter, as a prior sweep would have left.
 	missing := map[string]time.Time{"r1": time.Now().Add(-91 * time.Second)}
-	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, missing)
+	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, 10*time.Minute, missing)
 	assert.Equal(t, []string{"r1"}, st.finishedFailed)
 	assert.NotContains(t, missing, "r1", "a reaped run must not stay in the confirmation map")
 }
@@ -155,6 +164,6 @@ func TestStuckRunReaper_StaleHeartbeatIsNotDelayed(t *testing.T) {
 		lockAcquired: true,
 		stuck:        []store.StuckRunRef{{ID: "dead", AgentMissing: false}, {ID: "absent", AgentMissing: true}},
 	}
-	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, map[string]time.Time{})
+	runStuckRunReaperOnce(context.Background(), st, 90*time.Second, 60*time.Second, 10*time.Minute, map[string]time.Time{})
 	assert.Equal(t, []string{"dead"}, st.finishedFailed)
 }

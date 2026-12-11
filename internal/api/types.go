@@ -343,6 +343,19 @@ type JournalAppendRequest struct {
 	Entries    []JournalEntry `json:"entries"`
 }
 
+// OrphanedRun is a durable run awaiting takeover by an agent of its group.
+type OrphanedRun struct {
+	RunID         string    `json:"runId"`
+	Detached      bool      `json:"detached"`
+	TakeoverAfter time.Time `json:"takeoverAfter"`
+}
+
+// TakeoverResponse is the answer to a successful run takeover.
+type TakeoverResponse struct {
+	RunID      string `json:"runId"`
+	ClaimEpoch int    `json:"claimEpoch"`
+}
+
 // JournalResponse is the journal read by a durable run's owner.
 type JournalResponse struct {
 	ClaimEpoch       int               `json:"claimEpoch"`

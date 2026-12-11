@@ -140,6 +140,20 @@ func (p *Postgres) SetAgentTakeoverGroup(ctx context.Context, agentID, group str
 	return nil
 }
 
+// GetAgentTakeoverGroup returns the agent's stored takeover group, or "" when
+// the agent has none or does not exist.
+func (p *Postgres) GetAgentTakeoverGroup(ctx context.Context, agentID string) (string, error) {
+	var g *string
+	err := p.pool.QueryRow(ctx, `SELECT takeover_group FROM agents WHERE id = $1`, agentID).Scan(&g)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && g == nil) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("get agent takeover group: %w", err)
+	}
+	return *g, nil
+}
+
 // OrphanedRunRef identifies a durable run awaiting takeover.
 type OrphanedRunRef struct {
 	ID            string

@@ -7,10 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/eirueimi/unified-cd/internal/store"
+	"github.com/eirueimi/unified-cd/internal/store/storetest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -241,4 +244,204 @@ func TestAgentRunGuard_NonDurableRunStillCached(t *testing.T) {
 		assert.Equal(t, runWriteOK, v)
 	}
 	assert.Equal(t, 1, cs.calls)
+}
+
+var durableCaps = []string{"pod", "container", "podtemplate", "durable"}
+
+// registerGroupAgent registers agentID in takeover group "k8s:c1:ns:ci" and
+// returns its access token.
+func registerGroupAgent(t *testing.T, pg store.Store, agentID string) string {
+	t.Helper()
+	require.NoError(t, pg.UpsertAgent(t.Context(), agentID, "h", "linux", "", nil, durableCaps, nil, nil))
+	require.NoError(t, pg.SetAgentTakeoverGroup(t.Context(), agentID, "k8s:c1:ns:ci"))
+	return issueAgentAccessForTest(t, pg, agentID, nil, nil)
+}
+
+func claimDurable(t *testing.T, s *Server, pg store.Store, job string) string {
+	t.Helper()
+	resp := claimOver(t, s, pg, durableTestAgent, job, api.ClaimRequest{AgentName: "ci", Capabilities: durableCaps})
+	require.True(t, resp.Durable)
+	return resp.RunID
+}
+
+func TestStuckRunReaper_DurableRunAwaitsTakeover(t *testing.T) {
+	s, pg := newTestServer(t)
+	ctx := t.Context()
+	durableRun := claimDurable(t, s, pg, "dj")
+	plain := claimOver(t, s, pg, "plain-1", "pj", api.ClaimRequest{Capabilities: []string{"native", "container"}}).RunID
+	pgc := pg.(*store.Postgres)
+	_, err := pg.UpsertStepReport(ctx, durableRun, 0, 0, "s", "", "Running", nil, nil, nil, "", "")
+	require.NoError(t, err)
+	require.NoError(t, storetest.Exec(ctx, pgc, `UPDATE agents SET last_seen_at = NOW() - INTERVAL '10 minutes'`))
+	require.NoError(t, storetest.BackdateRunClaimedAt(ctx, pgc, durableRun, 10*time.Minute))
+	require.NoError(t, storetest.BackdateRunClaimedAt(ctx, pgc, plain, 10*time.Minute))
+
+	runStuckRunReaperOnce(ctx, pg, 90*time.Second, 60*time.Second, 10*time.Minute, map[string]time.Time{})
+
+	got, err := pg.GetRun(ctx, durableRun)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunRunning, got.Status)
+	assert.NotNil(t, got.TakeoverAfter)
+	got, err = pg.GetRun(ctx, plain)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunFailed, got.Status, "non-durable control run is failed")
+	steps, err := pg.GetRunSteps(ctx, durableRun)
+	require.NoError(t, err)
+	require.Len(t, steps, 1)
+	assert.Equal(t, "Running", steps[0].Status, "no step of the awaiting run is interrupted")
+}
+
+func TestStuckRunReaper_ExpiredTakeoverFails(t *testing.T) {
+	s, pg := newTestServer(t)
+	ctx := t.Context()
+	run := claimDurable(t, s, pg, "dj")
+	ok, err := pg.MarkRunAwaitingTakeover(ctx, run)
+	require.NoError(t, err)
+	require.True(t, ok)
+	pgc := pg.(*store.Postgres)
+
+	runStuckRunReaperOnce(ctx, pg, 90*time.Second, 60*time.Second, 10*time.Minute, map[string]time.Time{})
+	got, err := pg.GetRun(ctx, run)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunRunning, got.Status, "within the takeover timeout")
+
+	require.NoError(t, storetest.Exec(ctx, pgc, `UPDATE runs SET takeover_after = NOW() - INTERVAL '11 minutes' WHERE id = $1`, run))
+	runStuckRunReaperOnce(ctx, pg, 90*time.Second, 60*time.Second, 10*time.Minute, map[string]time.Time{})
+	got, err = pg.GetRun(ctx, run)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunFailed, got.Status)
+	logs, err := pg.TailLogs(ctx, run, 0, 100)
+	require.NoError(t, err)
+	var text []string
+	for _, l := range logs {
+		text = append(text, l.Line)
+	}
+	assert.Contains(t, strings.Join(text, "\n"), takeoverExpiredReason)
+}
+
+func TestReconcileRuns_DurableRunAwaitsTakeover(t *testing.T) {
+	s, pg := newTestServer(t)
+	run := claimDurable(t, s, pg, "dj")
+	token := issueAgentAccessForTest(t, pg, durableTestAgent, nil, nil)
+	rec := agentReq(t, s, token, http.MethodPost, "/api/v1/agents/"+durableTestAgent+"/runs/reconcile", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var body map[string]int
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	assert.Equal(t, 0, body["failedRuns"])
+	got, err := pg.GetRun(t.Context(), run)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunRunning, got.Status)
+	assert.NotNil(t, got.TakeoverAfter)
+}
+
+func TestHeartbeatReconcile_DurableRunAwaitsTakeover(t *testing.T) {
+	s, pg := newTestServer(t)
+	run := claimDurable(t, s, pg, "dj")
+	require.NoError(t, storetest.BackdateRunClaimedAt(t.Context(), pg.(*store.Postgres), run, 2*time.Minute))
+	token := issueAgentAccessForTest(t, pg, durableTestAgent, nil, nil)
+	rec := agentReq(t, s, token, http.MethodPost, "/api/v1/agents/"+durableTestAgent+"/heartbeat", api.HeartbeatRequest{ActiveRunIDs: []string{}})
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	got, err := pg.GetRun(t.Context(), run)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunRunning, got.Status)
+	assert.NotNil(t, got.TakeoverAfter)
+}
+
+func orphanedPath(agent, query string) string {
+	return "/api/v1/agents/" + agent + "/runs/orphaned" + query
+}
+
+func TestOrphanedRuns_ListsOwnGroupOnly(t *testing.T) {
+	s, pg := newTestServer(t)
+	ctx := t.Context()
+	run := claimDurable(t, s, pg, "dj")
+	ok, err := pg.MarkRunAwaitingTakeover(ctx, run)
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	same := registerGroupAgent(t, pg, "k8s:c1:ns:uid2")
+	list := func(token, agent, query string) []api.OrphanedRun {
+		rec := agentReq(t, s, token, http.MethodGet, orphanedPath(agent, query), nil)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var out []api.OrphanedRun
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+		return out
+	}
+	got := list(same, "k8s:c1:ns:uid2", "")
+	require.Len(t, got, 1)
+	assert.Equal(t, run, got[0].RunID)
+	assert.False(t, got[0].Detached)
+	assert.False(t, got[0].TakeoverAfter.IsZero())
+	assert.Empty(t, list(same, "k8s:c1:ns:uid2", "?kind=detached&limit=5"))
+
+	require.NoError(t, pg.UpsertAgent(ctx, "k8s:c1:ns:other", "h", "linux", "", nil, durableCaps, nil, nil))
+	require.NoError(t, pg.SetAgentTakeoverGroup(ctx, "k8s:c1:ns:other", "k8s:c1:ns:different"))
+	other := issueAgentAccessForTest(t, pg, "k8s:c1:ns:other", nil, nil)
+	assert.Empty(t, list(other, "k8s:c1:ns:other", ""), "another group sees nothing")
+
+	require.NoError(t, pg.UpsertAgent(ctx, "plain-9", "h", "linux", "", nil, nil, nil, nil))
+	plain := issueAgentAccessForTest(t, pg, "plain-9", nil, nil)
+	body := agentReq(t, s, plain, http.MethodGet, orphanedPath("plain-9", ""), nil).Body.String()
+	assert.JSONEq(t, `[]`, body, "an agent without a group gets an empty list")
+}
+
+func TestTakeover_EndpointRaceOneWinner(t *testing.T) {
+	s, pg := newTestServer(t)
+	run := claimDurable(t, s, pg, "dj")
+	ok, err := pg.MarkRunAwaitingTakeover(t.Context(), run)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ids := []string{"k8s:c1:ns:uidB", "k8s:c1:ns:uidC"}
+	tokens := map[string]string{}
+	for _, id := range ids {
+		tokens[id] = registerGroupAgent(t, pg, id)
+	}
+
+	codes := make([]int, len(ids))
+	bodies := make([]string, len(ids))
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			rec := agentReq(t, s, tokens[id], http.MethodPost, "/api/v1/agents/"+id+"/runs/"+run+"/takeover", nil)
+			codes[i], bodies[i] = rec.Code, rec.Body.String()
+		}()
+	}
+	wg.Wait()
+	assert.ElementsMatch(t, []int{http.StatusOK, http.StatusConflict}, codes)
+	for i := range ids {
+		if codes[i] == http.StatusOK {
+			var resp api.TakeoverResponse
+			require.NoError(t, json.Unmarshal([]byte(bodies[i]), &resp))
+			assert.Equal(t, api.TakeoverResponse{RunID: run, ClaimEpoch: 1}, resp)
+		} else {
+			assert.Contains(t, bodies[i], "run is not available for takeover")
+		}
+	}
+
+	// The previous owner is cut off after the takeover.
+	oldToken := issueAgentAccessForTest(t, pg, durableTestAgent, nil, nil)
+	rec := agentReq(t, s, oldToken, http.MethodPost, "/api/v1/agents/"+durableTestAgent+"/steps", api.StepReportRequest{RunID: run, StepIndex: 0, Status: "Running"})
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+}
+
+func TestRequeue_OwnerOnly(t *testing.T) {
+	s, pg := newTestServer(t)
+	run := claimDurable(t, s, pg, "dj")
+	other := issueAgentAccessForTest(t, pg, "k8s:c1:ns:uid2", nil, nil)
+	owner := issueAgentAccessForTest(t, pg, durableTestAgent, nil, nil)
+
+	rec := agentReq(t, s, other, http.MethodPost, "/api/v1/agents/k8s:c1:ns:uid2/runs/"+run+"/requeue", nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+
+	rec = agentReq(t, s, owner, http.MethodPost, "/api/v1/agents/"+durableTestAgent+"/runs/"+run+"/requeue", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"requeued":true}`, rec.Body.String())
+	got, err := pg.GetRun(t.Context(), run)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunQueued, got.Status)
+	_, entries, err := pg.GetRunJournal(t.Context(), run)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
 }

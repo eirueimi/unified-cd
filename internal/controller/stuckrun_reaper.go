@@ -20,7 +20,7 @@ const stuckRunReaperLockKey = int64(0x7374756B) // 'stuk'
 // never hangs forever on agent loss. Leader-elected via an advisory lock so only
 // one replica acts. Fails (never re-queues) — re-running partially-executed steps
 // could duplicate side effects. Returns immediately if st is nil.
-func RunStuckRunReaper(ctx context.Context, st store.Store, interval, staleAfter, grace time.Duration) {
+func RunStuckRunReaper(ctx context.Context, st store.Store, interval, staleAfter, grace, takeoverTimeout time.Duration) {
 	if st == nil {
 		return
 	}
@@ -39,7 +39,7 @@ func RunStuckRunReaper(ctx context.Context, st store.Store, interval, staleAfter
 		case <-ticker.C:
 		}
 		metrics.ObservePass("stuck_run_reaper", func() (int, int, error) {
-			return runStuckRunReaperOnce(ctx, st, staleAfter, grace, missingSince)
+			return runStuckRunReaperOnce(ctx, st, staleAfter, grace, takeoverTimeout, missingSince)
 		})
 	}
 }
@@ -73,7 +73,7 @@ func RunStuckRunReaper(ctx context.Context, st store.Store, interval, staleAfter
 // runStuckRunReaperOnce returns (runs reaped, per-run errors, pass error).
 // A rising reap rate means agents are dying; that is a fleet signal, and
 // until now it existed only as a log line.
-func runStuckRunReaperOnce(ctx context.Context, st store.Store, staleAfter, grace time.Duration, missingSince map[string]time.Time) (int, int, error) {
+func runStuckRunReaperOnce(ctx context.Context, st store.Store, staleAfter, grace, takeoverTimeout time.Duration, missingSince map[string]time.Time) (int, int, error) {
 	release, err := st.AcquireAdvisoryLock(ctx, stuckRunReaperLockKey)
 	if err != nil {
 		slog.Warn("stuck-run reaper lock", "error", err)
@@ -121,12 +121,17 @@ func runStuckRunReaperOnce(ctx context.Context, st store.Store, staleAfter, grac
 				continue // Not yet confirmed; re-check next sweep.
 			}
 		}
-		if err := failOrphanedRun(ctx, st, ref.ID); err != nil {
+		awaiting, err := orphanRun(ctx, st, ref.ID)
+		if err != nil {
 			slog.Error("stuck-run reaper: mark failed", "runId", ref.ID, "error", err)
 			errs++
 			continue
 		}
 		delete(missingSince, ref.ID)
+		if awaiting {
+			slog.Warn("stuck-run reaper: durable run awaits takeover (agent lost)", "runId", ref.ID)
+			continue
+		}
 		failed++
 		reason := "agent heartbeat stale"
 		if ref.AgentMissing {
@@ -134,10 +139,48 @@ func runStuckRunReaperOnce(ctx context.Context, st store.Store, staleAfter, grac
 		}
 		slog.Warn("stuck-run reaper: failed orphaned run (agent lost)", "runId", ref.ID, "reason", reason)
 	}
+
+	// Fail durable runs no agent of the group took over within the timeout.
+	expired, err := st.ListExpiredTakeovers(ctx, takeoverTimeout)
+	if err != nil {
+		slog.Error("stuck-run reaper: list expired takeovers", "error", err)
+		return failed, errs + 1, err
+	}
+	for _, id := range expired {
+		if _, err := st.AppendLog(ctx, id, -1, "stderr", time.Now().UTC(), takeoverExpiredReason); err != nil {
+			slog.Error("stuck-run reaper: append takeover-expired reason", "runId", id, "error", err)
+		}
+		if err := failOrphanedRun(ctx, st, id); err != nil {
+			slog.Error("stuck-run reaper: fail expired takeover", "runId", id, "error", err)
+			errs++
+			continue
+		}
+		failed++
+		slog.Warn("stuck-run reaper: failed durable run nobody took over", "runId", id)
+	}
 	if failed > 0 {
 		slog.Info("stuck-run reaper: failed orphaned runs", "count", failed)
 	}
 	return failed, errs, nil
+}
+
+// takeoverExpiredReason is the run-log line written when a durable run is
+// failed because no agent of its group took it over in time.
+const takeoverExpiredReason = "agent lost and no agent took the run over"
+
+// orphanRun handles a run whose executing agent is gone. A Running durable run
+// is flagged as awaiting takeover (awaiting true) and left Running with its
+// steps untouched, so another agent of the group can resume it; any other run
+// is failed via failOrphanedRun.
+func orphanRun(ctx context.Context, st store.Store, runID string) (awaiting bool, err error) {
+	awaiting, err = st.MarkRunAwaitingTakeover(ctx, runID)
+	if err != nil {
+		return false, err
+	}
+	if awaiting {
+		return true, nil
+	}
+	return false, failOrphanedRun(ctx, st, runID)
 }
 
 // failOrphanedRun marks a run Failed and cascade-cancels its call: descendants
