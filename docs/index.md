@@ -23,6 +23,7 @@ all durable state lives in PostgreSQL and an S3-compatible object store.
 
 - YAML-defined jobs with DAG step execution
 - Multi-platform agents (Linux, macOS, Windows, Kubernetes)
+- Durable runs on Kubernetes: a run survives the loss of the agent Pod (for example a Spot preemption)
 - Per-agent enrollment with independently revocable credentials
 - Secrets management with automatic log masking
 - Webhook and cron triggers

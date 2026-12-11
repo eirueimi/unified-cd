@@ -962,3 +962,51 @@ A run receives the credential's job token with 50 to 60 minutes left and does no
 **Fix**
 
 Split the work so that each run (or each child run started with `call:`) stays under 50 minutes after it fetches its secrets, or do the long work with a token that does not expire. Do not extend the run by retrying the same step: the same expired token is read from the run's environment.
+
+## Step failed: `its outputs cannot be re-evaluated after an agent takeover`
+
+**Symptom**
+
+A step that declares `outputs:` fails and the run log has a line like:
+
+```
+unified-cd: step "build": its outputs cannot be re-evaluated after an agent takeover because the step's output file in the pod is gone
+```
+
+or `... after an agent takeover: <error>`.
+
+**Cause**
+
+The agent that ran the step was lost before it had recorded the step's outputs,
+and the agent that took the run over has to read them again. For a
+[durable run](../operator-manual/kubernetes-integration.md#durable-runs-and-spot-nodes)
+it re-evaluates them from the step's stdout file in the job Pod
+(`/.ucd/steps/<execKey>/stdout`), using the secrets it fetches again, because no
+secret value is stored in the controller. The first message means that file is
+gone (the container's `/.ucd` volume was recreated, or the directory was removed
+by the step itself); the second means reading it failed.
+
+**Fix**
+
+Re-trigger the run. A step must not delete or move `/.ucd`. If the step's output
+reads a secret that was rotated during the takeover, later steps see the new
+value.
+
+## Step failed: `step start was interrupted before the command was launched`
+
+**Symptom**
+
+A step fails with `step start was interrupted before the command was launched`.
+
+**Cause**
+
+On a durable Kubernetes run, a step command starts once per attempt: the agent
+creates the step's directory in the job Pod and launches the command through the
+`ucd-sh` supervisor. The agent was lost between creating the directory and
+launching the command, so the taking agent cannot prove whether the command ran,
+and does not start it a second time (it could repeat a side effect).
+
+**Fix**
+
+Re-trigger the run, or add `retry:` to a step that is safe to repeat; a retry is
+a new attempt with its own directory.

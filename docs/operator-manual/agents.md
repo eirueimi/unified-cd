@@ -429,11 +429,13 @@ author:
 | `securitycontext` | Can honour a job's `securityContext` (`runAsUser`, `fsGroup`, ...) the way Kubernetes does | Standard agent, only when its startup probe passes (see [Job isolation notes](../reference/configuration.md#job-isolation-notes)). The controller adds it to every agent that advertises `pod`; the Kubernetes agent does not report it itself. |
 | `podtemplate` | Understands this release's pod schema: a named [PodTemplate](../user-guide/resources/pod-template.md)'s controller snapshot, and pod `volumes` with container `volumeMounts` | Standard agent, whenever a container runtime is detected, and the Kubernetes agent (always). A job that names a PodTemplate, or whose pod declares `volumes` or `volumeMounts`, is routed only to agents that advertise it, so an agent that predates the resource (and would drop those fields) never claims it. |
 | `hostcompat` | Drops the Kubernetes scheduling and sizing settings of a pod that sets [`podTemplate.hostCompatible`](../user-guide/resources/pod-template.md#running-a-kubernetes-shaped-template-on-a-host-agent) (and logs each one) | Standard agent, whenever a container runtime is detected. The controller adds it to every agent that advertises `pod`; the Kubernetes agent does not report it itself. A run needs it only when the job sets the flag and the flag changes the routing (the pod would be Kubernetes-only without it, including pods whose droppable keys are empty). |
+| `durable` | Journals its runs in the controller so that another agent of the same takeover group can take a run over when this agent is lost (see [Durable runs and Spot nodes](kubernetes-integration.md#durable-runs-and-spot-nodes)). It never routes jobs: it only marks the run durable at claim time. | Kubernetes agent, only when it has an `agentName` and `durableRuns` is not `false`. The standard agent never reports it. An older controller rejects the registration with `unknown capability: durable`, so upgrade the controller first. |
 
 The standard agent reports `["native"]`, or `["native", "container", "podtemplate", "hostcompat"]` once it
 detects a container runtime at startup, plus `securitycontext` when its startup
 probe shows that runtime honours a `securityContext`. The Kubernetes agent reports
-`["pod", "container", "podtemplate"]`.
+`["pod", "container", "podtemplate"]`, plus `durable` when durable runs are on (it has an
+`agentName` and `durableRuns` is not `false`).
 
 With `--disable-native`, or when the agent finds no native shell at startup, the
 standard agent leaves `native` out of that list (see
@@ -781,6 +783,13 @@ The sections above are host-agent-centric; the k8s-agent participates in the sam
 - It supports `call:` steps like the standard agent.
 - It runs job/scope steps as Pods and attaches an artifact sidecar
   (`unified-artifact`) for `uploadArtifact`/`downloadArtifact`/`cache` steps.
+- Its runs are **durable** by default: a run survives the loss of the agent Pod because another
+  agent of the same takeover group (cluster + namespace + `agentName`) takes it over. The
+  standard (host) agent has no such mechanism: when it is lost, the stuck-run reaper fails its
+  runs (see [Orphaned-Run Recovery](high-availability.md#orphaned-run-recovery)). Configure it with
+  the agent's `agentName` and `durableRuns` fields and the controller's `--takeover-timeout`
+  ([Configuration](../reference/configuration.md#k8s-agent-config-fields)); the behaviour and its
+  limits are in [Durable runs and Spot nodes](kubernetes-integration.md#durable-runs-and-spot-nodes).
 
 See [Kubernetes Integration Guide](kubernetes-integration.md) for full setup,
 sidecar, and pod-lifecycle details.

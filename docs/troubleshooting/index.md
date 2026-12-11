@@ -13,6 +13,8 @@ covers it.
 - [Job stays Queued: no agent declares volume](runs-and-scheduling.md#job-stays-queued-no-agent-declares-volume)
 - [Run stays Queued: the volume it mounts is below `minFreeDisk`](runs-and-scheduling.md#run-stays-queued-the-volume-it-mounts-is-below-minfreedisk)
 - [Run marked `Failed` with "agent lost"](runs-and-scheduling.md#run-marked-failed-with-agent-lost)
+- [Run failed with `agent lost and no agent took the run over`](runs-and-scheduling.md#run-failed-with-agent-lost-and-no-agent-took-the-run-over)
+- [Run failed with `k8s: the run's pod was lost while no agent was driving it`](runs-and-scheduling.md#run-failed-with-k8s-the-runs-pod-was-lost-while-no-agent-was-driving-it)
 - [Run marked `Failed` by heartbeat reconcile after a lost claim](runs-and-scheduling.md#run-marked-failed-by-heartbeat-reconcile-after-a-lost-claim)
 - [Approve/reject returns 409 `run is already terminal` or `approval window has expired`](runs-and-scheduling.md#approvereject-returns-409-run-is-already-terminal-or-approval-window-has-expired)
 
@@ -38,6 +40,8 @@ covers it.
 - [A securityContext job stays Queued: `container runtime cannot honour securityContext`](steps-and-execution.md#a-securitycontext-job-stays-queued-container-runtime-cannot-honour-securitycontext)
 - [Agent exits after an upgrade: `permanent error, giving up retry` with `status=400`](steps-and-execution.md#agent-exits-after-an-upgrade-permanent-error-giving-up-retry-with-status400)
 - [Run fails immediately on Kubernetes: `k8s: pod template policy: ...`](steps-and-execution.md#run-fails-immediately-on-kubernetes-k8s-pod-template-policy)
+- [Step failed: `its outputs cannot be re-evaluated after an agent takeover`](steps-and-execution.md#step-failed-its-outputs-cannot-be-re-evaluated-after-an-agent-takeover)
+- [Step failed: `step start was interrupted before the command was launched`](steps-and-execution.md#step-failed-step-start-was-interrupted-before-the-command-was-launched)
 
 **Artifacts and Storage**
 

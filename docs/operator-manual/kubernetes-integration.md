@@ -100,8 +100,9 @@ seam) — only the execution backend differs per agent. The remaining intentiona
 - **Drain window** — on shutdown (SIGTERM/rollout) the k8s agent stops claiming immediately
   but lets in-flight runs keep going, same as the standard agent's `--drain-timeout`; see
   [Resilience & concurrency](#resilience-concurrency) below. Any run still in flight when the
-  Pod is actually killed (drain window elapsed, or the process was force-killed) is recovered
-  by the startup reconcile / stuck-run reaper on the next agent start. On Kubernetes the Pod's
+  Pod is actually killed (drain window elapsed, or the process was force-killed) is taken over
+  by another agent of the same group when the run is [durable](#durable-runs-and-spot-nodes),
+  and otherwise failed by the startup reconcile / stuck-run reaper. On Kubernetes the Pod's
   `terminationGracePeriodSeconds` (chart value `agent.terminationGracePeriodSeconds`, default
   3600) is the effective cap on the drain: see
   [Upgrading without failing runs](#upgrading-without-failing-runs).
@@ -342,18 +343,128 @@ agent's own start-up polling (about 2 QPS per starting run). Step `exec` streams
 against it. The practical consequence is that a fleet of this agent can send up to that rate to the
 API server, so size `maxConcurrent` against your API server's capacity.
 
+### Durable runs and Spot nodes
+
+A run on the k8s-agent is **durable**: it continues when the agent Pod that drives it disappears
+without warning (Spot preemption, an OOM kill, loss of the agent's node, `kubectl delete pod
+--force`), as long as the **job Pod** is still alive. The agent journals every decision (matrix
+expansion, `if:` results, attempt starts and results, retry backoff, approvals, `call:` children,
+hook registrations, `finally:`) in the controller database, and runs each step command detached
+inside the job Pod with [`ucd-sh`](#ucd-shim-injection), so the command keeps running while no agent
+watches it. Another agent of the same **takeover group** then reads the journal, re-attaches to
+the running step and continues; steps that already finished are not executed again, and the run's
+status, step reports, outputs and logs are the same as if the agent had never been replaced.
+Durable runs are on by default; nothing in a Job changes.
+
+**What survives and what does not**
+
+| Event | Result |
+|---|---|
+| The agent Pod is lost (Spot preemption, OOM, node loss, force delete, rolling upgrade) while the job Pod lives | The run is taken over and continues. |
+| The job Pod is lost (node drain, node preemption, eviction, deleted by hand) | The run fails with `k8s: the run's pod was lost while no agent was driving it` if no agent was driving it at that moment; otherwise the running step fails as before. Durable runs do not protect the job Pod. |
+| The agent is lost before the job Pod is `Running` (volume-lock wait, Pod pending, image pull) | No step has run, so the run is **requeued** and claimed again from scratch (any partial claim Pod is deleted). |
+| No agent of the group takes the run over within the takeover timeout | The run fails with `agent lost and no agent took the run over`. |
+| The agent's identity is revoked while it still runs (its Pod object was deleted, so its ServiceAccount token stopped working: the API server answers `Unauthorized`) | The agent writes nothing more for its durable runs and leaves them for takeover; it does not fail them. |
+
+**Takeover group.** Only agents of the same configuration may take over each other's runs: the
+group is **cluster + namespace + `agentName`**. All replicas of one Deployment share it. Durable
+mode needs `agentName`: an agent without it does not advertise the `durable` capability and its
+runs behave as before (a lost agent fails them). The Helm chart sets `agentName:
+unified-cd-k8s-agent` by default. Two agents in one namespace with different `agentName`
+values never take over each other's runs.
+
+**Configuration.**
+
+| Setting | Where | Default |
+|---|---|---|
+| `durableRuns` / `UNIFIED_K8S_DURABLE_RUNS` | k8s-agent config | `true` when `agentName` is set; `false` turns durable runs off |
+| `--takeover-timeout` / `UNIFIED_TAKEOVER_TIMEOUT` | controller | `10m` |
+
+The takeover timeout is the longest a lost run may wait for an agent to take it over. Size it
+above the time your agents need to come back (a node-pool scale-up on Spot can take minutes), and
+keep at least one agent of the group running; the failure otherwise is the one in the table above.
+A run claimed while `durableRuns` is off, or claimed before the upgrade to a release with durable
+runs, is not durable and fails when its agent is lost, as before.
+
+**Timing.** A takeover normally starts about 2 minutes after the loss: the controller treats the
+agent as lost when its heartbeat is 90 s stale, the stuck-run reaper sweeps every 30 s, and a
+durable agent polls for orphaned runs every 10 s (its claim long poll is 10 s instead of 30 s so
+the loop returns in time). A takeover needs a free `maxConcurrent` slot on the taking agent. A
+SIGTERM drain (a rolling upgrade) is unchanged: the agent still finishes in-flight runs within its
+grace period, and a shorter grace period now only means more takeovers.
+
+**Spot guidance (long jobs).** To run the agent on Spot nodes while jobs contain steps of many
+hours:
+
+- Run at least two agent replicas (the chart default) and keep the job Pods on regular
+  (on-demand) nodes: job Pods are created from the job's `podTemplate`, so give them a
+  `nodeSelector` or affinity for on-demand nodes, and schedule the agent Deployment (`agent.tolerations`,
+  `agent.nodeSelector`) on Spot. If the job Pod is preempted, the run fails.
+- Leave `agentName` set (the chart does it) and `durableRuns` on.
+- Keep the takeover timeout above your worst-case replacement time (default 10 minutes).
+- A single `post:` hook, a `finally:` block, retry backoff, an approval wait or a `call:` child
+  that is in progress when the agent is lost all continue after takeover.
+
+**Behaviour to know**
+
+- Secrets are fetched again by the taking agent. If a secret value changed in between, later
+  steps see the new value. A step's outputs are re-evaluated from the step's stdout file in the
+  Pod with the re-fetched secrets, so no secret value is stored in the journal; if that file is
+  gone the step fails with `its outputs cannot be re-evaluated after an agent takeover`.
+- `{{ .Agent.ID }}` and `UNIFIED_AGENT_*` name the new agent for the steps that run after a
+  takeover.
+- A step whose start was cut off before the command was launched fails with `step start was
+  interrupted before the command was launched`; the journal cannot prove whether the command
+  ran, so it is never started a second time.
+- Step output read from the Pod is neither lost nor duplicated (offset-based). Lines the agent
+  writes itself (retry separators, notes) can repeat once if the agent was lost in the middle of
+  the decision that wrote them. Sidecar logs are best effort: they resume from the last stored
+  sidecar log time (truncated to the second) and can repeat up to one second of lines, or lose a
+  line that was still buffered in the lost agent.
+- Delivery is at least once in two places: a terminal step report can be sent twice for
+  concurrent `matrix` or `parallel` members, and a `Running` report can be missing for a step
+  that started just before the loss. Run status and outputs are unaffected.
+- When a run is **cancelled**, the controller finalizes it at once and deletes its journal, so
+  the cleanup that follows (`finally:`, `post:` drain) is not durable: if the agent is lost
+  during it, that cleanup stops.
+- `spec.concurrency` locks stay held by the run across the takeover; PVC volume locks are
+  released and re-taken by the new agent.
+- The step supervisor needs the job container to reap its children. `ucd-sh pause` does this
+  when it is PID 1 (the default keep-alive). If you replace PID 1 with something that does not
+  reap, a killed supervisor stays a zombie, is not detected as `died`, and the agent keeps
+  waiting for the step for up to its 10-minute stall budget before failing it.
+
+Troubleshooting: [agent lost and no agent took the run over](../troubleshooting/runs-and-scheduling.md#run-failed-with-agent-lost-and-no-agent-took-the-run-over),
+[outputs cannot be re-evaluated](../troubleshooting/steps-and-execution.md#step-failed-its-outputs-cannot-be-re-evaluated-after-an-agent-takeover).
+
 ### Upgrading without failing runs
 
 A `helm upgrade` that changes the agent image or config replaces the agent Pods. Kubernetes
 sends SIGTERM, the agent [drains](#resilience-concurrency), and Kubernetes SIGKILLs the Pod
-when its `terminationGracePeriodSeconds` ends, whatever `drainTimeout` says. A step still
-running at that moment is lost: heartbeats stop and the stuck-run reaper fails the run.
+when its `terminationGracePeriodSeconds` ends, whatever `drainTimeout` says.
 
+For a [durable run](#durable-runs-and-spot-nodes) that is not a failure: the new (or another)
+agent of the group takes the run over about 2 minutes after the old Pod stops heartbeating, and the
+step keeps running in the job Pod meanwhile. The grace period then only decides how many runs are
+taken over instead of finished in place. For a run that is **not durable** (the agent has no
+`agentName`, `durableRuns: false`, or the run was claimed before the upgrade), a step still
+running when the Pod is killed is lost: heartbeats stop and the stuck-run reaper fails the run.
+The advice below keeps that from happening.
+
+- **Upgrade order.** Upgrade the controller first. An agent that advertises the `durable`
+  capability is rejected by an older controller at registration with `unknown capability:
+  durable`, so a mixed rollout where the agent comes first leaves the agent unable to register.
+  Roll the controller out and wait for it to be ready before the agents run the new version.
+  The refused agent exits and Kubernetes restarts it until the controller is upgraded, so a
+  wrong order delays the agents but breaks no running run. You can also set
+  `agent.config.durableRuns: false` for the interim.
+  Runs claimed before the agent upgrade stay non-durable until they finish.
 - The chart sets `agent.terminationGracePeriodSeconds` to **3600** (1 hour). Without it
   Kubernetes would use its default of 30 seconds. Set it above your longest step plus
   cleanup; the cleanup windows alone can take up to 5 × `finallyTimeout` (50 minutes at the
   default). If you do not use the chart, set `terminationGracePeriodSeconds` on the agent
-  Deployment yourself.
+  Deployment yourself. This matters for non-durable and host agents; durable runs are
+  protected without it.
 - A larger value costs time, not capacity: the old Pod lingers for up to that long after a
   rollout. The agent Deployment uses the Kubernetes default `RollingUpdate` strategy
   (`maxSurge` and `maxUnavailable` 25%). Surge rounds up and unavailable rounds down, so even
@@ -364,8 +475,8 @@ running at that moment is lost: heartbeats stop and the stuck-run reaper fails t
   and the Pod is killed without a clean exit. The chart does not check this because
   `drainTimeout` lives in the free-form `agent.config`.
 - This protects only the agent Pod. A node drain or a Kubernetes upgrade also evicts the job
-  Pods themselves, and the runs in them fail; the grace period does not prevent that. Drain
-  nodes that run job Pods when no long runs are active, or accept a retry.
+  Pods themselves, and the runs in them fail, durable or not. Drain nodes that run job Pods
+  when no long runs are active, or accept a retry.
 
 ---
 
@@ -872,6 +983,12 @@ Every Pod this agent builds — job Pods, scope Pods (from a `uses:`-level
   `ucd-shim` is **prepended** ahead of them — the shim must be on disk
   before any user init container (or any regular container) that might also
   need it.
+- Step directories: every step command runs detached and writes its raw stdout, stderr and exit
+  code under `/.ucd/steps/<execKey>/`. `/.ucd/steps` is created world-writable with the sticky
+  bit so a step running as any user can create its own directory, which is mode `0700` (other
+  users in the Pod cannot read it). The files hold the **raw, unmasked** output (masking happens in
+  the agent before logs are sent), live on the Pod's `emptyDir`, and are deleted with the Pod.
+  Scope Pods have their own `/.ucd`. See [Durable runs and Spot nodes](#durable-runs-and-spot-nodes).
 - `shimImage` is configurable for air-gapped registries that mirror the
   k8s-agent image under a different name/tag, **and to pin the shim** — see
   below.
@@ -963,6 +1080,10 @@ keep-alive rather than being left uninjected. `ucd-sh pause` blocks until
 SIGTERM/SIGINT, reaps zombie children while running as PID 1, and needs no
 `sleep` binary in the image — the `scratch`/distroless keep-alive case that
 `sleep infinity` could never satisfy.
+
+The zombie reaping also matters for [durable runs](#durable-runs-and-spot-nodes): the step
+supervisor is a child of the container's PID 1, and a supervisor that was killed is only seen as
+dead once PID 1 has reaped it.
 
 ### podTemplate container validation
 

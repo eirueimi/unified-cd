@@ -304,6 +304,38 @@ would also kill running steps and follow-mode log reads.
 **Bound at the call sites instead.** This reasoning is recorded at the code so
 nobody "fixes" it.
 
+### Durable-run ownership is never cached
+
+The controller's `claimed_by` cache (`agentRunGuard`) assumes a run's owner never changes. A
+takeover changes it, so a durable run is never put in the cache.
+
+*What would break:* a stale entry keeps answering "owned" for the previous agent, so a zombie
+agent (paused, then resumed after a takeover) would pass the owner guard and could write to the
+run next to the agent that now drives it. Never cache anything derived from `claimed_by` of a
+run whose `durable` flag is set; read it from the database.
+
+### A durable step command starts once per exec key
+
+`ucd-sh exec-detached` creates `/.ucd/steps/<execKey>` and launches the command only if that
+directory did not exist. The exec key is derived from the journaled run, step, variant and
+attempt, so a retry of the start (after a lost stream, or by a takeover agent) is a no-op.
+
+*What this rules out:* starting the command a second time to "recover" a start whose outcome is
+unknown. If the directory exists but the command was never launched, the attempt fails with
+`step start was interrupted before the command was launched`; a new attempt gets a new key.
+Anything that runs a user command in a job or scope Pod must go through this path.
+
+### Nothing is journaled after the agent's own lifecycle ends
+
+When the agent's drain timeout or shutdown cancels its run context, or its identity is revoked
+(`Unauthorized`), the run's journal handle is stopped (`Journal.Stopped()`): the agent writes no
+failure, no step result and no cleanup for its durable runs, and the teardown that would delete
+the job Pod, release the pool slot or release volume locks is skipped.
+
+*What would break:* a dying agent that reports "step failed" or deletes the Pod turns a run that
+a successor could have continued into a failed run. Every new code path that reports a result
+or tears something down for a durable run must check `j.Stopped()` first.
+
 ### `envFrom.secretRef` cannot cross namespaces, and is snapshotted
 
 A Secret consumed through `envFrom` is read once at container creation and

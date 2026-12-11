@@ -14,7 +14,7 @@ An open-source CI/CD tool (Jenkins alternative) written in Go.
 
 **GitHub:** https://github.com/eirueimi/unified-cd
 
-**Key features:** YAML-defined jobs · DAG step execution · Multi-platform agents (Linux, macOS, Windows, Kubernetes) · Ephemeral workspaces with controller-declared named volumes (`AgentVolume`) for data that must survive between runs · Named pod templates (`PodTemplate`) declared once on the controller and used by both host and Kubernetes agents · Secrets management · Webhook and cron triggers · High availability · Web UI (English and Japanese) · OIDC SSO with fine-grained, per-folder permissions · Internal accounts (human and service accounts, one-time initial admin token, bounded PAT lifetimes, offline admin recovery) · Run metadata (run link, status, failures, attempt) exposed to steps as `UNIFIED_RUN_*` env vars and `.Run` templates · Job-defined Prometheus metrics (`metrics:` counters, gauges and histograms served as `unifiedcd_job_*`)
+**Key features:** YAML-defined jobs · DAG step execution · Multi-platform agents (Linux, macOS, Windows, Kubernetes) · Ephemeral workspaces with controller-declared named volumes (`AgentVolume`) for data that must survive between runs · Named pod templates (`PodTemplate`) declared once on the controller and used by both host and Kubernetes agents · Secrets management · Webhook and cron triggers · High availability · Durable runs on Kubernetes (a run survives the loss of the agent Pod, for example a Spot preemption, because another agent takes it over) · Web UI (English and Japanese) · OIDC SSO with fine-grained, per-folder permissions · Internal accounts (human and service accounts, one-time initial admin token, bounded PAT lifetimes, offline admin recovery) · Run metadata (run link, status, failures, attempt) exposed to steps as `UNIFIED_RUN_*` env vars and `.Run` templates · Job-defined Prometheus metrics (`metrics:` counters, gauges and histograms served as `unifiedcd_job_*`)
 
 ---
 
@@ -160,7 +160,7 @@ make test-short  # skip integration tests
 
 - **Controller** — stateless HTTP server; schedules and dispatches jobs; manages all resources
 - **Agent** — connects to controller via long-polling; executes job steps in a per-run workspace that is empty when the run starts and discarded when it ends (data that must survive between runs lives on a named volume that an operator declares on the controller (`kind: AgentVolume`) and the job mounts with `spec.volumes`). Jobs are isolated by default: each claim runs inside a container ("claim pod": a pause container + `podTemplate` sidecars sharing one network namespace), the same model as the k8s-agent's real Pod. Jobs that need the host itself opt out with `spec.native: true` — see [Job Isolation](https://eirueimi.github.io/unified-cd/user-guide/writing-jobs/isolation-and-containers/#job-isolation-native-and-the-claim-pod).
-- **k8s-agent** — Kubernetes-native agent; creates a Pod per job and exec's steps inside it
+- **k8s-agent** — Kubernetes-native agent; creates a Pod per job and exec's steps inside it. Its runs are durable: if the agent Pod is lost, another agent of the same group takes the run over and the step keeps running
 - **CLI** — `unified-cli` — apply YAML, trigger runs, stream logs, manage secrets and tokens
 
 See the [Core Concepts guide](https://eirueimi.github.io/unified-cd/getting-started/concepts/) for the full architecture diagram.
