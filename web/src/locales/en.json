@@ -4,7 +4,33 @@
     "save": "Save",
     "cancel": "Cancel",
     "delete": "Delete",
-    "none": "None"
+    "none": "None",
+    "name": "Name",
+    "status": "Status",
+    "created": "Created",
+    "updated": "Updated",
+    "lastSeen": "Last seen",
+    "job": "Job",
+    "online": "Online",
+    "offline": "Offline",
+    "ready": "Ready",
+    "notReady": "Not ready",
+    "mode": "Mode",
+    "size": "Size",
+    "labels": "Labels",
+    "volume": "Volume",
+    "volumes": "Volumes",
+    "state": "State",
+    "used": "Used",
+    "diskFree": "Disk free",
+    "measured": "Measured",
+    "agent": "Agent",
+    "agents": "Agents",
+    "hostname": "Hostname",
+    "os": "OS",
+    "yaml": "YAML",
+    "copy": "Copy",
+    "close": "Close"
   },
   "app": {
     "brand": "unified-cd",
@@ -53,5 +79,143 @@
     "minutesAgo": "{count}m ago",
     "hoursAgo": "{count}h ago",
     "daysAgo": "{count}d ago"
+  },
+  "schedules": {
+    "title": "Schedules",
+    "empty": "No schedules yet.",
+    "cron": "Cron",
+    "lastFired": "Last fired"
+  },
+  "secrets": {
+    "title": "Secrets",
+    "empty": "No secrets yet.",
+    "scope": "Scope",
+    "scopeRef": "Scope ref"
+  },
+  "runYaml": {
+    "back": "← Run Detail",
+    "title": "Run YAML",
+    "logs": "Logs"
+  },
+  "jobYaml": {
+    "back": "← Jobs",
+    "history": "History",
+    "run": "▶ Run"
+  },
+  "webhooks": {
+    "title": "Webhooks",
+    "empty": "No webhooks yet.",
+    "triggerJob": "Trigger job",
+    "auth": "Auth",
+    "endpoint": "Endpoint",
+    "authNone": "none",
+    "copy": "copy"
+  },
+  "agentMonitor": {
+    "title": "Agent Monitor",
+    "refresh": "(refreshes every 10s)",
+    "empty": "No agents registered yet.",
+    "id": "ID"
+  },
+  "gitCredentials": {
+    "title": "GitCredentials",
+    "empty": "No git credentials yet.",
+    "host": "Host",
+    "type": "Type",
+    "secretRef": "Secret ref",
+    "controllerUse": "Controller use",
+    "jobAccess": "Job access",
+    "appId": "App ID {id}",
+    "yes": "yes",
+    "no": "no",
+    "folders": "folders: {list}",
+    "repositories": "repositories: {list}",
+    "accessNone": "none"
+  },
+  "podTemplates": {
+    "title": "Pod templates",
+    "empty": "No pod templates. Apply one with unified-cli apply -f podtemplate.yaml.",
+    "class": "Class",
+    "containers": "Containers",
+    "serviceAccount": "Service account",
+    "kubernetesOnly": "Kubernetes-only",
+    "portable": "Portable"
+  },
+  "appSources": {
+    "title": "AppSources",
+    "empty": "No app sources yet.",
+    "repo": "Repo",
+    "ref": "Ref",
+    "path": "Path",
+    "lastSynced": "Last synced",
+    "commit": "Commit",
+    "syncing": "Syncing…",
+    "synced": "Synced",
+    "sync": "↺ Sync",
+    "syncFailed": "sync failed",
+    "syncTimeout": "sync did not complete in time (timed out). Check the controller logs."
+  },
+  "accounts": {
+    "title": "Accounts",
+    "empty": "No accounts.",
+    "kind": "Kind",
+    "tokens": "Tokens",
+    "active": "Active",
+    "disabled": "Disabled",
+    "enable": "Enable",
+    "disable": "Disable",
+    "deleteLabel": "Delete {name}",
+    "confirmDelete": "Delete the account {name}?\n\nIts PATs and sessions are deleted with it. A deleted account is not blocked: the person can sign in again as a new account. To keep someone out, keep the account disabled instead."
+  },
+  "volumes": {
+    "title": "Volumes",
+    "empty": "No volumes declared yet.",
+    "selector": "Selector",
+    "reclaim": "Reclaim",
+    "totalUsed": "Total used",
+    "largest": "Largest",
+    "agentsError": "Could not load agents: {error}",
+    "measuredOf": "({measured} of {asked} measured)",
+    "toggleAgents": "Toggle agents for {name}",
+    "noneAsked": "No agent has been asked to provision this volume."
+  },
+  "tokenList": {
+    "title": "Personal Access Tokens",
+    "issued": "Token issued",
+    "shownOnce": "This token will only be shown once. Copy it now.",
+    "issueNew": "Issue New Token",
+    "namePlaceholder": "Name (e.g. ci-deploy)",
+    "expiryPlaceholder": "Expiry (e.g. 24h, 720h), optional",
+    "accountPlaceholder": "Account (service account name), default: yourself",
+    "roleTitle": "Cannot exceed your own role; choose permissions instead for a narrower token",
+    "roleDefault": "Role (default: yourself)",
+    "issue": "Issue",
+    "limitPerms": "Or limit to specific permissions (replaces the role)",
+    "enterName": "Please enter a name",
+    "confirmDelete": "Delete this token?",
+    "empty": "No tokens.",
+    "allTokens": "All tokens",
+    "yourTokens": "Your tokens",
+    "account": "Account",
+    "owner": "Owner",
+    "role": "Role",
+    "expires": "Expires",
+    "noExpiry": "No expiry"
+  },
+  "agentDetail": {
+    "back": "← Agents",
+    "removed": "This agent has been removed.",
+    "version": "Version",
+    "environment": "Environment",
+    "key": "Key",
+    "value": "Value",
+    "recentRuns": "Recent Runs",
+    "runId": "Run ID",
+    "noRuns": "No runs yet.",
+    "overSize": "Used exceeds the declared size"
+  },
+  "authz": {
+    "requires": "requires {permission}",
+    "requiresOn": "requires {permission} on {job}"
   }
 }

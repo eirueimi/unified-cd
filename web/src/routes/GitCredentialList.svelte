@@ -3,7 +3,7 @@
   import AuthSetup from '../components/AuthSetup.svelte';
   import { apiFetch } from '../lib/api.js';
   import { fmtTime } from '../lib/utils.js';
-  import { locale } from '../lib/i18n.js';
+  import { locale, t } from '../lib/i18n.js';
 
   let creds = [], loading = true, error = '';
 
@@ -18,14 +18,14 @@
 
 <div class="container">
   <AuthSetup />
-  <h1>GitCredentials</h1>
-  {#if loading}<div class="loading">Loading...</div>
+  <h1>{$t('gitCredentials.title')}</h1>
+  {#if loading}<div class="loading">{$t('common.loading')}</div>
   {:else if error}<div class="error">{error}</div>
-  {:else if !creds.length}<div class="empty">No git credentials yet.</div>
+  {:else if !creds.length}<div class="empty">{$t('gitCredentials.empty')}</div>
   {:else}
   <table>
     <thead>
-      <tr><th>Name</th><th>Host</th><th>Type</th><th>Secret ref</th><th>Controller use</th><th>Job access</th><th>Created</th></tr>
+      <tr><th>{$t('common.name')}</th><th>{$t('gitCredentials.host')}</th><th>{$t('gitCredentials.type')}</th><th>{$t('gitCredentials.secretRef')}</th><th>{$t('gitCredentials.controllerUse')}</th><th>{$t('gitCredentials.jobAccess')}</th><th>{$t('common.created')}</th></tr>
     </thead>
     <tbody>
       {#each creds as c (c.id)}
@@ -35,17 +35,17 @@
           <td>
             <span class="badge badge-success">{c.credType}</span>
             {#if c.credType === 'githubApp' && c.githubApp}
-              <div class="meta">App ID {c.githubApp.appId}</div>
+              <div class="meta">{$t('gitCredentials.appId', { id: c.githubApp.appId })}</div>
             {/if}
           </td>
           <td class="meta">{c.secretRef}</td>
-          <td class="meta">{c.controllerUse ? 'yes' : 'no'}</td>
+          <td class="meta">{c.controllerUse ? $t('gitCredentials.yes') : $t('gitCredentials.no')}</td>
           <td class="meta">
             {#if c.jobAccess}
-              <div>folders: {(c.jobAccess.folders || []).join(', ')}</div>
-              <div>repositories: {(c.jobAccess.repositories || []).join(', ')}</div>
+              <div>{$t('gitCredentials.folders', { list: (c.jobAccess.folders || []).join(', ') })}</div>
+              <div>{$t('gitCredentials.repositories', { list: (c.jobAccess.repositories || []).join(', ') })}</div>
             {:else}
-              none
+              {$t('gitCredentials.accessNone')}
             {/if}
           </td>
           <td class="meta">{fmtTime(c.createdAt, $locale)}</td>

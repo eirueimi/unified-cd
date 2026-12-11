@@ -1,3 +1,5 @@
+import { translate } from './i18n.js';
+
 // Client-side mirror of internal/authz Grants.Can. The decision rule is shared
 // with the server through authz-cases.json, which both test suites read; the
 // server remains the authority and this only decides what to show enabled.
@@ -43,5 +45,7 @@ export function allows(grants, permission, jobName) {
 
 // requiresText is the tooltip for a control disabled by allows().
 export function requiresText(permission, jobName) {
-  return jobName === undefined ? `requires ${permission}` : `requires ${permission} on ${jobName}`;
+  return jobName === undefined
+    ? translate('authz.requires', { permission })
+    : translate('authz.requiresOn', { permission, job: jobName });
 }

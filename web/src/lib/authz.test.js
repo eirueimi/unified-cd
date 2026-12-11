@@ -30,3 +30,13 @@ it('requiresText', () => {
   expect(requiresText('run.approve', 'team-a/prod/deploy')).toBe('requires run.approve on team-a/prod/deploy');
   expect(requiresText('secret.write')).toBe('requires secret.write');
 });
+
+it('requiresText keeps the permission and job name verbatim in ja', async () => {
+  const { locale } = await import('./i18n.js');
+  locale.set('ja');
+  const text = requiresText('run.trigger', 'a/b');
+  expect(text).toContain('run.trigger');
+  expect(text).toContain('a/b');
+  expect(text).not.toBe('requires run.trigger on a/b');
+  expect(requiresText('secret.write')).toContain('secret.write');
+});

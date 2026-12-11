@@ -4,7 +4,33 @@
     "save": "保存",
     "cancel": "キャンセル",
     "delete": "削除",
-    "none": "なし"
+    "none": "なし",
+    "name": "名前",
+    "status": "状態",
+    "created": "作成日時",
+    "updated": "更新日時",
+    "lastSeen": "最終確認",
+    "job": "ジョブ",
+    "online": "オンライン",
+    "offline": "オフライン",
+    "ready": "準備完了",
+    "notReady": "未準備",
+    "mode": "モード",
+    "size": "サイズ",
+    "labels": "ラベル",
+    "volume": "ボリューム",
+    "volumes": "ボリューム",
+    "state": "状態",
+    "used": "使用量",
+    "diskFree": "ディスク空き",
+    "measured": "計測時刻",
+    "agent": "エージェント",
+    "agents": "エージェント",
+    "hostname": "ホスト名",
+    "os": "OS",
+    "yaml": "YAML",
+    "copy": "コピー",
+    "close": "閉じる"
   },
   "app": {
     "brand": "unified-cd",
@@ -53,5 +79,143 @@
     "minutesAgo": "{count}分前",
     "hoursAgo": "{count}時間前",
     "daysAgo": "{count}日前"
+  },
+  "schedules": {
+    "title": "スケジュール",
+    "empty": "スケジュールはまだありません。",
+    "cron": "Cron",
+    "lastFired": "前回起動"
+  },
+  "secrets": {
+    "title": "シークレット",
+    "empty": "シークレットはまだありません。",
+    "scope": "スコープ",
+    "scopeRef": "スコープ参照"
+  },
+  "runYaml": {
+    "back": "← 実行の詳細",
+    "title": "実行YAML",
+    "logs": "ログ"
+  },
+  "jobYaml": {
+    "back": "← ジョブ",
+    "history": "履歴",
+    "run": "▶ 実行"
+  },
+  "webhooks": {
+    "title": "Webhook",
+    "empty": "Webhookはまだありません。",
+    "triggerJob": "起動するジョブ",
+    "auth": "認証",
+    "endpoint": "エンドポイント",
+    "authNone": "なし",
+    "copy": "コピー"
+  },
+  "agentMonitor": {
+    "title": "エージェントモニター",
+    "refresh": "(10秒ごとに更新)",
+    "empty": "エージェントはまだ登録されていません。",
+    "id": "ID"
+  },
+  "gitCredentials": {
+    "title": "Git認証情報",
+    "empty": "Git認証情報はまだありません。",
+    "host": "ホスト",
+    "type": "種類",
+    "secretRef": "シークレット参照",
+    "controllerUse": "コントローラーでの使用",
+    "jobAccess": "ジョブのアクセス",
+    "appId": "アプリID {id}",
+    "yes": "はい",
+    "no": "いいえ",
+    "folders": "フォルダー: {list}",
+    "repositories": "リポジトリ: {list}",
+    "accessNone": "なし"
+  },
+  "podTemplates": {
+    "title": "Podテンプレート",
+    "empty": "Podテンプレートはありません。unified-cli apply -f podtemplate.yaml で適用できます。",
+    "class": "区分",
+    "containers": "コンテナー",
+    "serviceAccount": "サービスアカウント",
+    "kubernetesOnly": "Kubernetes専用",
+    "portable": "ポータブル"
+  },
+  "appSources": {
+    "title": "アプリソース",
+    "empty": "アプリソースはまだありません。",
+    "repo": "リポジトリ",
+    "ref": "リビジョン",
+    "path": "パス",
+    "lastSynced": "最終同期",
+    "commit": "コミット",
+    "syncing": "同期中…",
+    "synced": "同期済み",
+    "sync": "↺ 同期",
+    "syncFailed": "同期に失敗しました",
+    "syncTimeout": "同期が時間内に完了しませんでした(タイムアウト)。コントローラーのログを確認してください。"
+  },
+  "accounts": {
+    "title": "アカウント",
+    "empty": "アカウントはありません。",
+    "kind": "種別",
+    "tokens": "トークン",
+    "active": "有効",
+    "disabled": "無効",
+    "enable": "有効化",
+    "disable": "無効化",
+    "deleteLabel": "{name}を削除",
+    "confirmDelete": "アカウント {name} を削除しますか?\n\nこのアカウントのPATとセッションも一緒に削除されます。削除したアカウントはブロックされません。本人は新しいアカウントとして再度サインインできます。アクセスを止めたい場合は、削除せずにアカウントを無効のままにしてください。"
+  },
+  "volumes": {
+    "title": "ボリューム",
+    "empty": "宣言されたボリュームはまだありません。",
+    "selector": "セレクター",
+    "reclaim": "回収",
+    "totalUsed": "合計使用量",
+    "largest": "最大",
+    "agentsError": "エージェントを読み込めませんでした: {error}",
+    "measuredOf": "({asked}件中{measured}件を計測済み)",
+    "toggleAgents": "{name} のエージェントを開閉",
+    "noneAsked": "このボリュームのプロビジョニングを依頼されたエージェントはありません。"
+  },
+  "tokenList": {
+    "title": "個人アクセストークン",
+    "issued": "トークンを発行しました",
+    "shownOnce": "このトークンは一度しか表示されません。今すぐコピーしてください。",
+    "issueNew": "新しいトークンを発行",
+    "namePlaceholder": "名前(例: ci-deploy)",
+    "expiryPlaceholder": "有効期限(例: 24h, 720h)、省略可",
+    "accountPlaceholder": "アカウント(サービスアカウント名)、既定は自分自身",
+    "roleTitle": "自分のロールを超えることはできません。より狭いトークンにするには、代わりに権限を選択してください",
+    "roleDefault": "ロール(既定は自分自身)",
+    "issue": "発行",
+    "limitPerms": "または特定の権限に限定(ロールの代わりになります)",
+    "enterName": "名前を入力してください",
+    "confirmDelete": "このトークンを削除しますか?",
+    "empty": "トークンはありません。",
+    "allTokens": "すべてのトークン",
+    "yourTokens": "自分のトークン",
+    "account": "アカウント",
+    "owner": "所有者",
+    "role": "ロール",
+    "expires": "有効期限",
+    "noExpiry": "無期限"
+  },
+  "agentDetail": {
+    "back": "← エージェント",
+    "removed": "このエージェントは削除されました。",
+    "version": "バージョン",
+    "environment": "環境変数",
+    "key": "キー",
+    "value": "値",
+    "recentRuns": "最近の実行",
+    "runId": "実行ID",
+    "noRuns": "実行はまだありません。",
+    "overSize": "使用量が宣言サイズを超えています"
+  },
+  "authz": {
+    "requires": "{permission} が必要です",
+    "requiresOn": "{job} に対する {permission} が必要です"
   }
 }

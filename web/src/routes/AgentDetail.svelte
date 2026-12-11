@@ -3,7 +3,7 @@
   import { apiFetch, grants } from '../lib/api.js';
   import { allows } from '../lib/authz.js';
   import { statusBadge, statusLabel, fmtRelative } from '../lib/utils.js';
-  import { locale } from '../lib/i18n.js';
+  import { locale, t } from '../lib/i18n.js';
   import { fmtBytes, isOnline, isK8sAgent, volumeRows } from '../lib/volumes.js';
 
   export let params;
@@ -56,30 +56,30 @@
 <div class="container">
   <AuthSetup />
   <div style="display:flex;align-items:center;gap:1rem;margin-bottom:1rem">
-    <a href="#/agents">← Agents</a>
+    <a href="#/agents">{$t('agentDetail.back')}</a>
     <h1>{agentId}</h1>
     {#if agent}
       <span class={isOnline(agent.lastSeenAt) ? 'badge badge-success' : 'badge badge-failed'}>
-        {isOnline(agent.lastSeenAt) ? 'Online' : 'Offline'}
+        {isOnline(agent.lastSeenAt) ? $t('common.online') : $t('common.offline')}
       </span>
     {/if}
   </div>
 
-  {#if loading}<div class="loading">Loading...</div>
+  {#if loading}<div class="loading">{$t('common.loading')}</div>
   {:else if error}<div class="error">{error}</div>
-  {:else if !agent}<div class="empty">This agent has been removed.</div>
+  {:else if !agent}<div class="empty">{$t('agentDetail.removed')}</div>
   {:else}
 
   <div class="card grid-2" style="margin-bottom:1rem">
-    <div><div class="meta">Hostname</div><div style="font-family:monospace;font-size:0.85rem">{agent.hostname}</div></div>
-    <div><div class="meta">OS</div><div>{agent.os}</div></div>
-    <div><div class="meta">Version</div><div style="font-family:monospace;font-size:0.85rem">{agent.version || '—'}</div></div>
-    <div><div class="meta">Last seen</div><div>{fmtRelative(agent.lastSeenAt, $locale)}</div></div>
+    <div><div class="meta">{$t('common.hostname')}</div><div style="font-family:monospace;font-size:0.85rem">{agent.hostname}</div></div>
+    <div><div class="meta">{$t('common.os')}</div><div>{agent.os}</div></div>
+    <div><div class="meta">{$t('agentDetail.version')}</div><div style="font-family:monospace;font-size:0.85rem">{agent.version || '—'}</div></div>
+    <div><div class="meta">{$t('common.lastSeen')}</div><div>{fmtRelative(agent.lastSeenAt, $locale)}</div></div>
   </div>
 
   {#if (agent.labels || []).length > 0}
   <div class="card" style="margin-bottom:1rem">
-    <div class="meta" style="margin-bottom:0.5rem">Labels</div>
+    <div class="meta" style="margin-bottom:0.5rem">{$t('common.labels')}</div>
     <div style="display:flex;flex-wrap:wrap;gap:0.4rem">
       {#each agent.labels as label}
         <span style="background:var(--bg-elev);border:1px solid var(--border);padding:0.15rem 0.6rem;border-radius:1rem;font-size:0.8rem;font-family:monospace">{label}</span>
@@ -90,24 +90,24 @@
 
   {#if rows.length > 0}
   <div class="card" style="margin-bottom:1rem">
-    <div class="meta" style="margin-bottom:0.5rem">Volumes</div>
+    <div class="meta" style="margin-bottom:0.5rem">{$t('common.volumes')}</div>
     <table class="cards">
-      <thead><tr><th>Volume</th><th>Mode</th><th>State</th><th>Used</th><th>Size</th><th>Disk free</th><th>Measured</th></tr></thead>
+      <thead><tr><th>{$t('common.volume')}</th><th>{$t('common.mode')}</th><th>{$t('common.state')}</th><th>{$t('common.used')}</th><th>{$t('common.size')}</th><th>{$t('common.diskFree')}</th><th>{$t('common.measured')}</th></tr></thead>
       <tbody>
         {#each rows as r (r.name)}
           <tr>
-            <td data-label="Volume" style="font-family:monospace;font-size:0.85rem"><span>{r.name}</span></td>
-            <td data-label="Mode"><span>{r.mode ?? '—'}</span></td>
-            <td data-label="State">
+            <td data-label={$t('common.volume')} style="font-family:monospace;font-size:0.85rem"><span>{r.name}</span></td>
+            <td data-label={$t('common.mode')}><span>{r.mode ?? '—'}</span></td>
+            <td data-label={$t('common.state')}>
               <span>
-                {#if r.ready}<span class="badge badge-success">Ready</span>
-                {:else}<span class="badge badge-failed">Not ready</span>{#if r.reason} <span class="meta">{r.reason}</span>{/if}{/if}
+                {#if r.ready}<span class="badge badge-success">{$t('common.ready')}</span>
+                {:else}<span class="badge badge-failed">{$t('common.notReady')}</span>{#if r.reason} <span class="meta">{r.reason}</span>{/if}{/if}
               </span>
             </td>
-            <td data-label="Used"><span>{#if isK8sAgent(agent)}{fmtBytes(r.usedBytes)}{#if r.overSize} <span class="vol-blocked" title="Used exceeds the declared size">⚠</span>{/if}{:else}—{/if}</span></td>
-            <td data-label="Size"><span>{r.size ?? '—'}</span></td>
-            <td data-label="Disk free" class:vol-blocked={r.claimBlocked}><span>{r.freeBytes != null && r.totalBytes != null ? fmtBytes(r.freeBytes) + ' / ' + fmtBytes(r.totalBytes) : '—'}</span></td>
-            <td data-label="Measured" class="meta"><span>{r.measuredAt ? fmtRelative(r.measuredAt, $locale) : '—'}</span></td>
+            <td data-label={$t('common.used')}><span>{#if isK8sAgent(agent)}{fmtBytes(r.usedBytes)}{#if r.overSize} <span class="vol-blocked" title={$t('agentDetail.overSize')}>⚠</span>{/if}{:else}—{/if}</span></td>
+            <td data-label={$t('common.size')}><span>{r.size ?? '—'}</span></td>
+            <td data-label={$t('common.diskFree')} class:vol-blocked={r.claimBlocked}><span>{r.freeBytes != null && r.totalBytes != null ? fmtBytes(r.freeBytes) + ' / ' + fmtBytes(r.totalBytes) : '—'}</span></td>
+            <td data-label={$t('common.measured')} class="meta"><span>{r.measuredAt ? fmtRelative(r.measuredAt, $locale) : '—'}</span></td>
           </tr>
         {/each}
       </tbody>
@@ -117,9 +117,9 @@
 
   {#if agent.env && Object.keys(agent.env).length > 0}
   <div class="card" style="margin-bottom:1rem">
-    <div class="meta" style="margin-bottom:0.5rem">Environment</div>
+    <div class="meta" style="margin-bottom:0.5rem">{$t('agentDetail.environment')}</div>
     <table>
-      <thead><tr><th>Key</th><th>Value</th></tr></thead>
+      <thead><tr><th>{$t('agentDetail.key')}</th><th>{$t('agentDetail.value')}</th></tr></thead>
       <tbody>
         {#each Object.entries(agent.env).sort() as [k, v]}
           <tr>
@@ -133,12 +133,12 @@
   {/if}
 
   <div class="card">
-    <div class="meta" style="margin-bottom:0.5rem">Recent Runs</div>
+    <div class="meta" style="margin-bottom:0.5rem">{$t('agentDetail.recentRuns')}</div>
     {#if !runs.length}
-      <div class="empty">No runs yet.</div>
+      <div class="empty">{$t('agentDetail.noRuns')}</div>
     {:else}
       <table>
-        <thead><tr><th>Run ID</th><th>Job</th><th>Status</th><th>Created</th></tr></thead>
+        <thead><tr><th>{$t('agentDetail.runId')}</th><th>{$t('common.job')}</th><th>{$t('common.status')}</th><th>{$t('common.created')}</th></tr></thead>
         <tbody>
           {#each runs as r (r.id)}
             <tr style="cursor:pointer" on:click={() => window.location.hash = '/runs/' + r.id}>
