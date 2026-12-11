@@ -414,7 +414,7 @@ as any other trigger.
 ## Capabilities and routing
 
 Alongside labels, every agent advertises a typed `capabilities` list —
-`native`, `container`, `pod`, `securitycontext` or `podtemplate` — describing what kind of step
+`native`, `container`, `pod`, `securitycontext`, `podtemplate` or `hostcompat` — describing what kind of step
 execution it can actually perform. Unlike labels (author-chosen, free-form topology tags),
 capabilities are auto-detected and self-reported by the agent at startup (and
 on every subsequent registration) — there is no admin flag or enrollment
@@ -428,8 +428,9 @@ author:
 | `pod` | Can build a Kubernetes Pod | Kubernetes agent (always) |
 | `securitycontext` | Can honour a job's `securityContext` (`runAsUser`, `fsGroup`, ...) the way Kubernetes does | Standard agent, only when its startup probe passes (see [Job isolation notes](../reference/configuration.md#job-isolation-notes)). The controller adds it to every agent that advertises `pod`; the Kubernetes agent does not report it itself. |
 | `podtemplate` | Understands this release's pod schema: a named [PodTemplate](../user-guide/resources/pod-template.md)'s controller snapshot, and pod `volumes` with container `volumeMounts` | Standard agent, whenever a container runtime is detected, and the Kubernetes agent (always). A job that names a PodTemplate, or whose pod declares `volumes` or `volumeMounts`, is routed only to agents that advertise it, so an agent that predates the resource (and would drop those fields) never claims it. |
+| `hostcompat` | Drops the Kubernetes scheduling and sizing settings of a pod that sets [`podTemplate.hostCompatible`](../user-guide/resources/pod-template.md#running-a-kubernetes-shaped-template-on-a-host-agent) (and logs each one) | Standard agent, whenever a container runtime is detected. The controller adds it to every agent that advertises `pod`; the Kubernetes agent does not report it itself. A run needs it only when the job sets the flag and something would be dropped. |
 
-The standard agent reports `["native"]`, or `["native", "container", "podtemplate"]` once it
+The standard agent reports `["native"]`, or `["native", "container", "podtemplate", "hostcompat"]` once it
 detects a container runtime at startup, plus `securitycontext` when its startup
 probe shows that runtime honours a `securityContext`. The Kubernetes agent reports
 `["pod", "container", "podtemplate"]`.
@@ -440,9 +441,8 @@ standard agent leaves `native` out of that list (see
 [Native shell not found](#native-shell-not-found)).
 
 The controller also **normalizes** every capability set it stores: `pod` implies
-`securitycontext`. A Kubernetes agent, whether from before `securitycontext` existed or
-current, reports only `["pod", "container"]`; the controller records it as
-`["pod", "container", "securitycontext"]`, so it claims the `securityContext` jobs it
+`securitycontext` and `hostcompat`. A Kubernetes agent, whether from before `securitycontext` existed or
+current, reports only `["pod", "container"]` (or `["pod", "container", "podtemplate"]`); the controller records it with `securitycontext` and `hostcompat` added, so it claims the `securityContext` jobs it
 always ran, during an upgrade as well as after, and a new Kubernetes agent is never rejected
 by an older controller that does not know the name. A standard agent is never given the
 capability this way: it has to earn it with the startup probe.
@@ -491,6 +491,14 @@ works out which capability a run of it needs:
   `podtemplate`, so an agent that predates the resource never claims it. A pod routed to
   `container` that declares any pod `volumes` or container `volumeMounts` (an inline `emptyDir`, for
   example) needs `podtemplate` too, for the same reason: an agent from before this release drops them.
+- `spec.podTemplate` sets `hostCompatible: true` and the pod would otherwise run on a host agent but
+  for settings a host agent can drop (pod-level `nodeSelector`, `affinity`, `tolerations`,
+  `serviceAccountName`, `priorityClassName`, `topologySpreadConstraints`; container
+  `resources.requests`, and `resources.limits` entries other than string `cpu`/`memory`) → those
+  settings no longer force `pod`, and the run needs `hostcompat` **plus** the capability it would
+  otherwise need. A pod that also sets any other Kubernetes-only field is still `pod`, and a run that
+  drops nothing does not need `hostcompat`. The standard agent logs one run-log line per dropped
+  setting (`<origin> sets <path>: ignored on host agent`; values are never printed).
 - `spec.podTemplate` sets a `securityContext` (pod level, container level, or
   both) whose fields and values the standard agent honours — the identity fields
   `runAsUser`, `runAsGroup`, `runAsNonRoot`, `supplementalGroups`, `fsGroup`,
@@ -544,6 +552,10 @@ match — both must pass. In practice this means:
   Template](../user-guide/writing-jobs/isolation-and-containers.md#kubernetes-pod-template-podtemplate).
   (The `pvc` block under `workspace` that an earlier release also accepted has been removed;
   persistence is now a [named volume](#named-volumes).)
+- A `podTemplate` job with `hostCompatible: true` has no Kubernetes preference: unless an
+  `agentSelector` says otherwise, either kind of agent may claim it, and a host agent drops the
+  settings listed above. A job that needs `serviceAccountName`, `nodeSelector` or the resource
+  requests to take effect should select a Kubernetes agent (`agentSelector: [kind:kubernetes]`).
 - A `podTemplate` job built entirely from features the standard agent's claim
   pod already supports in full (plain `name`/`image` containers, literal
   `env` values, `resources.limits` restricted to `cpu`/`memory` as strings)
@@ -613,6 +625,11 @@ controller is upgraded (or let your service manager do so). Upgrade the controll
 then the agents. The [host-agent securityContext migration
 note](migrations/2026-10-23-host-security-context.md) covers which jobs change routing, the
 startup probe and the `0777` workspace change.
+
+A host agent from before `hostcompat` never claims a job that sets `hostCompatible` and would drop
+something. While the host agents are being upgraded the run stays `Queued` with `no registered agent
+provides capability hostcompat; upgrade the host agents to run jobs that set
+podTemplate.hostCompatible`. Upgrade the controller first, then the agents.
 
 **If no registered agent can satisfy a job's inferred capability and
 selector**, the run stays `Queued` indefinitely rather than failing — see

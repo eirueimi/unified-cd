@@ -138,6 +138,12 @@ The `Reason` field (and banner text) tells you which half failed:
   podTemplate or declare pod volumes` — the job names a PodTemplate or its pod declares `volumes` or
   `volumeMounts`, and every agent that could otherwise run it predates the resource. This is also the
   reason when the only Kubernetes agent registered is too old. See the same entry.
+- `no registered agent provides capability hostcompat; upgrade the host agents to run jobs that set
+  podTemplate.hostCompatible` — the job sets `podTemplate.hostCompatible` and would drop settings on a
+  host agent, and every host agent that could otherwise run it predates the `hostcompat` capability.
+  Upgrade the host agents (Kubernetes agents need no upgrade), or select a Kubernetes agent with
+  `agentSelector`. See [PodTemplate: running a Kubernetes-shaped template on a host
+  agent](../user-guide/resources/pod-template.md#running-a-kubernetes-shaped-template-on-a-host-agent).
 - `PodTemplate "<name>" is not declared` — the job names a PodTemplate that does not exist. See
   [Run creation fails: PodTemplate is not declared](#run-creation-fails-podtemplate-is-not-declared).
 - `no registered agent matches labels [...]` — at least one agent has the
