@@ -90,6 +90,10 @@ type CreateChildRunRequest struct {
 	StepIndex  int    `json:"stepIndex,omitempty"`
 	Variant    string `json:"variant,omitempty"`
 	StepName   string `json:"stepName,omitempty"`
+	// IdempotencyKey makes the create idempotent per (parent run, key): a
+	// retried call after an agent takeover gets the existing child back
+	// instead of a second one. Empty disables the check.
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
 }
 
 type Run struct {
@@ -484,6 +488,12 @@ type LogAppendRequest struct {
 	Stream    string    `json:"stream"`
 	Timestamp time.Time `json:"timestamp"`
 	Line      string    `json:"line"`
+	// StreamKey and EndOffset make the line idempotent across resends: the
+	// controller drops it when EndOffset (the raw byte offset in the source
+	// file just past this line) is not above the offset already stored for
+	// (run, StreamKey). Empty StreamKey disables the check.
+	StreamKey string `json:"streamKey,omitempty"`
+	EndOffset int64  `json:"endOffset,omitempty"`
 }
 
 // SidecarStatusRequest reports one user sidecar container's phase/exit to the

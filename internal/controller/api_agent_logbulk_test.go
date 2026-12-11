@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/eirueimi/unified-cd/internal/api"
+	"github.com/eirueimi/unified-cd/internal/metrics"
 	"github.com/eirueimi/unified-cd/internal/store"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -35,14 +37,20 @@ type countingLogBulkStore struct {
 	// allDropped makes AppendLogs report every line dropped (seq 0), as it
 	// would for a sealed run, without a real per-run seal check.
 	allDropped bool
-	nextSeq    int64
+	// allDuplicate makes AppendLogs report every line as LogSeqDuplicate.
+	allDuplicate bool
+	nextSeq      int64
 }
 
 func (f *countingLogBulkStore) AppendLogs(ctx context.Context, lines []store.LogAppend) ([]int64, error) {
 	f.appendLogsCalls++
 	f.lastBatch = append([]store.LogAppend(nil), lines...)
 	seqs := make([]int64, len(lines))
-	if !f.allDropped {
+	if f.allDuplicate {
+		for i := range seqs {
+			seqs[i] = store.LogSeqDuplicate
+		}
+	} else if !f.allDropped {
 		for i := range lines {
 			f.nextSeq++
 			seqs[i] = f.nextSeq
@@ -157,4 +165,62 @@ func TestHandleAgentLogBulk_EmptyBatch(t *testing.T) {
 	// silent behaviour drift.
 	assert.Equal(t, 1, fake.appendLogsCalls)
 	assert.Empty(t, fake.lastBatch)
+}
+
+func postLogBulk(t *testing.T, s *Server, token, agentID, runID string, lines []api.LogAppendRequest) {
+	t.Helper()
+	body, _ := json.Marshal(lines)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agentID+"/runs/"+runID+"/steps/0/logs/bulk", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+}
+
+// TestLogBulk_OffsetDedupe: a resend of already-stored offsets stores nothing
+// new, and duplicates count as neither ingested nor sealed-dropped.
+func TestLogBulk_OffsetDedupe(t *testing.T) {
+	s, pg := newTestServer(t)
+	m := metrics.New()
+	s.SetMetrics(m)
+	agentID := "bulk-agent-dedupe"
+	runID := claimRunForAgentLogBulkTest(t, pg, agentID)
+	token := issueAgentAccessForTest(t, pg, agentID, nil, nil)
+
+	mk := func(line string, end int64) api.LogAppendRequest {
+		return api.LogAppendRequest{RunID: runID, Stream: "stdout", Line: line, StreamKey: "e/stdout", EndOffset: end}
+	}
+	postLogBulk(t, s, token, agentID, runID, []api.LogAppendRequest{mk("a", 5), mk("b", 9)})
+	postLogBulk(t, s, token, agentID, runID, []api.LogAppendRequest{mk("a", 5), mk("b", 9), mk("c", 14)})
+
+	logs, err := pg.ListLogsRange(t.Context(), runID, nil, 0, 100)
+	require.NoError(t, err)
+	require.Len(t, logs, 3)
+	assert.Equal(t, "a", logs[0].Line)
+	assert.Equal(t, "b", logs[1].Line)
+	assert.Equal(t, "c", logs[2].Line)
+
+	assert.Equal(t, 3.0, testutil.ToFloat64(m.LogLinesForTest("accepted")), "duplicates must not count as ingested")
+	assert.Equal(t, 0.0, testutil.ToFloat64(m.LogLinesForTest("dropped")), "duplicates must not count as sealed-dropped")
+}
+
+// TestLogBulk_DuplicateNotCountedOrPublished: a batch that is entirely
+// duplicates reports LogSeqDuplicate for every line; none of it is counted.
+func TestLogBulk_DuplicateNotCountedOrPublished(t *testing.T) {
+	s, pg := newTestServer(t)
+	m := metrics.New()
+	s.SetMetrics(m)
+	fake := &countingLogBulkStore{Store: pg, allDuplicate: true}
+	s.store = fake
+	agentID := "bulk-agent-alldup"
+	runID := claimRunForAgentLogBulkTest(t, pg, agentID)
+	token := issueAgentAccessForTest(t, pg, agentID, nil, nil)
+
+	postLogBulk(t, s, token, agentID, runID, []api.LogAppendRequest{
+		{RunID: runID, Stream: "stdout", Line: "a", StreamKey: "e/stdout", EndOffset: 5},
+	})
+	assert.Equal(t, 0.0, testutil.ToFloat64(m.LogLinesForTest("accepted")))
+	assert.Equal(t, 0.0, testutil.ToFloat64(m.LogLinesForTest("dropped")))
+	assert.Equal(t, "e/stdout", fake.lastBatch[0].StreamKey, "stream key must be passed through")
+	assert.Equal(t, int64(5), fake.lastBatch[0].EndOffset)
 }

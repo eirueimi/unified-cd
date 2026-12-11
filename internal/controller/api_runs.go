@@ -53,6 +53,23 @@ func (s *Server) handleTriggerRun(w http.ResponseWriter, r *http.Request) {
 // human trigger route and the agent child-run route. Returns (run, 0, "") on
 // success or (nil, httpStatus, message) describing the failure.
 func (s *Server) createRunFromJob(ctx context.Context, jobName string, reqParams map[string]string, triggeredBy, trigger string) (*api.Run, int, string) {
+	return s.createRunFromJobOrigin(ctx, jobName, reqParams, triggeredBy, trigger, store.CallIdempotency{})
+}
+
+// createRunFromJobOrigin is createRunFromJob for a call: child that may carry
+// an idempotency key. With a key, an existing child for (parent, key) is
+// returned instead of creating a second one, so a call retried after an
+// agent takeover resolves to the same run.
+func (s *Server) createRunFromJobOrigin(ctx context.Context, jobName string, reqParams map[string]string, triggeredBy, trigger string, call store.CallIdempotency) (*api.Run, int, string) {
+	if call.Key != "" {
+		existing, err := s.store.GetChildRunByIdempotencyKey(ctx, call.ParentRunID, call.Key)
+		if err != nil {
+			return nil, http.StatusInternalServerError, "lookup child run: " + err.Error()
+		}
+		if existing != nil {
+			return existing, 0, ""
+		}
+	}
 	job, err := s.store.GetJob(ctx, jobName)
 	if err != nil {
 		return nil, http.StatusNotFound, "job not found: " + jobName
@@ -94,7 +111,15 @@ func (s *Server) createRunFromJob(ctx context.Context, jobName string, reqParams
 	// to route by the author's agentSelector, so it can run on a standard
 	// agent too. A named template additionally requires "podtemplate".
 	requiredCaps := dsl.RequiredCaps(spec)
-	run, err := s.store.CreateRun(ctx, job.Name, params, runSpec, agentSelector, requiredCaps, triggeredBy, displayName, store.RunOrigin{Trigger: trigger, JobLabels: job.Labels, JobAnnotations: job.Annotations})
+	run, err := s.store.CreateRun(ctx, job.Name, params, runSpec, agentSelector, requiredCaps, triggeredBy, displayName, store.RunOrigin{Trigger: trigger, JobLabels: job.Labels, JobAnnotations: job.Annotations, Call: call})
+	if errors.Is(err, store.ErrDuplicateChildRun) {
+		// Lost a race with a concurrent create of the same call: return the winner.
+		existing, gerr := s.store.GetChildRunByIdempotencyKey(ctx, call.ParentRunID, call.Key)
+		if gerr != nil || existing == nil {
+			return nil, http.StatusInternalServerError, "create run: duplicate child run not found"
+		}
+		return existing, 0, ""
+	}
 	if err != nil {
 		return nil, http.StatusInternalServerError, "create run: " + err.Error()
 	}

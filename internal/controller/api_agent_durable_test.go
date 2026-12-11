@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/eirueimi/unified-cd/internal/api"
+	"github.com/eirueimi/unified-cd/internal/dsl"
 	"github.com/eirueimi/unified-cd/internal/store"
 	"github.com/eirueimi/unified-cd/internal/store/storetest"
 	"github.com/stretchr/testify/assert"
@@ -444,4 +445,27 @@ func TestRequeue_OwnerOnly(t *testing.T) {
 	_, entries, err := pg.GetRunJournal(t.Context(), run)
 	require.NoError(t, err)
 	assert.Empty(t, entries)
+}
+
+func TestGetJournal_IncludesLogOffsetsAndSidecarSince(t *testing.T) {
+	s, pg := newTestServer(t)
+	resp := claimOver(t, s, pg, durableTestAgent, "dj", api.ClaimRequest{
+		AgentName: "ci", Capabilities: []string{"pod", "container", "podtemplate", "durable"},
+	})
+	owner := issueAgentAccessForTest(t, pg, durableTestAgent, nil, nil)
+	ts := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	_, err := pg.AppendLogs(t.Context(), []store.LogAppend{
+		{RunID: resp.RunID, StepIndex: 0, Stream: "stdout", Timestamp: ts, Line: "a", StreamKey: "e/stdout", EndOffset: 7},
+		{RunID: resp.RunID, StepIndex: dsl.SidecarLogIndexBase + 1, Stream: "stdout", Timestamp: ts, Line: "sc"},
+	})
+	require.NoError(t, err)
+
+	rec := agentReq(t, s, owner, http.MethodGet, journalPath(durableTestAgent, resp.RunID), nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var got api.JournalResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, map[string]int64{"e/stdout": 7}, got.LogOffsets)
+	idx := dsl.SidecarLogIndexBase + 1
+	require.Contains(t, got.SidecarLogSince, idx)
+	assert.True(t, got.SidecarLogSince[idx].Equal(ts))
 }

@@ -134,6 +134,14 @@ func (s *Server) handleAgentGetJournal(w http.ResponseWriter, r *http.Request) {
 	for _, e := range entries {
 		resp.Entries = append(resp.Entries, api.JournalEntry{Seq: e.Seq, Key: e.Key, Kind: e.Kind, Payload: e.Payload})
 	}
+	if resp.LogOffsets, err = s.store.GetLogOffsets(r.Context(), runID); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if resp.SidecarLogSince, err = s.store.GetSidecarLogSince(r.Context(), runID); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 

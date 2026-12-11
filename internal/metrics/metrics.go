@@ -302,6 +302,12 @@ func (m *Metrics) WebhookEventsForTest(name, outcome string) prometheus.Counter 
 	return m.webhookEvents.WithLabelValues(name, outcome)
 }
 
+// LogLinesForTest returns the log line counter for an outcome label
+// ("accepted" or "dropped") for assertions in tests. Not for production use.
+func (m *Metrics) LogLinesForTest(outcome string) prometheus.Counter {
+	return m.logLines.WithLabelValues(outcome)
+}
+
 // HTTPRequest records one served HTTP request.
 func (m *Metrics) HTTPRequest(method, route string, code int, seconds float64) {
 	method = httpMethodLabel(method)

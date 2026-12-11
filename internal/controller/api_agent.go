@@ -1325,6 +1325,8 @@ func (s *Server) handleAgentLogBulk(w http.ResponseWriter, r *http.Request) {
 			Stream:    req.Stream,
 			Timestamp: req.Timestamp,
 			Line:      line,
+			StreamKey: req.StreamKey,
+			EndOffset: req.EndOffset,
 		}
 	}
 	if sanitizedCount > 0 {
@@ -1336,14 +1338,22 @@ func (s *Server) handleAgentLogBulk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A zero seq means the line was dropped because its run is sealed. Count
-	// them and warn once, as the per-line loop this replaced did.
-	dropped := 0
+	// them and warn once, as the per-line loop this replaced did. A
+	// LogSeqDuplicate seq is a resend below the accepted offset: it is neither
+	// ingested nor a sealed drop, so it is counted separately.
+	dropped, duplicates := 0, 0
 	var droppedRun string
 	for i, seq := range seqs {
-		if seq == 0 {
+		switch seq {
+		case 0:
 			dropped++
 			droppedRun = batch[i].RunID
+		case store.LogSeqDuplicate:
+			duplicates++
 		}
+	}
+	if duplicates > 0 {
+		slog.Debug("dropping duplicate log lines below accepted offset", "agent", agentID, "duplicates", duplicates)
 	}
 	if dropped > 0 {
 		slog.Warn("dropping log lines for sealed run", "run", droppedRun, "dropped", dropped)
@@ -1358,7 +1368,7 @@ func (s *Server) handleAgentLogBulk(w http.ResponseWriter, r *http.Request) {
 		for i := range batch {
 			bytes += len(batch[i].Line)
 		}
-		s.metrics.LogsIngested(len(seqs)-dropped, dropped, bytes)
+		s.metrics.LogsIngested(len(seqs)-dropped-duplicates, dropped, bytes)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1422,7 +1432,8 @@ func (s *Server) handleAgentCreateChildRun(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "jobName is required", http.StatusBadRequest)
 		return
 	}
-	run, status, msg := s.createRunFromJob(r.Context(), req.JobName, req.Params, "agent:"+agentID, api.TriggerCall)
+	run, status, msg := s.createRunFromJobOrigin(r.Context(), req.JobName, req.Params, "agent:"+agentID, api.TriggerCall,
+		store.CallIdempotency{ParentRunID: parentRunID, Key: req.IdempotencyKey})
 	if status != 0 {
 		http.Error(w, msg, status)
 		return
