@@ -19,6 +19,7 @@ email;[A-Za-z0-9._%+-]+@(gmail|googlemail|yahoo|outlook|hotmail|icloud)\.[a-z.]+
 # skip;<repo-relative path>  (files that legitimately contain the patterns)
 skip;internal/config/no_pii_test.go
 skip;internal/config/githooks_test.go
+skip;scripts/pii-patterns.txt
 
 # allow;<user-name segment, lowercase>  (documented placeholders and service accounts)
 allow;user
