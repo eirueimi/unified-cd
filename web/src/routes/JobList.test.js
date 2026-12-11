@@ -239,6 +239,43 @@ describe('JobList — sorting', () => {
     expect(header(container, 'Name').getAttribute('aria-sort')).toBe('descending');
   });
 
+  it('sorts by Status (worst first), persists, and keeps the badge out of the Last run cell', async () => {
+    const statuses = ['Succeeded', 'Pending', 'Queued', 'Running', 'Cancelled', 'Failed'];
+    global.fetch = vi.fn((url) => {
+      const u = String(url);
+      if (u.includes('/api/v1/runs/active')) return jsonResponse([]);
+      if (u.includes('/api/v1/jobs')) {
+        return jsonResponse([
+          ...statuses.map((s) => ({
+            name: 'job-' + s.toLowerCase(), leaf: 'job-' + s.toLowerCase(), path: '',
+            updatedAt: '2026-07-01T00:00:00Z',
+            lastRun: { id: 'r-' + s, status: s, createdAt: '2026-03-01T00:00:00Z' },
+          })),
+          { name: 'job-never', leaf: 'job-never', path: '', updatedAt: '2026-07-01T00:00:00Z' },
+        ]);
+      }
+      return jsonResponse({});
+    });
+    const { container, getByRole } = render(JobList);
+    await vi.waitFor(() => expect(names(container)).toHaveLength(7));
+    await fireEvent.click(getByRole('button', { name: /^Status/ }));
+    expect(names(container)).toEqual([
+      'job-failed', 'job-cancelled', 'job-running', 'job-queued', 'job-pending', 'job-succeeded', 'job-never',
+    ]);
+    expect(header(container, 'Status').getAttribute('aria-sort')).toBe('ascending');
+    expect(JSON.parse(localStorage.getItem('ucd.joblist.sort'))).toEqual({ key: 'status', dir: 'asc' });
+
+    // Status badge lives in the Status cell; Last run cell has only the time.
+    const firstRow = container.querySelector('tbody tr');
+    const cells = firstRow.querySelectorAll('td');
+    expect(cells[1].querySelector('.badge').textContent.trim()).toBe('Failed');
+    expect(cells[2].querySelector('.badge')).toBeNull();
+
+    await fireEvent.click(getByRole('button', { name: /^Status/ }));
+    expect(header(container, 'Status').getAttribute('aria-sort')).toBe('descending');
+    expect(names(container)[0]).toBe('job-succeeded');
+  });
+
   it('shows last run badge and compact duration', async () => {
     mockJobs();
     const { container } = render(JobList);

@@ -33,16 +33,17 @@
 
   const COLUMNS = [
     { key: 'name', label: 'Name' },
+    { key: 'status', label: 'Status' },
     { key: 'lastRun', label: 'Last run' },
     { key: 'duration', label: 'Duration' },
     { key: 'updated', label: 'Updated' },
   ];
   // Clicking the active column reverses it; a newly chosen column starts
-  // ascending for Name and descending (newest / longest / worst-first) otherwise.
+  // ascending for Name and Status (failed first) and descending (newest / longest) otherwise.
   function setSort(key) {
     sort = sort.key === key
       ? { key, dir: sort.dir === 'asc' ? 'desc' : 'asc' }
-      : { key, dir: key === 'name' ? 'asc' : 'desc' };
+      : { key, dir: key === 'name' || key === 'status' ? 'asc' : 'desc' };
     saveSort(sort);
   }
   function lastRunDuration(job) {
@@ -181,7 +182,7 @@
       {#each rows as row (row.kind === 'folder' ? 'D:' + row.path : 'J:' + row.job.name)}
         {#if row.kind === 'folder'}
           <tr style="cursor:pointer" on:click={() => toggleFolder(row.path)}>
-            <td colspan="5" style="padding-left:{0.75 + row.depth * 1.4}rem">
+            <td colspan="6" style="padding-left:{0.75 + row.depth * 1.4}rem">
               <span class="meta">{collapsed.has(row.path) && !filterQuery ? '▸' : '▾'}</span>
               📁 {row.name}
             </td>
@@ -216,8 +217,10 @@
             <td class="meta">
               {#if row.job.lastRun}
                 <span class={statusBadge(row.job.lastRun.status)}>{row.job.lastRun.status}</span>
-                {fmtRelative(row.job.lastRun.createdAt)}
               {/if}
+            </td>
+            <td class="meta">
+              {#if row.job.lastRun}{fmtRelative(row.job.lastRun.createdAt)}{/if}
             </td>
             <td class="meta">{lastRunDuration(row.job)}</td>
             <td class="meta">{fmtTime(row.job.updatedAt)}</td>
@@ -234,7 +237,7 @@
           </tr>
           {#if expandedJob === row.job.name}
             <tr>
-              <td colspan="5" style="padding:0">
+              <td colspan="6" style="padding:0">
                 <div style="background:var(--bg-elev);border-top:1px solid var(--border);padding:0.5rem 1rem">
                   {#if expandedLoading}
                     <div class="meta" style="padding:0.25rem 0">Loading...</div>
