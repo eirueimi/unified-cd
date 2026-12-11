@@ -348,6 +348,38 @@ func (p *Postgres) ListJobs(ctx context.Context) ([]api.Job, error) {
 	}
 	return out, rows.Err()
 }
+
+// LastRunsByJob returns each job name's most recently created run. The runs
+// table has no started/finished columns, so StartedAt is claimed_at and
+// FinishedAt is updated_at, set only for terminal statuses.
+func (p *Postgres) LastRunsByJob(ctx context.Context) (map[string]api.JobLastRun, error) {
+	const q = `SELECT DISTINCT ON (job_name) job_name, id, status, created_at, claimed_at, updated_at
+		FROM runs ORDER BY job_name, created_at DESC, id DESC`
+	rows, err := p.pool.Query(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := map[string]api.JobLastRun{}
+	for rows.Next() {
+		var name string
+		var r api.JobLastRun
+		var claimedAt *time.Time
+		var updatedAt time.Time
+		if err := rows.Scan(&name, &r.ID, &r.Status, &r.CreatedAt, &claimedAt, &updatedAt); err != nil {
+			return nil, err
+		}
+		r.StartedAt = claimedAt
+		switch r.Status {
+		case api.RunSucceeded, api.RunFailed, api.RunCancelled:
+			t := updatedAt
+			r.FinishedAt = &t
+		}
+		out[name] = r
+	}
+	return out, rows.Err()
+}
 func (p *Postgres) CreateRun(ctx context.Context, jobName string, params map[string]string, spec []byte, agentSelector []string, requiredCaps []string, triggeredBy string, displayName string, origin RunOrigin) (*api.Run, error) {
 	if params == nil {
 		params = map[string]string{}

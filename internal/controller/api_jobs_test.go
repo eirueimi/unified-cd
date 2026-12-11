@@ -96,6 +96,41 @@ func TestAPI_ListJobs(t *testing.T) {
 	assert.Len(t, got, 2)
 }
 
+func TestAPI_ListJobs_LastRun(t *testing.T) {
+	s, pg := newTestServer(t)
+	_, _ = pg.UpsertJob(t.Context(), "a", "unified-cd/v1", []byte(`{}`), store.JobMeta{})
+	_, _ = pg.UpsertJob(t.Context(), "b", "unified-cd/v1", []byte(`{}`), store.JobMeta{})
+	run, err := pg.CreateRun(t.Context(), "a", nil, []byte(`{}`), nil, nil, "", "", store.RunOrigin{})
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/jobs", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var got []map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Len(t, got, 2)
+
+	var withRun struct {
+		ID         string  `json:"id"`
+		Status     string  `json:"status"`
+		CreatedAt  string  `json:"createdAt"`
+		StartedAt  *string `json:"startedAt"`
+		FinishedAt *string `json:"finishedAt"`
+	}
+	require.Contains(t, got[0], "lastRun")
+	require.NoError(t, json.Unmarshal(got[0]["lastRun"], &withRun))
+	assert.Equal(t, run.ID, withRun.ID)
+	assert.Equal(t, string(run.Status), withRun.Status)
+	assert.NotEmpty(t, withRun.CreatedAt)
+	assert.Nil(t, withRun.StartedAt)
+	assert.Nil(t, withRun.FinishedAt)
+
+	assert.NotContains(t, got[1], "lastRun")
+}
+
 func TestAPI_GetJob_ReturnsInputs(t *testing.T) {
 	s, pg := newTestServer(t)
 	specJSON := `{"params":{"inputs":[{"name":"ENV","type":"string","required":true,"description":"Target environment"}]},"steps":[]}`

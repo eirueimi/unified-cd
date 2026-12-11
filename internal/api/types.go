@@ -36,6 +36,20 @@ type Job struct {
 	// metadata.annotations as last applied.
 	Labels      map[string]string `json:"labels,omitempty"`
 	Annotations map[string]string `json:"annotations,omitempty"`
+	// LastRun is the job's most recently created run. It is set only by the
+	// job list and omitted for jobs that have never run.
+	LastRun *JobLastRun `json:"lastRun,omitempty"`
+}
+
+// JobLastRun summarizes the most recently created run of a job.
+// StartedAt is the time the run was claimed by an agent; FinishedAt is the
+// time of its last update and is set only once the run is terminal.
+type JobLastRun struct {
+	ID         string     `json:"id"`
+	Status     RunStatus  `json:"status"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	StartedAt  *time.Time `json:"startedAt,omitempty"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 }
 
 // Run trigger kinds recorded in Run.Trigger.
