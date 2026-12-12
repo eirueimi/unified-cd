@@ -42,7 +42,15 @@ run is held by a different agent under a higher `claimEpoch` than at the kill.
 If (g) ends before that, the script fails at once with the run's status, owner
 and epoch.
 
-From just before the kill, the script streams each owner pod's log
+Because (g) waits for the takeover, it no longer races the killed agent. The
+extra scenario **g-race**, run after the assertions above, covers that race: it
+triggers one more `approval` run, force-deletes its owner and approves at once
+(within about a second). The killed agent may still see the approval and finish
+the run during its last seconds, or (its token revoked with its pod) leave it to
+a takeover; either way the run must end `Succeeded` with `built` and
+`approved-and-continued` once each and every step Succeeded.
+
+From just before each kill, the script streams each owner pod's log
 (`kubectl logs -f`) until the process dies: a force-deleted pod leaves nothing
 for `kubectl logs --previous`.
 
@@ -72,7 +80,7 @@ init=$(kubectl -n unified-cd get secret unified-cd-initial-admin-token \
   | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).token)' > /tmp/admin.pat)
 kill %1
 
-# 3. Run it (about 15 minutes).
+# 3. Run it (about 20 minutes).
 NS=unified-cd UCD_TOKEN_FILE=/tmp/admin.pat scripts/e2e/durable-runs.sh
 ```
 

@@ -361,6 +361,9 @@ jobs:
     timeout-minutes: 45
     env:
       NS: unified-cd
+      # scripts/e2e/durable-runs.sh streams the logs of the agent pods it
+      # force-deletes here; the failure dump below prints them.
+      DIAG_DIR: ${{ github.workspace }}/durable-diag
     steps:
       - uses: actions/checkout@v4.4.0
       - uses: actions/setup-go@v5.6.0
@@ -700,9 +703,6 @@ jobs:
         shell: bash
         env:
           UCD_TOKEN_FILE: ${{ runner.temp }}/admin.pat
-          # The killed agent pods' logs, streamed until they die; printed by
-          # the dump step below on failure.
-          DIAG_DIR: ${{ runner.temp }}/durable-diag
         run: |
           set -euo pipefail
           helm upgrade unified-cd charts/unified-cd -n "$NS" --reuse-values \
@@ -754,7 +754,7 @@ jobs:
           kubectl get events -A --sort-by=.lastTimestamp | tail -50 || true
           helm status unified-cd -n "$NS" || true
           # Logs of the agent pods the durable-runs step force-deleted.
-          for f in "$RUNNER_TEMP"/durable-diag/*.log; do
+          for f in "$DIAG_DIR"/*.log; do
             [ -f "$f" ] || continue
             echo "== $(basename "$f")"; tail -n 2000 "$f"
           done

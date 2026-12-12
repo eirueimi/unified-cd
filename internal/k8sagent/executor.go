@@ -7,10 +7,11 @@ import (
 	"io"
 
 	corev1 "k8s.io/api/core/v1"
-	uexec "k8s.io/client-go/util/exec"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
+	uexec "k8s.io/client-go/util/exec"
 	"k8s.io/kubectl/pkg/scheme"
 )
 
@@ -84,7 +85,7 @@ func (e *Executor) execArgv(ctx context.Context, podName, container string, cmd 
 		if errors.As(streamErr, &codeErr) {
 			return codeErr.Code, nil
 		}
-		return 1, streamErr
+		return 1, classifyExecErr(streamErr)
 	}
 	return 0, nil
 }
@@ -144,4 +145,32 @@ func buildEnvShellCommand(shell []string, script string, env []string) []string 
 	cmd = append(cmd, "--")
 	cmd = append(cmd, buildShellCommand(shell, script)...)
 	return cmd
+}
+
+// spdyUpgradeUnauthorized is the exact error the SPDY exec upgrade returns for
+// a 401 reply (k8s.io/streaming spdy.RoundTripper.NewConnection: "unable to
+// upgrade connection: " followed by the Status message, which is
+// "Unauthorized" for a token the API server does not accept). It is a plain
+// error, not a StatusError.
+const spdyUpgradeUnauthorized = "unable to upgrade connection: Unauthorized"
+
+// classifyExecErr turns the SPDY upgrade's 401 into a typed Unauthorized
+// StatusError, so isIdentityRevoked can recognise it with errors.As and never
+// by matching text. Only the transport's own error is classified here: the
+// innermost error must be exactly the upgrade's message. Output of the
+// command (the shim's stderr, which can carry step-controlled text) is never
+// part of this error, so a step cannot make it look like a revoked identity.
+func classifyExecErr(err error) error {
+	root := err
+	for {
+		next := errors.Unwrap(root)
+		if next == nil {
+			break
+		}
+		root = next
+	}
+	if root.Error() != spdyUpgradeUnauthorized {
+		return err
+	}
+	return fmt.Errorf("%w (%v)", apierrors.NewUnauthorized("the API server refused the exec upgrade"), err)
 }

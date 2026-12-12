@@ -17,12 +17,13 @@ import (
 // a little before the kubelet stops the process. An Unauthorized reply
 // therefore means the agent itself is going away, not that a run misbehaved.
 //
-// A failed exec upgrade does not report the 401 as a StatusError, so those
-// shapes are matched by their message. The websocket executor wraps it in an
-// httpstream.UpgradeFailureError. The SPDY executor the agent uses
-// (remotecommand.NewSPDYExecutor) returns a plain error built from the Status
-// body's message: "unable to upgrade connection: Unauthorized". That is what a
-// step exec started after the agent's pod was force-deleted gets.
+// A failed exec upgrade does not report the 401 as a StatusError. The websocket
+// executor wraps it in an httpstream.UpgradeFailureError, matched below. The
+// SPDY executor the agent uses returns a plain error; Executor.execArgv
+// converts exactly that error into an Unauthorized StatusError at the
+// transport boundary (classifyExecErr), so it is recognised by type. No text
+// match is done on arbitrary errors: an error built from the shim's stderr can
+// carry step-controlled text.
 func isIdentityRevoked(err error) bool {
 	if err == nil {
 		return false
@@ -30,16 +31,8 @@ func isIdentityRevoked(err error) bool {
 	if apierrors.IsUnauthorized(err) {
 		return true
 	}
-	if httpstream.IsUpgradeFailure(err) && strings.Contains(err.Error(), "Unauthorized") {
-		return true
-	}
-	return strings.Contains(err.Error(), spdyUpgradeUnauthorized)
+	return httpstream.IsUpgradeFailure(err) && strings.Contains(err.Error(), "Unauthorized")
 }
-
-// spdyUpgradeUnauthorized is the text of the SPDY exec upgrade's error for a
-// 401 reply ("unable to upgrade connection: " followed by the Status message,
-// which is "Unauthorized" for a token the API server does not accept).
-const spdyUpgradeUnauthorized = "unable to upgrade connection: Unauthorized"
 
 // ErrIdentityRevoked is what Run returns when the agent stopped because the
 // API server no longer accepts its credentials: the process exits non-zero

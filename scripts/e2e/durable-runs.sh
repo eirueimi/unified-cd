@@ -4,7 +4,9 @@
 # Runs nine scenarios (a..i, see test/k8s-durable/README.md) against a chart
 # install, force-kills the agent pod(s) that own them (--grace-period=0
 # --force) while each is in its target state, and asserts that every run still
-# finishes correctly and that nothing was run, logged or released twice.
+# finishes correctly and that nothing was run, logged or released twice. Then
+# (g-race) force-kills the owner of an approval-waiting run and approves it at
+# once, and asserts the run still ends Succeeded.
 #
 # Environment:
 #   NS              namespace of the chart install (required)
@@ -37,7 +39,8 @@ FAILED=()
 
 cleanup() {
   [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null || true
-  for p in "${LOG_PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+  # ${a[@]+...}: an empty array is "unbound" under set -u before bash 4.4.
+  for p in ${LOG_PIDS[@]+"${LOG_PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
   if [ -n "$NODE_LABELLED" ]; then
     kc label node "$NODE_LABELLED" ucd-e2e/release- --overwrite >/dev/null 2>&1 || true
   fi
@@ -116,7 +119,7 @@ die() { # die LETTER MESSAGE: a failure after which nothing else can be judged
 dump_state() {
   set +e
   echo "== runs"
-  for l in a b c d e f g h i; do
+  for l in a b c d e f g h i g-race; do
     id=$(run_of "$l")
     [ -n "$id" ] || continue
     echo "-- $l $id: $(apic GET "/api/v1/runs/$id" | js '`${d.status} claimedBy=${d.claimedBy} epoch=${d.claimEpoch} takeoverAfter=${d.takeoverAfter}`' 2>/dev/null)"
@@ -470,6 +473,64 @@ if [ -n "$PROBE" ]; then
   done
   [ -n "$acquired" ] || fail a "a new run with mutex 'e2e' did not start: the mutex was not released"
   api POST "/api/v1/runs/$PROBE/cancel" -o /dev/null || true
+fi
+
+# ---- 5. (g-race) approve within a second of killing the owner ---------------
+#
+# Scenario (g) above approves only after the takeover. This one approves right
+# after the force delete, while the killed agent may still be draining: it may
+# see the approval and finish the run itself, or (its token revoked with its
+# pod) leave the run to a takeover. Either way the run must end Succeeded, with
+# each step once; it must never be failed by the dying agent.
+CUR=g-race
+echo "== (g-race) approve within a second of force-deleting the owner"
+kubectl -n "$NS" rollout status deployment/unified-cd-k8s-agent --timeout=5m >/dev/null \
+  || die g-race "the agent Deployment did not become ready again"
+for i in $(seq 1 60); do
+  n=$(apic GET /api/v1/agents | js 'd.filter(a=>(a.labels||[]).includes("kind:kubernetes")).length')
+  [ "${n:-0}" -ge 2 ] && break
+  sleep 3
+done
+RUN[g-race]=$(api POST /api/v1/runs -H 'Content-Type: application/json' -d '{"jobName":"e2e-approval"}' | js 'd.id') \
+  || die g-race "triggering e2e-approval failed"
+GR=${RUN[g-race]}
+echo "   g-race $GR"
+pending=""
+for i in $(seq 1 100); do
+  [ "$(apic GET "/api/v1/runs/$GR/approvals" | js 'd.filter(a=>a.status==="Pending").length')" = 1 ] && { pending=1; break; }
+  sleep 3
+done
+[ -n "$pending" ] || die g-race "the approval never became pending"
+GR_OWNER=$(api GET "/api/v1/runs/$GR" | js 'd.claimedBy||""')
+GR_POD=$(api GET /api/v1/agents | ID="$GR_OWNER" js '(d.find(a=>a.id===process.env.ID)||{}).hostname||""')
+[ -n "$GR_POD" ] || die g-race "no agent record for owner $GR_OWNER"
+GR_STEP=$(api GET "/api/v1/runs/$GR/approvals" | js 'd.find(a=>a.status==="Pending").stepIndex')
+kubectl -n "$NS" logs -f "$GR_POD" --timestamps >"$DIAG_DIR/agent-$GR_POD.log" 2>&1 &
+LOG_PIDS+=("$!")
+sleep 1
+echo "   force-deleting $GR_POD and approving at once"
+kc -n "$NS" delete pod "$GR_POD" --grace-period=0 --force --wait=false >/dev/null 2>&1
+api POST "/api/v1/runs/$GR/approvals/$GR_STEP" -H 'Content-Type: application/json' \
+  -d '{"decision":"approve","comment":"e2e-race"}' -o /dev/null || die g-race "approving step $GR_STEP failed"
+deadline=$((SECONDS + 600))
+st=""
+while [ $SECONDS -lt $deadline ]; do
+  st=$(run_status "$GR")
+  case "$st" in Succeeded|Failed|Cancelled) break ;; esac
+  sleep 5
+done
+api GET "/api/v1/runs/$GR/steps" >"$WORK/steps-g-race.json"
+logs "$GR" "$WORK/final-g-race.log"
+r=$(api GET "/api/v1/runs/$GR")
+echo "   g-race: $st claimEpoch=$(printf '%s' "$r" | js 'd.claimEpoch||0') owner=$(printf '%s' "$r" | js 'd.claimedBy||""') (killed: $GR_OWNER)"
+if [ "$st" != Succeeded ]; then
+  fail g-race "run $GR ended as '$st', expected Succeeded; steps: $(js 'd.filter(s=>s.kind!=="sidecar").map(s=>s.name+"="+s.status).join(",")' <"$WORK/steps-g-race.json")"
+  grep -E 'unified-cd: |failed to execute' "$WORK/final-g-race.log" | head -5 | sed "s/^/   g-race log: /" || true
+else
+  [ "$(count g-race '	built$')" = 1 ] || fail g-race "'built' appears $(count g-race '	built$') times"
+  [ "$(count g-race '	approved-and-continued$')" = 1 ] || fail g-race "'approved-and-continued' appears $(count g-race '	approved-and-continued$') times"
+  bad=$(js 'd.filter(s=>s.kind!=="sidecar"&&s.status!=="Succeeded").map(s=>s.name+"="+s.status).join(",")' <"$WORK/steps-g-race.json")
+  [ -z "$bad" ] || fail g-race "steps not Succeeded: $bad"
 fi
 
 if [ "${#FAILED[@]}" -gt 0 ]; then

@@ -362,11 +362,19 @@ turned into the stop inside the journaled call that saw it (`leaveIfRevokedJ`), 
 writes the call's result, so the 401 is never recorded as that effect's outcome for a successor to
 replay. A revoked agent also stops claiming and `Run` returns `ErrIdentityRevoked`.
 
-`isIdentityRevoked` must recognise every shape a 401 takes: a `StatusError`, the websocket
-executor's `UpgradeFailureError`, and the SPDY executor's plain `unable to upgrade connection:
-Unauthorized` (the shape a step exec gets, since the agent uses `remotecommand.NewSPDYExecutor`).
-Missing one turns a step started after the agent's Pod was deleted into a failed run. As a backstop,
-`explainPodLoss` treats an `Unauthorized` pod lookup after any failed exec the same way.
+`isIdentityRevoked` must recognise every shape a 401 takes, and only by type: a `StatusError`
+(`apierrors.IsUnauthorized`) or the websocket executor's `UpgradeFailureError`. The SPDY executor
+the agent uses (`remotecommand.NewSPDYExecutor`) returns a plain `unable to upgrade connection:
+Unauthorized`; `Executor.execArgv` converts exactly that transport error, by its innermost
+message, into an Unauthorized `StatusError` (`classifyExecErr`) before anything else wraps it.
+Never match the phrase in an arbitrary error: errors built from the shim's stderr (`ucd-sh status`,
+`exec-detached`) carry text a step controls (it can write its own pid and exit files), and a match
+there would let a job make every agent of its takeover group stop and exit in turn. Missing a real
+shape turns a step started after the agent's Pod was deleted into a failed run. As a backstop, the
+step execs that go through `explainPodLoss` (`RunDefault`, `RunNamedContainer`, `RunInScope`,
+`RunPostHook`) also treat an `Unauthorized` pod lookup after a failed exec as agent loss; the
+sidecar cache and artifact execs, the workspace clear and the step-directory cleanup rely on their
+own error being classified.
 
 *What would break:* a dying agent that reports "step failed" or deletes the Pod turns a run that
 a successor could have continued into a failed run. Every new code path that reports a result

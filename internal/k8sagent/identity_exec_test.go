@@ -3,6 +3,7 @@ package k8sagent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -107,6 +108,7 @@ func TestExecuteRun_RealExecRevokedTokenLeavesDurableRun(t *testing.T) {
 				assert.Empty(t, finished, "a durable run is left for its successor: no finish is reported")
 				assert.Empty(t, deleted, "the pod is kept for the successor")
 				keys := s.keys()
+				assert.Contains(t, keys, "main/s0/a1", "the 401 came from the step attempt's exec, not an earlier call")
 				assert.NotContains(t, keys, "main/s0/a1#r", "no attempt result records the 401 as the step's outcome")
 				assert.NotContains(t, keys, "main/s0/report#r", "no step verdict is recorded")
 				assert.True(t, a.identityRevoked.Load(), "the agent notes that its identity is revoked")
@@ -137,4 +139,68 @@ func TestK8sBackend_ExplainPodLoss_RevokedLookupLeavesDurableRun(t *testing.T) {
 		assert.Equal(t, durable, b.journal.Stopped(), "durable=%v: the journal stops only for a durable run", durable)
 		assert.Equal(t, durable, a.identityRevoked.Load(), "durable=%v", durable)
 	}
+}
+
+// spoofedPhrase is the exact text of the SPDY upgrade's 401. A step controls
+// files under /.ucd/steps/<key> (pid, exit) and the shim echoes their content
+// on stderr, so this text can reach an error built from shim output. Only the
+// executor's own transport error may count as a revoked identity.
+const spoofedPhrase = "unable to upgrade connection: Unauthorized"
+
+// spoofExecer answers the detached-step protocol with shim failures whose
+// stderr carries spoofedPhrase, as a step that wrote it into its pid file
+// would cause.
+type spoofExecer struct {
+	startFails bool
+	statuses   int
+}
+
+func (s *spoofExecer) execArgv(_ context.Context, _, _ string, argv []string, _, stderr io.Writer) (int, error) {
+	switch argv[1] {
+	case "exec-detached":
+		if s.startFails {
+			_, _ = io.WriteString(stderr, spoofedPhrase)
+			return 1, nil
+		}
+		return 0, nil
+	case "status":
+		s.statuses++
+		_, _ = io.WriteString(stderr, `parse /.ucd/steps/k/pid: strconv.Atoi: parsing "`+spoofedPhrase+`": invalid syntax`)
+		return 1, nil
+	}
+	return 1, errors.New("unexpected " + argv[1])
+}
+
+func TestIsIdentityRevoked_PlainTextIsNotRevoked(t *testing.T) {
+	assert.False(t, isIdentityRevoked(errors.New(spoofedPhrase)), "text alone never counts")
+	assert.False(t, isIdentityRevoked(fmt.Errorf("ucd-sh status exited 1: %s", spoofedPhrase)))
+}
+
+// Step-controlled text with the 401 phrase on the shim's stderr must not end
+// the step as agent loss, neither on the start nor while waiting for it.
+func TestRunDetached_SpoofedUnauthorizedTextIsNotRevoked(t *testing.T) {
+	t.Run("start", func(t *testing.T) {
+		_, err := runDetached(context.Background(), &spoofExecer{startFails: true}, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), spoofedPhrase, "the shim text is still reported")
+		assert.False(t, isIdentityRevoked(err), "err = %v", err)
+	})
+	t.Run("status", func(t *testing.T) {
+		c := &fakeClock{}
+		ex := &spoofExecer{}
+		_, err := runDetached(context.Background(), ex, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, stallTimings(c))
+		require.Error(t, err)
+		assert.False(t, isIdentityRevoked(err), "err = %v", err)
+		assert.NotEmpty(t, c.nap, "a status failure is retried for the stall budget, not ended at once")
+		assert.Greater(t, ex.statuses, 1)
+	})
+	t.Run("explainPodLoss", func(t *testing.T) {
+		pm := &fakePM{}
+		a := &K8sAgent{cfg: Config{Namespace: "ci"}, pm: pm}
+		b := newK8sBackend(a, "run-1", "job", "pod-default", "/workspace", nil, metav1.Time{})
+		b.journal = agentlib.NewJournal(agentlib.NewClientJournalTransport(agentlib.NewClient("http://127.0.0.1:1", "tok"), "a"), "run-1", 0, nil, nil, context.Background())
+		_ = b.explainPodLoss(context.Background(), "pod-default", fmt.Errorf("start detached step: ucd-sh exec-detached exited 1: %s", spoofedPhrase))
+		assert.False(t, b.journal.Stopped(), "a durable run is not left because of step-controlled text")
+		assert.False(t, a.identityRevoked.Load())
+	})
 }
