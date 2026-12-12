@@ -35,7 +35,9 @@ const queuedRunReaperBatch = 100
 // this reaper — that case is surfaced instead via the JobDetail unschedulable
 // banner. Without this reaper, label-unclaimable runs would stay "in
 // progress" forever. Leader-elected via an advisory lock so only one replica
-// acts. Returns immediately if st is nil.
+// acts. Returns immediately if st is nil. The first sweep runs once, right after a
+// wait of staleAfter from the call (see waitReaperStartupGrace), so a
+// restarted controller does not judge agents dead before they could reach it.
 func RunQueuedRunReaper(ctx context.Context, st store.Store, interval, minAge, staleAfter time.Duration) {
 	if st == nil {
 		return
@@ -43,15 +45,21 @@ func RunQueuedRunReaper(ctx context.Context, st store.Store, interval, minAge, s
 	if interval == 0 {
 		interval = 30 * time.Second
 	}
+	if !waitReaperStartupGrace(ctx, staleAfter) {
+		return
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+		metrics.ObservePass("queued_run_reaper", func() (int, int, error) { return runQueuedRunReaperOnce(ctx, st, minAge, staleAfter) })
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
-		metrics.ObservePass("queued_run_reaper", func() (int, int, error) { return runQueuedRunReaperOnce(ctx, st, minAge, staleAfter) })
 	}
 }
 

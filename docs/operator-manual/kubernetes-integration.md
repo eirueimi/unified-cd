@@ -394,7 +394,9 @@ runs, is not durable and fails when its agent is lost, as before.
 **Timing.** A takeover normally starts about 2 minutes after the loss: the controller treats the
 agent as lost when its heartbeat is 90 s stale, the stuck-run reaper sweeps every 30 s, and a
 durable agent polls for orphaned runs every 10 s (its claim long poll is 10 s instead of 30 s so
-the loop returns in time). A takeover needs a free `maxConcurrent` slot on the taking agent. A
+the loop returns in time). After a controller restart the first sweep runs once, right after a
+90 s wait from the process start, so a takeover cannot start earlier than that. A takeover needs a
+free `maxConcurrent` slot on the taking agent. A
 SIGTERM drain (a rolling upgrade) is unchanged: the agent still finishes in-flight runs within its
 grace period, and a shorter grace period now only means more takeovers.
 
