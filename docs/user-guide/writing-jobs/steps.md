@@ -531,6 +531,14 @@ not contain `/`**; a value that does causes the step to fail at expansion
 time (this is caught even for dynamic/expression-sourced dimensions, since
 values aren't known until expansion).
 
+**No secret values.** A dimension value becomes part of the combination key, which is stored with the
+step's reports, outputs and metrics labels. If an expanded dimension value (a `matrix:` dimension or a
+`foreach:` item, from `{{ .Secrets.NAME }}` or from a step output that holds a secret) contains a secret
+value of the run, the expansion fails on every agent with
+`matrix expansion for step "<step>": dimension "<name>" contains a secret value of this run; refusing to use it ...`
+and the run fails like any other expansion error. The message never prints the value. See
+[the troubleshooting entry](../../troubleshooting/steps-and-execution.md#a-step-is-refused-because-a-value-contains-a-secret-value).
+
 **Combination limit.** The number of combinations a single `matrix:` step
 may expand to (after `exclude` is applied) is capped — default **64** —
 configurable on the controller via the `--matrix-max-combinations` flag or

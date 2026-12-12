@@ -145,7 +145,7 @@ func cacheStepRun(t *testing.T, a *Agent, workDir, key string, restoreKeys ...st
 	var mu sync.Mutex
 	var hooks []deferredHook
 	require.NoError(t, executeCacheStep(context.Background(), a.Client, a.ID, step, "r1", sctx, &mu, &hooks,
-		newHostBackend(a, "r1", "test-job", workDir, nil), ScopeHandle{}))
+		newHostBackend(a, "r1", "test-job", workDir, nil), ScopeHandle{}, nil))
 	return hooks
 }
 

@@ -138,7 +138,7 @@ func TestExecuteCallStep_TimeoutHonorsContext(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	outputs, gotChildID, err := ExecuteCallStep(ctx, client, agentID, parentRunID, step, dsl.TemplateData{})
+	outputs, gotChildID, err := ExecuteCallStep(ctx, client, agentID, parentRunID, step, dsl.TemplateData{}, nil)
 	elapsed := time.Since(start)
 
 	require.Error(t, err)
@@ -399,7 +399,7 @@ func TestExecuteCallStep_ExpandsRunMetadataInParams(t *testing.T) {
 		Job:   dsl.JobData{Name: "parent-job"},
 		Agent: dsl.AgentData{ID: agentID},
 	}
-	_, _, err := ExecuteCallStep(context.Background(), NewClient(srv.URL, "tok"), agentID, parentRunID, step, data)
+	_, _, err := ExecuteCallStep(context.Background(), NewClient(srv.URL, "tok"), agentID, parentRunID, step, data, nil)
 	require.NoError(t, err)
 
 	mu.Lock()

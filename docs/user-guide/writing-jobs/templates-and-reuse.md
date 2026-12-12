@@ -417,6 +417,18 @@ steps:
 
 `call` steps wait for the called job to complete. The called job's run shares the parent run's context.
 
+**A call parameter must not contain a secret value.** A parameter is stored with the child run in the
+clear (the run's params, its display name and its metrics) and is readable by anyone who can read the
+child job. The call template context has no `.Secrets`, but a value built from a step output that holds a
+secret would carry it through. If an expanded parameter contains a secret value of the run, the call step
+fails before the child run is created, on every agent, with
+``call param "<name>" contains a secret value of this run; refusing to use it ...``. The message never
+prints the value. To give a child job a credential, pass the secret's *name* as a parameter and let the
+child job resolve it (see [Secrets](../secrets.md)). Detection matches the exact value and a few encodings
+only (see [Automatic Log Masking](../secrets.md#automatic-log-masking)), and a short secret can match a
+parameter that merely contains the same characters; see
+[the troubleshooting entry](../../troubleshooting/steps-and-execution.md#a-step-is-refused-because-a-value-contains-a-secret-value).
+
 Once the child run exists, the call step's status badge in the run detail view
 follows the child run's current status. This remains accurate if the parent
 agent stops before it can submit a final step report.

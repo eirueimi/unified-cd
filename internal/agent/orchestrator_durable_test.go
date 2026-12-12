@@ -130,7 +130,7 @@ func TestDurable_MatrixReplayUsesRecordedVariants(t *testing.T) {
 	collect := func(j *Journal, getData func() dsl.TemplateData) []string {
 		t.Helper()
 		var keys []string
-		err := runPipelineJ(context.Background(), j, PhaseMain, stages, getData, 0, Sequential,
+		err := runPipelineJ(context.Background(), j, PhaseMain, stages, getData, 0, nil, Sequential,
 			func(_ context.Context, s api.ClaimStep) error {
 				keys = append(keys, s.MatrixKey+"="+s.MatrixValues["env"])
 				assert.Nil(t, s.Matrix)
@@ -167,7 +167,7 @@ func TestDurable_MatrixExpansionErrorIsNotRecorded(t *testing.T) {
 	ft := &fakeJournalTransport{}
 	j, _ := newTestJournal(t, ft, nil)
 	err := runPipelineJ(context.Background(), j, PhaseMain, stages,
-		func() dsl.TemplateData { return dsl.TemplateData{} }, 0, Sequential,
+		func() dsl.TemplateData { return dsl.TemplateData{} }, 0, nil, Sequential,
 		func(context.Context, api.ClaimStep) error { return nil })
 	require.Error(t, err)
 	assert.Empty(t, ft.snapshot())

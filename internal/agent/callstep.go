@@ -9,6 +9,7 @@ import (
 
 	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/eirueimi/unified-cd/internal/dsl"
+	"github.com/eirueimi/unified-cd/internal/secrets"
 )
 
 // ExecuteCallStep launches a child Run for a `call:` step and polls until it
@@ -30,15 +31,19 @@ import (
 //
 // runID is the PARENT run's ID, used to publish the child link on a
 // non-terminal step report as soon as the child is created (see below).
-func ExecuteCallStep(ctx context.Context, client *Client, agentID, runID string, step api.ClaimStep, tplData dsl.TemplateData) (outputs map[string]string, childRunID string, err error) {
-	return ExecuteCallStepKeyed(ctx, client, agentID, runID, step, tplData, "")
+//
+// masker is the run's masker: an expanded param that contains a secret value
+// of the run fails the step before anything is sent (see refuseSecret). A nil
+// masker disables the check.
+func ExecuteCallStep(ctx context.Context, client *Client, agentID, runID string, step api.ClaimStep, tplData dsl.TemplateData, masker *secrets.Masker) (outputs map[string]string, childRunID string, err error) {
+	return ExecuteCallStepKeyed(ctx, client, agentID, runID, step, tplData, "", masker)
 }
 
 // ExecuteCallStepKeyed is ExecuteCallStep with an idempotency key for the child
 // run's creation: a durable run passes the call's journal key, so a successor
 // that creates the child again gets the child the lost agent made instead of a
 // second one. An empty key creates a child every time.
-func ExecuteCallStepKeyed(ctx context.Context, client *Client, agentID, runID string, step api.ClaimStep, tplData dsl.TemplateData, idempotencyKey string) (outputs map[string]string, childRunID string, err error) {
+func ExecuteCallStepKeyed(ctx context.Context, client *Client, agentID, runID string, step api.ClaimStep, tplData dsl.TemplateData, idempotencyKey string, masker *secrets.Masker) (outputs map[string]string, childRunID string, err error) {
 	// Expand templates in the call parameters.
 	// Stdout is not exposed to prevent previous step output from leaking into child job parameters.
 	// Expansion errors fail the step: these values become the child run's
@@ -53,6 +58,13 @@ func ExecuteCallStepKeyed(ctx context.Context, client *Client, agentID, runID st
 		expanded, err := dsl.ExpandStepTemplate(v, callCtx, "")
 		if err != nil {
 			return nil, "", fmt.Errorf("call param %q template: %w", k, err)
+		}
+		// Step outputs stay unfiltered in the in-run Steps context, so a param
+		// built from one can carry a secret. The child run's params, display
+		// name and metrics are stored in the clear: refuse, naming the param
+		// only. Use a secret-name param to hand a credential to a child job.
+		if err := refuseSecret(masker, fmt.Sprintf("call param %q", k), expanded); err != nil {
+			return nil, "", err
 		}
 		expandedParams[k] = expanded
 	}

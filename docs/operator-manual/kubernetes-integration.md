@@ -418,13 +418,18 @@ hours:
   gone the step fails with `its outputs cannot be re-evaluated after an agent takeover`.
   Values a template *computes* are journaled as computed, though: a `cache:` key or path, and
   the values of a `matrix` expansion. The journal never stores a secret value. If such a template
-  uses `{{ .Secrets.* }}`, or a step output that holds a secret, the agent refuses to journal it:
-  nothing is stored, the run fails (it is not retried and not left for takeover), and the run log
-  says `step "<name>": cache key or path contains a secret value; durable runs cannot store secret
-  values in the run journal` (or `matrix values contain a secret value ...`). The message never
-  prints the secret. To fix the job, take the secret out of the `cache:` `key:`/`path:` or the
-  `matrix` source, for example key the cache on a lock-file hash, or on a non-secret `vars` or
-  `params` value. The same job on a host agent, which keeps no journal, is not affected. See
+  uses `{{ .Secrets.* }}`, or a step output that holds a secret, the agent refuses it when it
+  expands the value, before it is journaled or sent anywhere: nothing is stored, the step (or the
+  `matrix` expansion) fails, and the run log says `step "<name>": cache key contains a secret
+  value of this run; refusing to use it ...` (or `cache path ...`, or `matrix expansion for step
+  "<name>": dimension "<dim>" contains a secret value ...`). This refusal is not specific to durable
+  runs: a host agent and a non-durable Kubernetes agent refuse the same values, because a cache key,
+  a `call:` parameter and a matrix value are stored outside the run in the clear (see the
+  troubleshooting entry). The journal's own check (`run journal failure: ... a secret value;
+  durable runs cannot store secret values in the run journal`) remains as a second line of defence.
+  The message never prints the secret. To fix the job, take the secret out of the `cache:`
+  `key:`/`path:` or the `matrix` source, for example key the cache on a lock-file hash, or on a
+  non-secret `vars` or `params` value. See
   [the troubleshooting entry](../troubleshooting/steps-and-execution.md#a-durable-run-fails-because-a-secret-would-be-stored-in-the-run-journal).
 - One journal record may hold at most 64 KiB of JSON. A record that is larger (in practice a
   large `matrix` expansion, or the frozen list of failed steps of a very wide run) is refused by

@@ -315,6 +315,18 @@ All three of the following forms are masked:
 > Masking is best-effort. Encoding forms not covered (e.g. `echo $SECRET | base32`) may not be masked.
 > Do not write commands that intentionally print secret values.
 
+**Limitation: only the exact value is matched.** The masker, and the checks that refuse a secret in a
+`call:` parameter, a `cache:` key or path, a `matrix`/`foreach` value or a step output, match the value
+itself and the forms in the table above (for a multi-line value, also each line of at least four bytes).
+They do not recognise a *derived* form: a fragment (`{{ .Secrets.creds | cut ":" 2 }}`), the base64 of
+`user:password` (as in basic auth or a Docker `auth` field, which does not contain the base64 of either
+part), base64url or hex, or a token minted from a secret. Such a value is neither masked in logs nor
+refused. Treat anything computed from a secret as a secret yourself, and do not print it.
+
+**A secret cannot be used as a cache key, a `call:` parameter or a matrix value.** If an expanded value of one
+of these contains a secret value of the run, the step fails and says which field; see
+[the troubleshooting entry](../troubleshooting/steps-and-execution.md#a-step-is-refused-because-a-value-contains-a-secret-value).
+
 ---
 
 ## Security Model

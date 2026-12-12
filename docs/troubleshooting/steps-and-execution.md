@@ -27,43 +27,78 @@ passing it through `or`, `and`, `with`, `range`, a pipeline, or a named
 template. Rewrite the job so the secret name is a literal `with:` value that
 feeds the exact `index .Secrets .Params.NAME` form.
 
-## A durable run fails because a secret would be stored in the run journal
+## A step is refused because a value contains a secret value
 
 **Symptom**
 
-A run on a Kubernetes agent with durable runs fails, and the run's System log (step index -1) shows
-one of:
+A `call:`, `cache:` or `matrix`/`foreach` step fails on any agent (host or Kubernetes, durable or not).
+The run's System log (step index -1) shows one of:
 
 ```
-run journal failure: step "build": cache key or path contains a secret value; durable runs cannot store secret values in the run journal (journal key "main/s0/cache-restore#r"; ...)
-run journal failure: step "deploy": matrix values contain a secret value; durable runs cannot store secret values in the run journal (journal key "main/s1/matrix"; ...)
+unified-cd: step "deploy": call param "key" contains a secret value of this run; refusing to use it because it would be stored outside the run's secret store (the value is not shown)
+unified-cd: step "build": cache key contains a secret value of this run; refusing to use it because it would be stored outside the run's secret store (the value is not shown)
+unified-cd: step "build": cache path contains a secret value of this run; refusing to use it ...
+unified-cd: step "build": cache restoreKeys contains a secret value of this run; refusing to use it ...
+unified-cd: matrix expansion for step "deploy": dimension "env" contains a secret value of this run; refusing to use it ...
 ```
 
-Any other journaled value that came from a template and holds a secret produces the same sentence
-with a generic start, for example:
+The message names the field and never contains the secret.
+
+**Cause**
+
+The expanded value contains the value of one of the run's secrets, taken from `{{ .Secrets.NAME }}` or
+from a step output that holds a secret (step outputs are kept unfiltered inside the run). These values do
+not stay in the run: a `call:` parameter is stored with the child run (its params, display name and
+metrics) in the clear; a cache key is stored in the audit log and in the cache entry's metadata in object
+storage; a matrix value becomes part of the step's name and variant in reports, outputs and metrics labels.
+The agent refuses them rather than masking them, because a masked key or parameter would mean something else.
+
+Detection matches the secret's exact value and a few encodings (see [Automatic Log
+Masking](../user-guide/secrets.md#automatic-log-masking)), so a short secret can cause a refusal that looks
+unrelated: with a secret whose value is `42`, the key `node-v42` is refused. A value derived from a secret
+in another form (for example the base64 of `user:password`) is not detected.
+
+**Fix**
+
+Take the secret out of the field. Key the cache on something that is not secret, such as a lock-file hash, a
+`vars` value or a `params` value; drive a `matrix` from non-secret values. To give a child job a credential,
+pass the secret's *name* as the parameter and let the child job read it as a secret. If the refusal comes
+from a short secret matching part of an unrelated value, do not reference that secret in this job, or rename
+the key or parameter value so it does not contain the secret's characters.
+
+## A durable run fails because a secret would be stored in the run journal
+
+This is the second line of defence behind the refusal above. The agent refuses a `cache:` key or path and a
+`matrix` value that contains a secret when it expands them, so a durable run normally fails with the
+messages in [the previous entry](#a-step-is-refused-because-a-value-contains-a-secret-value) and never
+reaches the journal.
+
+**Symptom**
+
+A run on a Kubernetes agent with durable runs fails, and the run's System log (step index -1) shows:
 
 ```
 run journal failure: a journaled value contains a secret value; durable runs cannot store secret values in the run journal (journal key "<key>"; remove the secret from it)
 ```
 
-The message never contains the secret itself. Error text of a failed step is not refused: it is
+This generic message is now only a fallback: it appears for a journaled payload type that has no list of
+the strings that come from templates, and for which the journal therefore checks every string. (The
+payload types for a `cache:` restore and a `matrix` expansion produce a more specific start, `cache key or
+path contains` and `matrix values contain`, but the agent-side refusal stops those values before they get
+there.) The message never contains the secret itself. Error text of a failed step is not refused: it is
 stored with the secret masked as `***`.
 
 **Cause**
 
-A durable run records the values its templates compute (a `cache:` `key:` and `path:`, the values of
-a `matrix` expansion) in the run's journal in the controller database, so that another agent can take
-the run over. The journal never stores a secret value. The `cache:` key or path used
-`{{ .Secrets.NAME }}`, or the cache key or matrix values came from a step output that holds a secret.
-Nothing was stored, and the run fails rather than being retried or handed to another agent. The same
-job on a host agent, which keeps no journal, is not affected.
+A durable run records the values its templates compute in the run's journal in the controller database, so
+that another agent can take the run over. The journal never stores a secret value. Nothing was stored, and
+the run fails rather than being retried or handed to another agent. The same job on a host agent, which
+keeps no journal, has no journal check (but the agent-side refusal above still applies).
 
 **Fix**
 
-Remove the secret from the `cache:` `key:` or `path:`, or from the `matrix` source. Key the cache on
-something that is not secret, such as a lock-file hash, a `vars` value or a `params` value. If a step
-output feeds the matrix, make that output a non-secret value. To keep the job as it is, run it on a
-host agent, or set `durableRuns: false` on the Kubernetes agent.
+Remove the secret from the template that computes the value, as described in the previous entry. If you
+see this message for a payload you did not expect, report it as a bug.
 
 ## Job isolation
 

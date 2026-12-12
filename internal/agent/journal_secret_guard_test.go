@@ -27,13 +27,16 @@ func assertNoSecretInJournal(t *testing.T, h *durableHarness, secret string) {
 	}
 }
 
+// assertSecretRefusal checks that the agent refused the value before it was
+// journaled (the journal guard is the second line, covered by the unit tests
+// below): the run failed, the log names the field and never the value.
 func assertSecretRefusal(t *testing.T, h *durableHarness, secret, wantFragment string) {
 	t.Helper()
 	assert.Equal(t, []string{"Failed"}, h.finishStatuses())
 	found := false
 	for _, l := range h.systemLines() {
 		assert.NotContains(t, l, secret, "the run log must never print the secret")
-		if strings.Contains(l, "cannot store secret values in the run journal") && strings.Contains(l, wantFragment) {
+		if strings.Contains(l, wantFragment) {
 			found = true
 		}
 	}
@@ -52,9 +55,7 @@ func TestDurableSecretGuard_CacheKeyWithSecretFailsRun(t *testing.T) {
 	b := newFakeDurableBackend()
 	h.resume(c, b)
 
-	assertSecretRefusal(t, h, secret, `step "build": cache key or path contains a secret value`)
-	_, stored := h.entry("main/s0/cache-restore#r")
-	assert.False(t, stored, "nothing is appended for the refused row")
+	assertSecretRefusal(t, h, secret, `step "build": cache key contains a secret value`)
 	assert.Empty(t, b.cacheSaveKeys(), "no cache save is registered")
 }
 
@@ -67,7 +68,7 @@ func TestDurableSecretGuard_CachePathWithSecretFailsRun(t *testing.T) {
 	c.SecretsNeeded = []string{"TOKEN"}
 
 	h.resume(c, newFakeDurableBackend())
-	assertSecretRefusal(t, h, secret, `step "build": cache key or path contains a secret value`)
+	assertSecretRefusal(t, h, secret, `step "build": cache path contains a secret value`)
 }
 
 func TestDurableSecretGuard_MatrixValueFromSecretOutputFailsRun(t *testing.T) {
@@ -85,7 +86,7 @@ func TestDurableSecretGuard_MatrixValueFromSecretOutputFailsRun(t *testing.T) {
 	b.scripts["gen"] = durableScript{Stdout: secret}
 	h.resume(c, b)
 
-	assertSecretRefusal(t, h, secret, `step "deploy": matrix values contain a secret value`)
+	assertSecretRefusal(t, h, secret, `matrix expansion for step "deploy": dimension "env" contains a secret value`)
 	_, stored := h.entry("main/s1/matrix")
 	assert.False(t, stored)
 	assert.NotContains(t, b.ranSteps(), "deploy")
@@ -100,7 +101,7 @@ func TestDurableSecretGuard_EscapedSecretIsDetected(t *testing.T) {
 	c.SecretsNeeded = []string{"TOKEN"}
 
 	h.resume(c, newFakeDurableBackend())
-	assertSecretRefusal(t, h, secret, `cache key or path contains a secret value`)
+	assertSecretRefusal(t, h, secret, `cache key contains a secret value`)
 }
 
 func TestDurableSecretGuard_NoSecretInTemplatesSucceeds(t *testing.T) {
@@ -202,10 +203,10 @@ func TestDurableSecretGuard_TakeoverChecksAgainstTheRefetchedSecret(t *testing.T
 	h.resume(c, second)
 
 	// The backend's call log is shared across the agents: step one's restore
-	// ran once (it is replayed, not repeated), and step two's own restore ran
-	// with the real value before its journal row was refused.
-	assert.Equal(t, []string{"k1", "k2-tok-B-second"}, second.cacheRestoreKeys())
-	assertSecretRefusal(t, h, "tok-B-second", `step "two": cache key or path contains a secret value`)
+	// ran once (it is replayed, not repeated), and step two's key is refused
+	// against the refetched secret before any restore is attempted.
+	assert.Equal(t, []string{"k1"}, second.cacheRestoreKeys())
+	assertSecretRefusal(t, h, "tok-B-second", `step "two": cache key contains a secret value`)
 	assertNoSecretInJournal(t, h, "tok-A-first")
 }
 

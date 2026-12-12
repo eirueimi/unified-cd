@@ -127,6 +127,16 @@ steps:
 
 The `path`, `key`, and `restoreKeys` strings support template expressions (e.g. `path: {{ .Params.working_dir }}/node_modules`, `key: go-vendor-{{ hashFile "go.sum" }}`). A `path` or `key` that fails to expand (or expands to empty) fails the step on both agents.
 
+**A cache `key`, `path` or `restoreKeys` entry must not contain a secret value.** The key is stored in the
+clear in the controller's audit log and in the cache entry's metadata in object storage, and the agent logs
+it. If an expanded `key`, `path` or `restoreKeys` entry contains a secret value of the run (from
+`{{ .Secrets.NAME }}` or from a step output that holds a secret), the cache step fails before anything is
+sent, on every agent and for durable and non-durable runs alike, with
+`cache key contains a secret value of this run; refusing to use it ...` (or `cache path ...`,
+`cache restoreKeys ...`). The message never prints the value. Key the cache on something that is not secret,
+such as a lock-file hash or a `params` value. See
+[the troubleshooting entry](../../troubleshooting/steps-and-execution.md#a-step-is-refused-because-a-value-contains-a-secret-value).
+
 `hashFile` is available only in the cache step's `key`, `path` and `restoreKeys` templates, and only on the standard (host) agent, including its isolated claim pods (not in a step that runs in a scope container, which fails with the same workspace error). It hashes files matched by a glob relative to the job workspace root (not the agent's own working directory); absolute paths, `..` segments, symlinked directories in the pattern, and non-regular files (devices, directories) are rejected. It is **not** available on the Kubernetes agent: the workspace lives in the job pod, which the agent process cannot read, so a cache step using `hashFile` there fails with `hashFile: the job workspace is not readable from this agent`; use a literal or parameter-derived key instead. Templates the controller evaluates (`displayName`, `agentSelector`, `concurrency`, `volumes`, webhook mappings), `foreach`/`matrix` sources, and other step text cannot use it: they fail with `hashFile is only available in step-time templates (cache key/path)` (controller) or the workspace error above (agent), because the controller never reads files on behalf of a job definition.
 On hit, the cached directory is restored before the step runs. On miss, the directory is saved after the run completes.
 
