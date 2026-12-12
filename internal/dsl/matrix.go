@@ -3,6 +3,7 @@ package dsl
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -95,7 +96,41 @@ func EvalMatrixChecked(def MatrixDef, data TemplateData, maxCombos int, check fu
 	if len(filtered) > maxCombos {
 		return nil, fmt.Errorf("matrix expands to %d combinations, exceeding the limit of %d", len(filtered), maxCombos)
 	}
+	uniqueMatrixKeys(filtered)
 	return filtered, nil
+}
+
+// uniqueMatrixKeys makes every combo's Key distinct. A source that repeats a
+// value (for example "a,a") yields combinations with the same Key, and the Key
+// is the identity of a variant everywhere downstream: the journal key of its
+// steps, its step results, outputs and log streams. Two variants that shared
+// it would be one variant to a durable run, which would replay the first
+// instead of running the second. The first occurrence keeps its Key; each
+// later repeat gets "#<position>" appended (the position in the expanded list,
+// which is deterministic), moved on if that is taken by another combination.
+// Values (what a step sees as .Matrix) are untouched, so every repeat still
+// runs, once.
+func uniqueMatrixKeys(combos []MatrixCombo) {
+	taken := make(map[string]bool, len(combos))
+	for _, c := range combos {
+		taken[c.Key] = true
+	}
+	seen := make(map[string]bool, len(combos))
+	for i := range combos {
+		k := combos[i].Key
+		if !seen[k] {
+			seen[k] = true
+			continue
+		}
+		for n := i; ; n++ {
+			cand := k + "#" + strconv.Itoa(n)
+			if !taken[cand] {
+				taken[cand], seen[cand] = true, true
+				combos[i].Key = cand
+				break
+			}
+		}
+	}
 }
 
 // matchesAnyExclude reports whether values matches at least one exclude entry

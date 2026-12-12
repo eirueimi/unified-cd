@@ -568,6 +568,8 @@ its combinations** into a map keyed by combination key:
 
 **`foreach:` is sugar for a single-dimension `matrix:`.** `foreach: {key: X, in: [...]}` is equivalent to a one-dimension `matrix:` named `X`, and `{{ .Foreach.X }}` reads the same value as `{{ .Matrix.X }}` would. Declaring both `foreach:` and `matrix:` on the same step is a mutual-exclusion error at apply time.
 
+**Repeated values still run once each.** A value that appears more than once in a dimension (for example a source that resolves to `a,a`) is run once per occurrence. The combination key is the identity of a variant (its step results, outputs, logs and, on a durable run, its journal entries), so the first occurrence keeps its key (`a`) and each later one gets `#<position>` appended (`a#1`, where the position is its index in the expanded list). `{{ .Matrix.X }}` is the plain value in every occurrence.
+
 **`approval` and `matrix`/`foreach` cannot be specified together** — expanded combinations share one (run_id, step_index) approval decision row, which has no way to represent per-combination decisions, so declaring both on the same step is rejected at apply time.
 
 A `call` step with a matrix launches one child run per combination, and the outputs become an aggregated map.

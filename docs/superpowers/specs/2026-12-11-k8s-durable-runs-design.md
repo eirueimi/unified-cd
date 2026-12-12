@@ -156,7 +156,11 @@ If the journal already has a result for `key`, return it without calling `fn`.
 Otherwise append an intent row, call `fn`, append the result row. Keys are
 deterministic: built from phase (`main`, `drain1`, `finally`, `drain2`,
 `close`), stage index, step index, matrix variant, attempt number and hook
-sequence. Examples of what is journaled:
+sequence. The matrix variant is the combination key, which is unique per
+variant: the matrix expansion appends `#<position>` to the key of a repeated
+value (`a,a` gives `a` and `a#1`), so two variants never share a journal key.
+
+Examples of what is journaled:
 
 | Decision or effect | Recorded payload |
 |---|---|

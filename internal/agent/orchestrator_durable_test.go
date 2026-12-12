@@ -1392,3 +1392,42 @@ func TestDurable_ExecKeyNonceJournaledBeforeStartAndReusedOnTakeover(t *testing.
 	require.Len(t, calls, 2)
 	assert.Equal(t, execCall{Key: journaledAtStart, Resume: true}, calls[1], "the successor resumes the journaled execution")
 }
+
+// A repeated matrix value (here "a,a") is two variants: in a durable run each
+// has its own journal key, so the second is executed, not replayed from the
+// first, and a successor that takes over after the first only runs the second.
+func TestDurable_DuplicateMatrixValuesRunEachVariantOnce(t *testing.T) {
+	claim := func() api.ClaimResponse {
+		return simpleDurableClaim("run-dupmatrix", api.ClaimStep{
+			Name: "m", Run: "echo {{ .Matrix.env }}",
+			Matrix: &api.ClaimMatrixDef{Dimensions: []api.ClaimMatrixDimension{
+				{Name: "env", Source: api.ClaimForeachSource{Literal: []string{"a", "a"}}},
+			}},
+		})
+	}
+
+	ref := newDurableHarness(t)
+	rc := ref.begin(claim())
+	refB := newFakeDurableBackend()
+	ref.runUntil(rc, refB, nil)
+	assert.Equal(t, []string{"m/a", "m/a#1"}, refB.ranSteps(), "both variants run")
+	assert.Equal(t, []string{"Succeeded"}, ref.finishStatuses())
+
+	// Each variant has its own journal key, so a successor replays both from
+	// the record and starts neither again.
+	h := newDurableHarness(t)
+	c := h.begin(claim())
+	first := newFakeDurableBackend()
+	h.runUntil(c, first, nil)
+	for _, k := range []string{"main/s0/v=a/a1#r", "main/s0/v=a%231/a1#r"} {
+		_, ok := h.entry(k)
+		assert.True(t, ok, "journal entry %q", k)
+	}
+	assert.ElementsMatch(t, []string{"m/a", "m/a#1"}, first.ranSteps())
+	assert.Equal(t, 1, first.startsOf(ExecKey("run-dupmatrix", "main/s0/v=a/a1")))
+	assert.Equal(t, 1, first.startsOf(ExecKey("run-dupmatrix", "main/s0/v=a%231/a1")))
+	h.takeover()
+	second := first.nextAgent()
+	h.resume(c, second)
+	assert.Empty(t, second.ranSteps(), "a finished variant is never run again")
+}
