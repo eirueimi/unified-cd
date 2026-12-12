@@ -342,6 +342,12 @@ expansion, fails with an error that names the field (`call param "<name>"`, `cac
 parameter would silently change meaning. The check is agent-side only; the controller cannot tell a secret
 from any other string.
 
+Direct `{{ .Secrets.* }}` references in these fields are rejected statically (`checkStepNoSecretExpansions`,
+`internal/dsl/secret_expansion.go`: `Job.Validate`, `JobTemplate.Validate`, the git resolver's resolved-spec
+check and `buildClaimResponse` for jobs stored earlier), because the controller collects `secretsNeeded`
+from `run:` and `env:` only: such a secret is never fetched and the field would render empty. The runtime
+refusal covers what the static check cannot see, a secret that reaches the field through a step output.
+
 *What this rules out:* a new place where the agent expands a template into something it sends to the
 controller or an object store must call `refuseSecret` on the expanded value first. The journal guard below
 is the second line, not a substitute.

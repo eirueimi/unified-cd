@@ -213,9 +213,9 @@ func TestExecuteCacheStep_RefusesSecret(t *testing.T) {
 		cs   dsl.CacheStep
 		want string
 	}{
-		{"key from secrets", dsl.CacheStep{Key: "k-{{ .Secrets.TOK }}", Path: "p"}, "cache key contains a secret value"},
+		{"key from step output (index form)", dsl.CacheStep{Key: `k-{{ index .Steps.tok.Outputs "t" }}`, Path: "p"}, "cache key contains a secret value"},
 		{"key from step output", dsl.CacheStep{Key: "k-{{ .Steps.tok.Outputs.t }}", Path: "p"}, "cache key contains a secret value"},
-		{"path from secrets", dsl.CacheStep{Key: "k", Path: "d-{{ .Secrets.TOK }}"}, "cache path contains a secret value"},
+		{"path from step output", dsl.CacheStep{Key: "k", Path: "d-{{ .Steps.tok.Outputs.t }}"}, "cache path contains a secret value"},
 		{"restoreKeys", dsl.CacheStep{Key: "k", Path: "p", RestoreKeys: []string{"r-{{ .Steps.tok.Outputs.t }}"}}, "cache restoreKeys contains a secret value"},
 	}
 	for _, tc := range cases {
@@ -240,7 +240,8 @@ func TestExecuteCacheStep_RefusesSecret(t *testing.T) {
 }
 
 func TestExecuteCacheStep_NoSecretAndNoOpMaskerUnchanged(t *testing.T) {
-	data := dsl.TemplateData{Secrets: map[string]string{"TOK": specialSecret}}
+	data := dsl.TemplateData{Secrets: map[string]string{"TOK": specialSecret},
+		Steps: map[string]dsl.StepData{"tok": {Outputs: map[string]any{"t": specialSecret}}}}
 	for name, m := range map[string]*secrets.Masker{
 		"no secret in the key": secrets.NewMasker([]string{specialSecret}),
 		"NoOpMasker":           secrets.NoOpMasker,
@@ -249,7 +250,7 @@ func TestExecuteCacheStep_NoSecretAndNoOpMaskerUnchanged(t *testing.T) {
 			a := newCacheTestAgent(t)
 			key := "deps-v1"
 			if name == "NoOpMasker" {
-				key = "k-{{ .Secrets.TOK }}"
+				key = "k-{{ .Steps.tok.Outputs.t }}"
 			}
 			var mu sync.Mutex
 			var hooks []deferredHook
@@ -273,7 +274,7 @@ func TestRunPipeline_RefusesSecretMatrixValue(t *testing.T) {
 		Secrets: map[string]string{"TOK": specialSecret},
 		Steps:   map[string]dsl.StepData{"gen": {Outputs: map[string]any{"k": "a " + specialSecret}}},
 	}
-	for _, expr := range []string{"{{ .Secrets.TOK }}", "{{ .Steps.gen.Outputs.k }}"} {
+	for _, expr := range []string{"{{ .Steps.gen.Outputs.k }}", `{{ index .Steps.gen.Outputs "k" }}`} {
 		for _, durable := range []bool{false, true} {
 			name := expr
 			if durable {
@@ -315,8 +316,8 @@ func TestRunPipeline_MatrixWithoutSecretUnchanged(t *testing.T) {
 		}))
 	assert.Equal(t, []string{"a", "b"}, got)
 	// NoOpMasker never refuses.
-	require.NoError(t, runPipelineJ(context.Background(), nil, "", []api.ClaimStage{{Step: ptrStep(matrixOver("{{ .Secrets.TOK }}"))}},
-		func() dsl.TemplateData { return dsl.TemplateData{Secrets: map[string]string{"TOK": specialSecret}} }, 0, secrets.NoOpMasker, Sequential,
+	require.NoError(t, runPipelineJ(context.Background(), nil, "", []api.ClaimStage{{Step: ptrStep(matrixOver("{{ .Steps.gen.Outputs.k }}"))}},
+		func() dsl.TemplateData { return dsl.TemplateData{Steps: map[string]dsl.StepData{"gen": {Outputs: map[string]any{"k": specialSecret}}}} }, 0, secrets.NoOpMasker, Sequential,
 		func(context.Context, api.ClaimStep) error { return nil }))
 }
 
@@ -343,7 +344,7 @@ func TestRunPipeline_RefusesSecretMatrixValueBeforeSplit(t *testing.T) {
 			Secrets: map[string]string{"TOK": sec},
 			Steps:   map[string]dsl.StepData{"gen": {Outputs: map[string]any{"k": sec}}},
 		}
-		for _, expr := range []string{"{{ .Secrets.TOK }}", "{{ .Steps.gen.Outputs.k }}"} {
+		for _, expr := range []string{"{{ .Steps.gen.Outputs.k }}", `{{ index .Steps.gen.Outputs "k" }}`} {
 			t.Run(name+" "+expr, func(t *testing.T) {
 				ran := false
 				err := runPipelineJ(context.Background(), nil, PhaseMain, []api.ClaimStage{{Step: ptrStep(matrixOver(expr))}},
@@ -374,9 +375,9 @@ func TestRunClaim_RefusesSecretMatrixInMainAndFinally(t *testing.T) {
 
 				rs, srv := newRecordingServer(t, agentID, map[string]string{"TOK": sec})
 				a := &Agent{ID: agentID, Client: NewClient(srv.URL, "tok")}
-				mx := matrixOver("{{ .Secrets.TOK }}")
+				mx := matrixOver("{{ .Steps.tok.Outputs.t }}")
 				claim := api.ClaimResponse{Native: true, RunID: "run-matrix", JobName: "refuse-job", SecretsNeeded: []string{"TOK"},
-					Stages: []api.ClaimStage{{Step: &api.ClaimStep{Index: 0, Name: "first", Run: "echo hi"}}}}
+					Stages: []api.ClaimStage{{Step: &api.ClaimStep{Index: 0, Name: "tok", Run: "echo hi", Outputs: map[string]string{"t": "{{ .Secrets.TOK }}"}}}}}
 				if phase == "main" {
 					mx.Index, mx.StageIndex = 1, 1
 					claim.Stages = append(claim.Stages, api.ClaimStage{Step: &mx})
@@ -431,14 +432,11 @@ func TestRunClaim_RefusesSecretValues(t *testing.T) {
 		{"call param from output", api.ClaimStep{Index: 1, StageIndex: 1, Name: "deploy",
 			Call: &api.ClaimCallStep{Job: "child-job", Params: map[string]string{"key": "{{ .Steps.tok.Outputs.t }}"}}},
 			`step "deploy": call param "key" contains a secret value`, "/children"},
-		{"cache key from secrets", api.ClaimStep{Index: 1, StageIndex: 1, Name: "deps",
-			Cache: &dsl.CacheStep{Key: "k-{{ .Secrets.TOK }}", Path: "p"}},
-			`step "deps": cache key contains a secret value`, "/objects"},
 		{"cache key from output", api.ClaimStep{Index: 1, StageIndex: 1, Name: "deps",
 			Cache: &dsl.CacheStep{Key: "k-{{ .Steps.tok.Outputs.t }}", Path: "p"}},
 			`step "deps": cache key contains a secret value`, "/objects"},
 		{"cache path", api.ClaimStep{Index: 1, StageIndex: 1, Name: "deps",
-			Cache: &dsl.CacheStep{Key: "k", Path: "d-{{ .Secrets.TOK }}"}},
+			Cache: &dsl.CacheStep{Key: "k", Path: "d-{{ .Steps.tok.Outputs.t }}"}},
 			`step "deps": cache path contains a secret value`, "/objects"},
 		{"matrix from output", func() api.ClaimStep {
 			s := matrixOver("{{ .Steps.tok.Outputs.t }}")

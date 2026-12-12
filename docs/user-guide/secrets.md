@@ -324,8 +324,10 @@ They do not recognise a *derived* form: a fragment (`{{ .Secrets.creds | cut ":"
 part), base64url or hex, or a token minted from a secret. Such a value is neither masked in logs nor
 refused. Treat anything computed from a secret as a secret yourself, and do not print it.
 
-**A secret cannot be used as a cache key, a `call:` parameter or a matrix value.** If an expanded value of one
-of these contains a secret value of the run, the step fails and says which field; see
+**A secret cannot be used as a cache key, a `call:` parameter or a matrix value.** `{{ .Secrets.NAME }}` in a
+cache `key`, `path` or `restoreKeys` entry or in a `matrix`/`foreach` source is rejected when the job is
+applied. If an expanded value of one of these fields (or of a `call:` parameter) contains a secret value of
+the run that arrived through a step output, the step fails and says which field; see
 [the troubleshooting entry](../troubleshooting/steps-and-execution.md#a-step-is-refused-because-a-value-contains-a-secret-value).
 
 ---

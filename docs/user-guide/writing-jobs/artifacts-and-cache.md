@@ -129,9 +129,10 @@ The `path`, `key`, and `restoreKeys` strings support template expressions (e.g. 
 
 **A cache `key`, `path` or `restoreKeys` entry must not contain a secret value.** The key is stored in the
 clear in the controller's audit log and in the cache entry's metadata in object storage, and the agent logs
-it. If an expanded `key`, `path` or `restoreKeys` entry contains a secret value of the run (from
-`{{ .Secrets.NAME }}` or from a step output that holds a secret), the cache step fails before anything is
-sent, on every agent and for durable and non-durable runs alike, with
+it. Writing `{{ .Secrets.NAME }}` in a `key`, `path` or `restoreKeys` entry is rejected when the job is
+applied (`cache.key must not reference {{ .Secrets.* }}`): the secret is not fetched for these fields, so
+the key would render empty. If an expanded `key`, `path` or `restoreKeys` entry contains a secret value of
+the run that arrived through a step output, the cache step fails before anything is sent, on every agent and for durable and non-durable runs alike, with
 `cache key contains a secret value of this run; refusing to use it ...` (or `cache path ...`,
 `cache restoreKeys ...`). The message never prints the value. Key the cache on something that is not secret,
 such as a lock-file hash or a `params` value. See

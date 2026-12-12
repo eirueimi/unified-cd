@@ -1,17 +1,32 @@
 # Migrating: a secret value in a `call:` param, cache key or matrix value is refused
 
 A job that puts a secret value into a `call:` parameter, a `cache:` key, path or `restoreKeys`
-entry, or a `matrix:`/`foreach:` value used to run on a host agent and on a non-durable
-Kubernetes agent. It now **fails**, on every agent, durable or not. The agent refuses the
-value before it is logged, sent to the controller or used, because these values are stored
+entry, or a `matrix:`/`foreach:` value used to run on every agent (only a durable Kubernetes run
+already refused it, at the run journal). It now **fails**, on every agent, durable or not,
+because these values are stored
 outside the run in the clear: a call parameter with the child run (its params, display name
 and metrics), a cache key in the audit log and in the cache entry's metadata in object storage,
 and a matrix value in step names, variants, outputs and metric labels.
 
 ## Which jobs break
 
-A job breaks when an expanded value contains the value of one of the run's secrets, taken from
-`{{ .Secrets.NAME }}` or from a step output that holds a secret:
+Two kinds of job break, and they fail at different times.
+
+**1. `{{ .Secrets.NAME }}` written directly in a cache `key`, `path` or `restoreKeys` entry, or in a
+`matrix`/`foreach` source.** This is now rejected when the job is applied (and when a run's spec is
+resolved, and at claim time for a job stored before the upgrade). Before, such a secret was not even
+fetched for the run, because the controller collects secret names from `run:` and `env:` only, so the
+field rendered with an empty value (a key like `deps-`) and the run succeeded on a wrong key.
+
+```
+spec.steps[1] (deps): cache.key must not reference {{ .Secrets.* }}: its expanded value is stored outside the run's secret store (...); use a non-secret value such as a params or vars value
+```
+
+The same wording applies to `cache.path`, `cache.restoreKeys[<n>]`, `foreach.in` and `matrix.<dimension>`.
+An already-stored job that does this fails its runs at claim time with the same message.
+
+**2. A step output that holds a secret, used in a `call:` parameter, a cache field or a matrix source.**
+This cannot be seen when the job is applied; the agent refuses the expanded value when the step runs:
 
 ```yaml
 steps:
@@ -26,7 +41,11 @@ steps:
         key: "{{ .Steps.tok.Outputs.t }}"     # refused
   - name: deps
     cache:
-      key: "deps-{{ .Secrets.CACHE_SALT }}"   # refused
+      key: "deps-{{ .Steps.tok.Outputs.t }}"  # refused at run time (kind 2)
+      path: node_modules
+  - name: deps2
+    cache:
+      key: "deps-{{ .Secrets.CACHE_SALT }}"   # rejected at apply (kind 1)
       path: node_modules
 ```
 
@@ -35,10 +54,10 @@ value that merely contains the same characters fail too (for example a secret `4
 `node-v42`, or a hash-derived key such as `go-{{ hashFile "go.sum" }}`). See the troubleshooting
 entry for these cases.
 
-## The error
+## The error at run time
 
-The step (or the matrix expansion, and with it the run) fails and the run's System log shows
-one of these lines. The value is never printed.
+For kind 2 the step (or the matrix expansion, and with it the run) fails and the run's System log
+shows one of these lines. The value is never printed.
 
 ```
 unified-cd: step "deploy": call param "key" contains a secret value of this run; refusing to use it because it would be stored outside the run's secret store (the value is not shown)

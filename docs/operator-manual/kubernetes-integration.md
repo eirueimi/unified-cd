@@ -418,7 +418,8 @@ hours:
   gone the step fails with `its outputs cannot be re-evaluated after an agent takeover`.
   Values a template *computes* are journaled as computed, though: a `cache:` key or path, and
   the values of a `matrix` expansion. The journal never stores a secret value. If such a template
-  uses `{{ .Secrets.* }}`, or a step output that holds a secret, the agent refuses it when it
+  uses `{{ .Secrets.* }}` (rejected when the job is applied: the secret is not fetched for these
+  fields), or a step output that holds a secret, the agent refuses it when it
   expands the value, before it is journaled or sent anywhere: nothing is stored, the step (or the
   `matrix` expansion) fails, and the run log says `step "<name>": cache key contains a secret
   value of this run; refusing to use it ...` (or `cache path ...`, or `matrix expansion for step

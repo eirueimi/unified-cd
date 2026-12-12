@@ -49,7 +49,8 @@ func TestDurableSecretGuard_CacheKeyWithSecretFailsRun(t *testing.T) {
 	h := newDurableHarness(t)
 	h.secrets = map[string]string{"TOKEN": secret}
 	c := h.begin(simpleDurableClaim("run-cache-secret",
-		api.ClaimStep{Name: "build", Cache: &dsl.CacheStep{Key: "deps-{{ .Secrets.TOKEN }}", Path: "node_modules", TTLDays: 7}}))
+		api.ClaimStep{Name: "gen", Run: "emit", Outputs: map[string]string{"t": "{{ .Secrets.TOKEN }}"}},
+		api.ClaimStep{Name: "build", Cache: &dsl.CacheStep{Key: "deps-{{ .Steps.gen.Outputs.t }}", Path: "node_modules", TTLDays: 7}}))
 	c.SecretsNeeded = []string{"TOKEN"}
 
 	b := newFakeDurableBackend()
@@ -59,7 +60,7 @@ func TestDurableSecretGuard_CacheKeyWithSecretFailsRun(t *testing.T) {
 	assert.Empty(t, b.cacheSaveKeys(), "no cache save is registered")
 	// The refused step IS recorded (JournalDo stores a failed result row), but
 	// only with the masked refusal text: the row exists and holds no value.
-	row, stored := h.entry("main/s0/cache-restore#r")
+	row, stored := h.entry("main/s1/cache-restore#r")
 	require.True(t, stored, "a failed result row is recorded")
 	assert.Contains(t, string(row), "cache key contains a secret value")
 	assert.NotContains(t, string(row), secret)
@@ -70,7 +71,8 @@ func TestDurableSecretGuard_CachePathWithSecretFailsRun(t *testing.T) {
 	h := newDurableHarness(t)
 	h.secrets = map[string]string{"TOKEN": secret}
 	c := h.begin(simpleDurableClaim("run-cache-path-secret",
-		api.ClaimStep{Name: "build", Cache: &dsl.CacheStep{Key: "deps", Path: "dir-{{ .Secrets.TOKEN }}", TTLDays: 7}}))
+		api.ClaimStep{Name: "gen", Run: "emit", Outputs: map[string]string{"t": "{{ .Secrets.TOKEN }}"}},
+		api.ClaimStep{Name: "build", Cache: &dsl.CacheStep{Key: "deps", Path: "dir-{{ .Steps.gen.Outputs.t }}", TTLDays: 7}}))
 	c.SecretsNeeded = []string{"TOKEN"}
 
 	h.resume(c, newFakeDurableBackend())
@@ -103,7 +105,8 @@ func TestDurableSecretGuard_EscapedSecretIsDetected(t *testing.T) {
 	h := newDurableHarness(t)
 	h.secrets = map[string]string{"TOKEN": secret}
 	c := h.begin(simpleDurableClaim("run-cache-escaped",
-		api.ClaimStep{Name: "build", Cache: &dsl.CacheStep{Key: "k-{{ .Secrets.TOKEN }}", Path: "p", TTLDays: 1}}))
+		api.ClaimStep{Name: "gen", Run: "emit", Outputs: map[string]string{"t": "{{ .Secrets.TOKEN }}"}},
+		api.ClaimStep{Name: "build", Cache: &dsl.CacheStep{Key: "k-{{ .Steps.gen.Outputs.t }}", Path: "p", TTLDays: 1}}))
 	c.SecretsNeeded = []string{"TOKEN"}
 
 	h.resume(c, newFakeDurableBackend())
@@ -194,12 +197,13 @@ func TestDurableSecretGuard_TakeoverChecksAgainstTheRefetchedSecret(t *testing.T
 	h := newDurableHarness(t)
 	h.secrets = map[string]string{"TOKEN": "tok-A-first"}
 	c := h.begin(simpleDurableClaim("run-takeover-secret",
+		api.ClaimStep{Name: "gen", Run: "emit", Outputs: map[string]string{"t": "{{ .Secrets.TOKEN }}"}},
 		api.ClaimStep{Name: "one", Cache: &dsl.CacheStep{Key: "k1", Path: "p", TTLDays: 1}},
-		api.ClaimStep{Name: "two", Cache: &dsl.CacheStep{Key: "k2-{{ .Secrets.TOKEN }}", Path: "p", TTLDays: 1}}))
+		api.ClaimStep{Name: "two", Cache: &dsl.CacheStep{Key: "k2-{{ .Steps.gen.Outputs.t }}", Path: "p", TTLDays: 1}}))
 	c.SecretsNeeded = []string{"TOKEN"}
 
 	first := newFakeDurableBackend()
-	h.runUntil(c, first, onJournalKey("main/s0/cache-reg"))
+	h.runUntil(c, first, onJournalKey("main/s1/cache-reg"))
 
 	h.takeover()
 	h.mu.Lock()

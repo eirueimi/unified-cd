@@ -678,6 +678,14 @@ func buildClaimResponse(c *store.ClaimedRun, globalVars map[string]string) (api.
 		return api.ClaimResponse{}, err
 	}
 
+	// A job stored before the rule existed may still read {{ .Secrets.* }} in a
+	// cache key or matrix source: that secret is never fetched, so the field
+	// would render empty and the run would succeed on a wrong key. Fail the
+	// claim instead (apply and the git resolver reject the same text).
+	if err := dsl.ValidateNoSecretExpansions(spec); err != nil {
+		return api.ClaimResponse{}, err
+	}
+
 	// Merge the globals, then the job's own spec.vars over them: nearest scope
 	// wins. Always a non-nil map, so the agent never has to special-case a
 	// missing one.

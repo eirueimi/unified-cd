@@ -675,6 +675,9 @@ func validateStepFull(name, run string, call *CallStep, uses *UsesStep, cache *C
 			return fmt.Errorf("%s (%s): foreach.in must be a non-empty list or expression", path, name)
 		}
 	}
+	if err := checkStepNoSecretExpansions(path, name, cache, foreach, matrix); err != nil {
+		return err
+	}
 	if foreach != nil && matrix != nil {
 		return fmt.Errorf("%s (%s): foreach and matrix are mutually exclusive", path, name)
 	}

@@ -532,9 +532,10 @@ time (this is caught even for dynamic/expression-sourced dimensions, since
 values aren't known until expansion).
 
 **No secret values.** A dimension value becomes part of the combination key, which is stored with the
-step's reports, outputs and metrics labels. If an expanded dimension value (a `matrix:` dimension or a
-`foreach:` item, from `{{ .Secrets.NAME }}` or from a step output that holds a secret) contains a secret
-value of the run (checked on the whole expanded expression, before it is split into items, so a secret that
+step's reports, outputs and metrics labels. A `matrix:` dimension or `foreach:` source that writes
+`{{ .Secrets.NAME }}` is rejected when the job is applied (`matrix.<dimension> must not reference
+{{ .Secrets.* }}`). If an expanded dimension value that arrived through a step output that holds a secret
+contains a secret value of the run (checked on the whole expanded expression, before it is split into items, so a secret that
 holds spaces, commas or `/` is caught too), the expansion fails on every agent with
 `matrix expansion for step "<step>": dimension "<name>" contains a secret value of this run; refusing to use it ...`
 and the run fails like any other expansion error. The message never prints the value. See

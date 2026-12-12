@@ -22,7 +22,7 @@ func referencedSecretNamesFromAST(tpl string) ([]string, error) {
 		Option("missingkey=zero").
 		Parse(normalizeSecretsRefs(tpl))
 	if err != nil {
-		return nil, fmt.Errorf("parse secret references: %w", err)
+		return nil, fmt.Errorf("parse secret references: %w: %w", errTemplateParse, err)
 	}
 	var names []string
 	for _, defined := range parsed.Templates() {

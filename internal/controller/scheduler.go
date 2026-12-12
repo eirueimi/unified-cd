@@ -423,6 +423,12 @@ func resolveGitPendingRuns(ctx context.Context, st store.Store, resolver *gittem
 			failResolved("forbidden step container target", verr)
 			continue
 		}
+		// A uses: template can also contribute a cache key or matrix source that
+		// reads {{ .Secrets.* }}, which apply-time validation of the job cannot see.
+		if verr := dsl.ValidateNoSecretExpansions(rspec); verr != nil {
+			failResolved("secret in a cache key or matrix source", verr)
+			continue
+		}
 		// Container references are validated against the merged pod, which for
 		// a named podTemplate is the run's resolved snapshot plus the job's
 		// override and any uses: contributions. This is the first point where

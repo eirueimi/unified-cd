@@ -44,10 +44,16 @@ unified-cd: matrix expansion for step "deploy": dimension "env" contains a secre
 
 The message names the field and never contains the secret.
 
+A job that writes `{{ .Secrets.NAME }}` directly in a cache `key`, `path` or `restoreKeys` entry, or in a
+`matrix`/`foreach` source, never gets this far: it is rejected when applied with
+`cache.key must not reference {{ .Secrets.* }}` (or `cache.path`, `cache.restoreKeys[<n>]`, `foreach.in`,
+`matrix.<dimension>`). The same message fails the claim of a run whose stored job predates the rule. Such a
+secret is not fetched for the run at all, so without the rejection the field would render empty.
+
 **Cause**
 
-The expanded value contains the value of one of the run's secrets, taken from `{{ .Secrets.NAME }}` or
-from a step output that holds a secret (step outputs are kept unfiltered inside the run). These values do
+The expanded value contains the value of one of the run's secrets, taken from a step output that holds a
+secret (step outputs are kept unfiltered inside the run). These values do
 not stay in the run: a `call:` parameter is stored with the child run (its params, display name and
 metrics) in the clear; a cache key is stored in the audit log and in the cache entry's metadata in object
 storage; a matrix value becomes part of the step's name and variant in reports, outputs and metrics labels.
@@ -70,7 +76,7 @@ A value derived from a secret in another form (for example the base64 of `user:p
 
 **Fix**
 
-Take the secret out of the field. Key the cache on something that is not secret, such as a lock-file hash, a
+Take the secret out of the field (and remove any `{{ .Secrets.* }}` that apply rejected). Key the cache on something that is not secret, such as a lock-file hash, a
 `vars` value or a `params` value; drive a `matrix` from non-secret values. To give a child job a credential,
 pass the secret's *name* as the parameter and let the child job read it as a secret. If the refusal comes
 from a short secret matching part of an unrelated value or from a generated key, stop referencing that secret
