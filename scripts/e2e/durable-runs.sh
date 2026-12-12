@@ -183,7 +183,7 @@ start_pf
 for i in $(seq 1 30); do api GET /api/v1/agents -o "$WORK/agents.json" 2>/dev/null && break; sleep 2; done
 echo "== both agent replicas registered and alive"
 for i in $(seq 1 60); do
-  n=$(apic GET /api/v1/agents | js 'd.filter(a=>(a.labels||[]).includes("kind:kubernetes")).length')
+  n=$(apic GET /api/v1/agents | js 'd.filter(a=>(a.labels||[]).includes("kind:kubernetes")).length') || n=0
   [ "${n:-0}" -ge 2 ] && break
   sleep 3
 done
@@ -487,7 +487,7 @@ echo "== (g-race) approve within a second of force-deleting the owner"
 kubectl -n "$NS" rollout status deployment/unified-cd-k8s-agent --timeout=5m >/dev/null \
   || die g-race "the agent Deployment did not become ready again"
 for i in $(seq 1 60); do
-  n=$(apic GET /api/v1/agents | js 'd.filter(a=>(a.labels||[]).includes("kind:kubernetes")).length')
+  n=$(apic GET /api/v1/agents | js 'd.filter(a=>(a.labels||[]).includes("kind:kubernetes")).length') || n=0
   [ "${n:-0}" -ge 2 ] && break
   sleep 3
 done
