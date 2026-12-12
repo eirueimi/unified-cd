@@ -327,7 +327,10 @@ the agent draws for each new attempt. The agent journals the key with the attemp
 nonce keeps any other process in the Pod from creating a later step's directory ahead of time and
 forging its `exit` file. The name is unguessable before the step starts, but once the exec runs it
 is readable from `/proc/<pid>/cmdline` by every process that shares the PID namespace, so the
-ownership and mode check, not the name, is what vouches for a directory found at attach time. A new attempt never gets a nonce-less key. An intent journaled by v0.29.0
+ownership and mode check, not the name, is what vouches for a directory found at attach time. That
+check stops other users only: a process running as the step's exec user, or as root, that can see
+the exec's command line can still pre-create a directory that passes it (all containers of a claim
+Pod share one trust domain). A new attempt never gets a nonce-less key. An intent journaled by v0.29.0
 holds the plain hash: a successor attaches to that directory, or starts under that name when it is
 absent (the start is still `mkdir`-exclusive for nonce names; for a plain name the shim keeps the
 v0.29.0 meaning of "exists = already started", so an old agent re-driving its own run still

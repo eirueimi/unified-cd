@@ -530,3 +530,32 @@ func TestExecDetached_NonceDirOwnershipAndMode(t *testing.T) {
 		}
 	}
 }
+
+// A setgid parent (and any umask) must not make the shim's own directory fail
+// the ownership and mode check a resume applies.
+func TestExecDetached_OwnDirPassesCheckUnderSetgidParentAndUmask(t *testing.T) {
+	root := t.TempDir()
+	steps := filepath.Join(root, "steps")
+	if err := os.Mkdir(steps, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(steps, os.ModeSetgid|os.ModeSticky|0o777); err != nil {
+		t.Fatal(err)
+	}
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	dir := filepath.Join(steps, nonceStepName)
+	if err := ExecDetached(dir, false, []string{"true"}); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o700 || fi.Mode()&(os.ModeSetgid|os.ModeSticky) != 0 {
+		t.Fatalf("mode = %v, want plain 0700", fi.Mode())
+	}
+	if err := ExecDetached(dir, true, []string{"true"}); err != nil {
+		t.Fatalf("attach-only on the shim's own directory: %v", err)
+	}
+}

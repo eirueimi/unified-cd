@@ -84,6 +84,14 @@ func execDetached(exe, dir string, attachOnly bool, argv []string) error {
 		return err
 	}
 
+	// Make the mode exactly 0700 whatever the umask, a default ACL or a setgid
+	// parent did to it, so the directory passes checkOwnStepDir later. The
+	// descriptor is opened O_NOFOLLOW, so nothing is chmodded through a link.
+	if err := chmodStepDir(dir); err != nil {
+		_ = os.RemoveAll(dir)
+		return err
+	}
+
 	cmd := exec.Command(exe, append([]string{"__supervise", "--dir", dir, "--"}, argv...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	// nil stdio is /dev/null.
@@ -116,6 +124,21 @@ func execDetached(exe, dir string, attachOnly bool, argv []string) error {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// chmodStepDir sets dir (just created by this process) to mode 0700 through a
+// no-follow descriptor.
+func chmodStepDir(dir string) error {
+	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open step directory: %w", err)
+	}
+	f := os.NewFile(uintptr(fd), dir)
+	defer f.Close()
+	if err := f.Chmod(0o700); err != nil {
+		return fmt.Errorf("chmod step directory: %w", err)
+	}
+	return nil
 }
 
 // checkOwnStepDir accepts an existing nonce-named step directory only if it is

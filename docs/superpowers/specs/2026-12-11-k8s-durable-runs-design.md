@@ -221,7 +221,10 @@ starting a new process.
   start fails), 5 nonce-named directory not owned by the caller's euid with
   mode 0700 (refused). The nonce is unguessable before the start but readable
   from `/proc/<pid>/cmdline` by processes in the PID namespace afterwards, so
-  the ownership and mode check guards an existing directory, not its name. The init container creates
+  the ownership and mode check guards an existing directory, not its name.
+  The check stops other users only: a process running as the step's exec user,
+  or as root, that can see the exec's command line can still pre-create a
+  directory that passes it (the claim pod is one trust domain). The init container creates
   `/.ucd/steps` so no step's user owns it. Rolling back to v0.29.0 with
   durable runs in flight is not supported (see the operator manual).
 - The agent follows output with a streaming exec of `ucd-sh follow --dir ...

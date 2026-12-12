@@ -1047,7 +1047,9 @@ Every Pod this agent builds — job Pods, scope Pods (from a `uses:`-level
   refuses a symlink at `/.ucd/steps`. The nonce name is unguessable before the step starts but is
   readable from `/proc/<pid>/cmdline` by processes that share the PID namespace afterwards (the
   same container, or the whole Pod with `shareProcessNamespace`), so the ownership check, not the
-  name, guards an existing directory. All containers of a claim Pod still share one trust domain:
+  name, guards an existing directory. That check stops other users only: a process running as the
+  step's exec user, or as root, that can see the exec's command line can still pre-create a
+  directory that passes it (the shared trust domain above). All containers of a claim Pod still share one trust domain:
   a process running as the same user (or root) in a container of the Pod can read and alter the
   files of the step that is running, and the user that owns `/.ucd/steps` (when the init container
   could not create it) can rename any step directory in it. `/.ucd` itself is world-writable, so
