@@ -583,3 +583,35 @@ func TestRunDetached_AttachOnlyWithResumeNeverStarts(t *testing.T) {
 		t.Fatalf("exec-detached calls = %v", got)
 	}
 }
+
+// testExecKey is a well-formed exec key (hash and nonce) for tests that go
+// through Executor.RunDetached, which refuses any other shape.
+var testExecKey = strings.Repeat("a", 32) + "-" + strings.Repeat("b", 32)
+
+func TestRunDetached_MalformedExecKeyFailsBeforeAnyExec(t *testing.T) {
+	h := strings.Repeat("a", 32)
+	for name, key := range map[string]string{
+		"traversal":   "../x",
+		"uppercase":   strings.ToUpper(h),
+		"wrong len":   h[:31],
+		"extra":       testExecKey + "-aa",
+		"path inside": h + "-/../../etc",
+		"empty":       "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, err := (&Executor{}).RunDetached(context.Background(), "pod", "job", agentlib.StepExec{Key: key, Resume: true}, []string{"x"}, io.Discard, io.Discard)
+			if err == nil || code != -1 {
+				t.Fatalf("want an error and -1, got %d, %v", code, err)
+			}
+			if key != "" && !strings.Contains(err.Error(), "malformed exec key") {
+				t.Fatalf("error should name the malformed key, got %v", err)
+			}
+		})
+	}
+	if err := checkExecKey("pod", "job", agentlib.StepExec{Key: strings.Repeat("a", 32)}); err != nil {
+		t.Fatalf("a legacy plain key is accepted (with a log line): %v", err)
+	}
+	if err := checkExecKey("pod", "job", agentlib.StepExec{Key: testExecKey}); err != nil {
+		t.Fatalf("a nonce key is accepted: %v", err)
+	}
+}

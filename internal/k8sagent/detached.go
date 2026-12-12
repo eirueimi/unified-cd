@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -173,6 +174,9 @@ func (e *Executor) podLost(ctx context.Context, podName, container string) (bool
 // unless se.Detach reports the agent itself is stopping, in which case the
 // step is left running and ctx.Err() is returned.
 func (e *Executor) RunDetached(ctx context.Context, podName, container string, se agentlib.StepExec, argv []string, stdout, stderr io.Writer) (int, error) {
+	if err := checkExecKey(podName, container, se); err != nil {
+		return -1, err
+	}
 	return runDetached(ctx, e, podName, container, se, argv, stdout, stderr, e.detachedTimings(podName, container))
 }
 
@@ -454,4 +458,19 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	case <-t.C:
 		return true
 	}
+}
+
+// checkExecKey is the gate every detached step passes before its key is joined
+// into a path. The key's shape also selects the shim's legacy (no owner check)
+// behaviour, so a key read back from the journal that is not exactly a hash or
+// a hash-nonce fails the step; it is neither used nor replaced by a fresh one.
+func checkExecKey(podName, container string, se agentlib.StepExec) error {
+	if !agentlib.ValidExecKey(se.Key) {
+		return fmt.Errorf("detached step has a malformed exec key (%d bytes; want 32 lowercase hex characters, optionally followed by \"-\" and 32 more): the run's journal is corrupt or was not written by an agent", len(se.Key))
+	}
+	if !agentlib.ExecKeyHasNonce(se.Key) {
+		// Only an open attempt journaled by a v0.29.0 agent carries one.
+		slog.Info("k8s: detached step uses a legacy exec key without a nonce (journaled by a v0.29.0 agent)", "pod", podName, "container", container)
+	}
+	return nil
 }

@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/eirueimi/unified-cd/internal/api"
+	"github.com/eirueimi/unified-cd/internal/shim"
 )
 
 func TestStepKey_Deterministic(t *testing.T) {
@@ -53,5 +55,48 @@ func TestNewExecKey_NonceIsRandomAndKeepsTheBase(t *testing.T) {
 	}
 	if a[:32] != ExecKey("run1", "main/s0/a1") {
 		t.Fatalf("base of %q is not the ExecKey", a)
+	}
+}
+
+func TestValidExecKey(t *testing.T) {
+	h := ExecKey("run", "main/s0")
+	n := NewExecKey("run", "main/s0")
+	for name, tc := range map[string]struct {
+		key       string
+		valid     bool
+		wantNonce bool
+	}{
+		"plain legacy hash":  {h, true, false},
+		"hash and nonce":     {n, true, true},
+		"path traversal":     {"../x", false, false},
+		"traversal in nonce": {h + "-../../../etc/passwd", false, false},
+		"slash":              {h[:31] + "/", false, false},
+		"uppercase hex":      {strings.ToUpper(h), false, false},
+		"too short":          {h[:31], false, false},
+		"too long":           {h + "0", false, false},
+		"extra suffix":       {n + "-00", false, false},
+		"trailing newline":   {h + "\n", false, false},
+		"short nonce":        {h + "-" + h[:31], false, false},
+		"empty":              {"", false, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := ValidExecKey(tc.key); got != tc.valid {
+				t.Fatalf("ValidExecKey(%q) = %v, want %v", tc.key, got, tc.valid)
+			}
+			if got := ExecKeyHasNonce(tc.key); got != tc.wantNonce {
+				t.Fatalf("ExecKeyHasNonce(%q) = %v, want %v", tc.key, got, tc.wantNonce)
+			}
+		})
+	}
+}
+
+// The shim recognises the nonce form by its own regexp; the two must agree on
+// what NewExecKey and ExecKey produce.
+func TestExecKeyShapeAgreesWithShim(t *testing.T) {
+	if k := NewExecKey("run", "k"); !ValidExecKey(k) || !shim.HasStepNonce("/.ucd/steps/"+k) {
+		t.Fatalf("NewExecKey %q is not accepted by both validators", k)
+	}
+	if k := ExecKey("run", "k"); !ValidExecKey(k) || shim.HasStepNonce("/.ucd/steps/"+k) {
+		t.Fatalf("ExecKey %q must be valid and carry no nonce", k)
 	}
 }
