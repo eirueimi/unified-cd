@@ -54,7 +54,4 @@ func TestNewExecKey_NonceIsRandomAndKeepsTheBase(t *testing.T) {
 	if a[:32] != ExecKey("run1", "main/s0/a1") {
 		t.Fatalf("base of %q is not the ExecKey", a)
 	}
-	if !ExecKeyHasNonce(a) || ExecKeyHasNonce(ExecKey("run1", "main/s0/a1")) {
-		t.Fatal("ExecKeyHasNonce misclassifies a key")
-	}
 }

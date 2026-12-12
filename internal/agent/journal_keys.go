@@ -36,7 +36,7 @@ func StepKey(phase string, step api.ClaimStep) string {
 // Anything that knows the run ID and the journal key can compute it, so a
 // detached step's directory must not be named by it alone (see NewExecKey).
 // It is the name of an execution only for an intent journaled before nonces
-// were introduced (see ExecKeyHasNonce).
+// were introduced (v0.29.0).
 func ExecKey(runID, journalKey string) string {
 	sum := sha256.Sum256([]byte(runID + "\x00" + journalKey))
 	return hex.EncodeToString(sum[:])[:32]
@@ -51,18 +51,16 @@ const execKeyNonceBytes = 16
 // step's own pod, so none of them can create a later step's directory ahead of
 // it. The agent journals the key with the attempt's intent before it starts
 // the step, and every later agent re-attaches to the same directory by reading
-// the key back from the journal.
+// the key back from the journal (Journal.RecordedExecKey). A new attempt never
+// gets a nonce-less key; one found in a journal was written by a v0.29.0 agent
+// and is handled as it was there (attach, or start under that name when the
+// directory is absent).
 func NewExecKey(runID, journalKey string) string {
 	var n [execKeyNonceBytes]byte
 	_, _ = rand.Read(n[:]) // never fails (Go 1.24+: crashes the program instead)
 	return ExecKey(runID, journalKey) + "-" + hex.EncodeToString(n[:])
 }
 
-// ExecKeyHasNonce reports whether k was made by NewExecKey. A key without a
-// nonce comes from an intent journaled by an agent that predates nonces, for a
-// run that was in flight during the upgrade; it is only ever re-attached to
-// (under its old, predictable name), never used for a new start.
-func ExecKeyHasNonce(k string) bool { return len(k) > 33 && k[32] == '-' }
 
 // LogOffsets are the controller-accepted byte offsets of one execution's
 // stdout and stderr streams.

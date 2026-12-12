@@ -400,6 +400,21 @@ free `maxConcurrent` slot on the taking agent. A
 SIGTERM drain (a rolling upgrade) is unchanged: the agent still finishes in-flight runs within its
 grace period, and a shorter grace period now only means more takeovers.
 
+**Upgrading and rolling back with durable runs in flight.** The shim in a Pod is the one embedded in
+the agent that created it, so mixed versions can meet during a rolling upgrade or a rollback.
+- A new agent taking over a run of v0.29.0 attaches to the plain-named step directories that run
+  used (and starts under the plain name an open attempt whose directory is absent). Its Pods
+  still carry the old shim, which has none of the directory hardening; that applies to those runs
+  and to pooled Pods (`podTemplate.reuse`) until they are recycled. New attempts get nonce names,
+  which already rules out pre-created directories.
+- The new shim treats an existing directory under a plain (nonce-less) name as "already started",
+  as v0.29.0 did, so a v0.29.0 agent that re-drives an open attempt of its own run still works.
+- A v0.29.0 agent that takes over a run on which a newer agent already started a step cannot find
+  the step: it re-reads the step's outputs under the plain name, and the nonce-named directory is
+  not there. A step with `outputs:` that it did not see finish then fails (`its outputs cannot be
+  re-evaluated`), and a step it resumes is started again under the plain name. Do not roll the
+  agent back to v0.29.0 while durable runs are in flight; drain them first.
+
 **Spot guidance (long jobs).** To run the agent on Spot nodes while jobs contain steps of many
 hours:
 
@@ -1022,10 +1037,15 @@ Every Pod this agent builds — job Pods, scope Pods (from a `uses:`-level
   journals before it starts the step, so no process in the Pod can predict (and pre-create) the
   directory of a later step. `/.ucd/steps` is created world-writable with the sticky
   bit so a step running as any user can create its own directory, which is mode `0700` (other
-  users in the Pod cannot read it). The shim refuses to start a step whose directory already
-  exists, and refuses a symlink at `/.ucd/steps`. All containers of a claim Pod still share one
-  trust domain: a process running as the same user (or root) in a container of the Pod can read
-  and alter the files of the step that is running. The files hold the **raw, unmasked** output (masking happens in
+  users in the Pod cannot read it). The `ucd-shim` init container creates `/.ucd/steps` itself
+  (owned by the init container's user, normally root), so no step's user owns it; if that fails the
+  first step creates it. The shim refuses to start a step whose (nonce-named) directory already
+  exists unless it is the agent's own racing start (shim exit code 4, the agent then attaches), and
+  refuses a symlink at `/.ucd/steps`. All containers of a claim Pod still share one trust domain:
+  a process running as the same user (or root) in a container of the Pod can read and alter the
+  files of the step that is running, and the user that owns `/.ucd/steps` (when the init container
+  could not create it) can rename any step directory in it. `/.ucd` itself is world-writable, so
+  a swap of `/.ucd/steps` after the shim's checks is not excluded either. The files hold the **raw, unmasked** output (masking happens in
   the agent before logs are sent) and live on the Pod's `ucd-tools` `emptyDir` until the run ends.
   A per-run Pod is deleted at the end of the run and takes them with it. A pooled Pod
   (`podTemplate.reuse`) outlives the run, so the agent removes everything under `/.ucd/steps`

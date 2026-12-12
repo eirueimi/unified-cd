@@ -43,9 +43,12 @@ func readFile(t *testing.T, p string) string {
 	return string(b)
 }
 
+// nonceStepName is a step directory name in the nonce format.
+const nonceStepName = "0123456789abcdef0123456789abcdef-fedcba9876543210fedcba9876543210"
+
 func TestExecDetached_StartsOnceAndRecordsExit(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, "steps", "k1")
+	dir := filepath.Join(root, "steps", nonceStepName)
 	counter := filepath.Join(root, "counter")
 	script := "echo x >> " + counter + "; echo out; echo err >&2; exit 7"
 
@@ -354,7 +357,7 @@ func TestSupervisorKilled_StatusAndFollowReportDied(t *testing.T) {
 // refused, not adopted, and its contents are left alone.
 func TestExecDetached_PreexistingDirRefusedOnNewStart(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, "steps", "k1")
+	dir := filepath.Join(root, "steps", nonceStepName)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -416,5 +419,72 @@ func TestExecDetached_AttachOnlyRefusesSymlink(t *testing.T) {
 	}
 	if err := ExecDetached(dir, true, []string{"true"}); !errors.Is(err, ErrStepDirInvalid) {
 		t.Fatalf("err = %v, want ErrStepDirInvalid", err)
+	}
+}
+
+// A directory named without a nonce is what a v0.29.0 agent uses, and that
+// agent re-drives an open attempt with a plain start: an existing real
+// directory is "already started", as before.
+func TestExecDetached_NonceLessExistingDirIsAlreadyStarted(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"0123456789abcdef0123456789abcdef", "k1"} {
+		dir := filepath.Join(root, "steps", name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(root, "ran-"+name)
+		if err := ExecDetached(dir, false, []string{"sh", "-c", "touch " + marker}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+		if _, serr := os.Stat(marker); serr == nil {
+			t.Fatalf("%s: the command ran although the directory existed", name)
+		}
+	}
+	// ... but a symlink standing there is never accepted.
+	link := filepath.Join(root, "steps", "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecDetached(link, false, []string{"true"}); !errors.Is(err, ErrStepDirInvalid) {
+		t.Fatalf("symlink: err = %v, want ErrStepDirInvalid", err)
+	}
+}
+
+func TestHasStepNonce(t *testing.T) {
+	for name, want := range map[string]bool{
+		nonceStepName: true,
+		"0123456789abcdef0123456789abcdef":                                  false,
+		"0123456789abcdef0123456789abcdef-fedcba":                           false,
+		"0123456789ABCDEF0123456789abcdef-fedcba9876543210fedcba9876543210": false,
+		"k1": false,
+	} {
+		if got := HasStepNonce("/.ucd/steps/" + name); got != want {
+			t.Errorf("HasStepNonce(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// PrepareStepsDir (run by the init container) creates the steps directory
+// sticky and world-writable, and refuses a symlink.
+func TestPrepareStepsDir(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "steps")
+	if err := PrepareStepsDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSticky == 0 || fi.Mode().Perm() != 0o777 {
+		t.Fatalf("mode = %v, want sticky 0777", fi.Mode())
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareStepsDir(link); !errors.Is(err, ErrStepDirInvalid) {
+		t.Fatalf("symlink: err = %v, want ErrStepDirInvalid", err)
 	}
 }

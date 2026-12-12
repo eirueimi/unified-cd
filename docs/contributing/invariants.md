@@ -323,9 +323,15 @@ the agent draws for each new attempt. The agent journals the key with the attemp
 **before** it starts the step, so a takeover agent re-attaches to the same directory (it runs
 `exec-detached --attach-only` first and starts the step only if the directory is absent). The
 nonce keeps any other process in the Pod from creating a later step's directory ahead of time and
-forging its `exit` file. An intent journaled before nonces existed holds the plain hash; it is
-only ever re-attached to, never used for a new start. The shim also refuses a symlink at
-`/.ucd/steps` or at a step directory and never chmods through one.
+forging its `exit` file. A new attempt never gets a nonce-less key. An intent journaled by v0.29.0
+holds the plain hash: a successor attaches to that directory, or starts under that name when it is
+absent (the start is still `mkdir`-exclusive for nonce names; for a plain name the shim keeps the
+v0.29.0 meaning of "exists = already started", so an old agent re-driving its own run still
+works). The exec key is always read back from the journal (`Journal.RecordedExecKey`), never
+regenerated, because the outputs re-read after a takeover attaches to it. The shim also refuses a
+symlink at `/.ucd/steps` or at a step directory and never chmods through one. `ucd-sh exec-detached`
+exit codes: 0 started or attached, 1 error, 2 usage, 3 attach-only and absent, 4 a nonce-named
+directory already exists (the agent attaches).
 
 *What this rules out:* starting the command a second time to "recover" a start whose outcome is
 unknown. If the directory exists but the command was never launched, the attempt fails with

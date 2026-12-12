@@ -1549,7 +1549,15 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 						}
 					}
 					attemptKey := stepKey + "/a" + strconv.Itoa(try)
-					lastExecKey, lastInvoke, lastExtraEnv = NewExecKey(c.RunID, attemptKey), invoke, extraEnv
+					// The exec key is the one already journaled for this attempt
+					// when there is one (a replay or a resume), else a new one:
+					// the outputs re-read below attaches to this key and must
+					// find the directory the attempt ran in.
+					attemptExecKey, haveKey := j.RecordedExecKey(attemptKey)
+					if !haveKey {
+						attemptExecKey = NewExecKey(c.RunID, attemptKey)
+					}
+					lastExecKey, lastInvoke, lastExtraEnv = attemptExecKey, invoke, extraEnv
 
 					intent := attemptIntent{ExecKey: lastExecKey, StartedAt: now().UTC()}
 					// Per-attempt timeout (retry steps only; non-retry steps use
@@ -2074,7 +2082,11 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 				// The hook runs like a step attempt: an intent carrying its exec
 				// key, resumed (not started again) by a successor that finds the
 				// intent without a result.
-				intent := attemptIntent{ExecKey: NewExecKey(c.RunID, hookKey), StartedAt: now().UTC()}
+				hookExecKey, haveHookKey := j.RecordedExecKey(hookKey)
+				if !haveHookKey {
+					hookExecKey = NewExecKey(c.RunID, hookKey)
+				}
+				intent := attemptIntent{ExecKey: hookExecKey, StartedAt: now().UTC()}
 				_, _, derr := JournalDo(hookCtx, j, hookKey, "hook", ReplayResume, intent,
 					func(ctx context.Context, prior json.RawMessage) (hookRec, error) {
 						in := intent

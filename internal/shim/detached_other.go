@@ -14,6 +14,9 @@ func ExecDetached(dir string, attachOnly bool, argv []string) error {
 	return errDetachedUnsupported
 }
 
+// PrepareStepsDir is only supported on unix platforms.
+func PrepareStepsDir(dir string) error { return errDetachedUnsupported }
+
 // Supervise is only supported on unix platforms.
 func Supervise(dir string, argv []string) int { return 1 }
 

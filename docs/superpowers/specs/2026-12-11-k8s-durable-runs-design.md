@@ -211,8 +211,16 @@ starting a new process.
   existing directory was planted); a takeover first runs `exec-detached
   --attach-only` and starts the step only if the directory is absent. The shim
   also refuses a symlink at `/.ucd/steps` and never chmods through one. An
-  intent journaled before nonces existed holds the plain hash and is only ever
-  re-attached to.
+  intent journaled by v0.29.0 holds the plain hash: a successor attaches to
+  that directory, or starts under that name when it is absent; for a plain
+  name the shim keeps "exists = already started" so a v0.29.0 agent
+  re-driving its run still works. A new attempt never gets a nonce-less key,
+  and the key is always read back from the journal (the outputs re-read after
+  a takeover attaches to it). Exit codes of `exec-detached`: 0 started or
+  attached, 1 error, 2 usage, 3 attach-only and absent, 4 nonce-named
+  directory already exists (the agent attaches). The init container creates
+  `/.ucd/steps` so no step's user owns it. Rolling back to v0.29.0 with
+  durable runs in flight is not supported (see the operator manual).
 - The agent follows output with a streaming exec of `ucd-sh follow --dir ...
   --from <offsets>`, which streams new bytes of both files and ends after the
   exit code appears. A dropped stream is resumed from the last committed

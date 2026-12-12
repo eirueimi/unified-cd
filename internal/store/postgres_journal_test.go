@@ -321,3 +321,24 @@ func TestRequeueClaimedRun_DeletesPodBindings(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, b)
 }
+
+// The durable-only requeue enforces durable inside its CAS; the plain one
+// (the claim handler's undo) still requeues a non-durable run.
+func TestRequeueClaimedDurableRun_RefusesNonDurable(t *testing.T) {
+	pg := NewTestPostgres(t)
+	ctx := context.Background()
+	id := durableRun(t, pg, "j1", "k1", "G", false)
+	_, err := pg.pool.Exec(ctx, `UPDATE runs SET durable = false WHERE id = $1`, id)
+	require.NoError(t, err)
+
+	requeued, err := pg.RequeueClaimedDurableRun(ctx, id, "k1")
+	require.NoError(t, err)
+	assert.False(t, requeued)
+	got, err := pg.GetRun(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunRunning, got.Status)
+
+	requeued, err = pg.RequeueClaimedRun(ctx, id, "k1")
+	require.NoError(t, err)
+	assert.True(t, requeued)
+}

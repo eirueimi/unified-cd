@@ -241,7 +241,7 @@ func (s *Server) handleAgentRequeueRun(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "run is not durable and cannot be requeued by the agent", http.StatusConflict)
 		return
 	}
-	requeued, err := s.store.RequeueClaimedRun(r.Context(), runID, agentID)
+	requeued, err := s.store.RequeueClaimedDurableRun(r.Context(), runID, agentID)
 	if errors.Is(err, store.ErrRequeueAfterPodReady) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -21,10 +22,20 @@ const StepsDir = "/.ucd/steps"
 // required to (attach-only start, follow).
 var ErrStepDirMissing = errors.New("step directory missing")
 
-// ErrStepDirExists reports that a start found its step directory already
-// there. The agent picks an unpredictable name per attempt, so a directory
-// that exists was not created by this start's caller and is never trusted.
+// ErrStepDirExists reports that a start found its nonce-named step directory
+// already there. The name cannot be guessed, so the directory was made by the
+// same agent (a racing retry): the caller attaches to it instead of starting.
+// `ucd-sh exec-detached` exits 4 for it.
 var ErrStepDirExists = errors.New("step directory already exists")
+
+// stepNonceRe matches the name of a step directory that carries a nonce.
+var stepNonceRe = regexp.MustCompile(`^[0-9a-f]{32}-[0-9a-f]{32}$`)
+
+// HasStepNonce reports whether the last element of dir is a nonce-carrying
+// step name: 32 hex characters (the hash), "-", 32 hex characters (the nonce).
+// Anything else, including the plain 32-hex name a v0.29.0 agent used, counts
+// as having no nonce.
+func HasStepNonce(dir string) bool { return stepNonceRe.MatchString(filepath.Base(dir)) }
 
 // ErrStepDirInvalid reports a step directory, or the steps directory above it,
 // that is not a real directory (for example a symlink).

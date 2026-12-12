@@ -1151,6 +1151,18 @@ func (p *Postgres) claimNextRun(ctx context.Context, agentID string, agentLabels
 // resurrects a run that was cancelled in the interim. A run whose journal
 // records run/pod-ready is refused with ErrRequeueAfterPodReady.
 func (p *Postgres) RequeueClaimedRun(ctx context.Context, runID, agentID string) (bool, error) {
+	return p.requeueClaimedRun(ctx, runID, agentID, false)
+}
+
+// RequeueClaimedDurableRun is RequeueClaimedRun for a durable run only: the
+// CAS also requires durable, so a non-durable run (whose owner the controller
+// caches as immutable) is never requeued through it. It is what the agent
+// requeue route uses.
+func (p *Postgres) RequeueClaimedDurableRun(ctx context.Context, runID, agentID string) (bool, error) {
+	return p.requeueClaimedRun(ctx, runID, agentID, true)
+}
+
+func (p *Postgres) requeueClaimedRun(ctx context.Context, runID, agentID string, durableOnly bool) (bool, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("requeue claimed run: %w", err)
@@ -1179,7 +1191,7 @@ func (p *Postgres) RequeueClaimedRun(ctx context.Context, runID, agentID string)
 	ct, err := tx.Exec(ctx, `
 		UPDATE runs SET status = 'Queued', claimed_by = NULL, claimed_at = NULL, updated_at = NOW(),
 		       durable = false, claim_epoch = claim_epoch + 1, takeover_after = NULL, takeover_group = NULL
-		WHERE id = $1 AND status = 'Running' AND claimed_by = $2`, runID, agentID)
+		WHERE id = $1 AND status = 'Running' AND claimed_by = $2 AND (durable OR NOT $3)`, runID, agentID, durableOnly)
 	if err != nil {
 		return false, fmt.Errorf("requeue claimed run: %w", err)
 	}

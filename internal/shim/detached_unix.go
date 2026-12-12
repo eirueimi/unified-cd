@@ -15,10 +15,14 @@ import (
 
 // ExecDetached starts argv as a detached step supervised in dir and returns as
 // soon as the supervisor has recorded the command's pid. Creating dir with
-// os.Mkdir is the start-once lock, and a start must be the one that creates
-// it: a dir that already exists is refused with ErrStepDirExists, because
-// anything else in the pod could have planted it (and its exit file). The
-// agent names the dir after a random per-attempt nonce for the same reason.
+// os.Mkdir is the start-once lock. For a dir named with a per-attempt nonce
+// ("<32 hex>-<32 hex>", see HasStepNonce) a start must be the one that creates
+// it: a dir that already exists is refused with ErrStepDirExists, because the
+// name cannot be guessed, so whoever made it is the agent itself (a racing
+// retry) and the caller attaches instead. A dir whose name has no nonce was
+// named by a v0.29.0 agent, which re-drives an open attempt with a plain start
+// and expects "already exists" to mean "already started": for those names an
+// existing real directory is a successful no-op, as before.
 //
 // A caller that knows a previous agent may already have started the step
 // passes attachOnly: an existing dir (a real directory, never a symlink)
@@ -56,7 +60,17 @@ func execDetached(exe, dir string, attachOnly bool, argv []string) error {
 	}
 	if err := retryEACCES(func() error { return os.Mkdir(dir, 0o700) }); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("%w: %s", ErrStepDirExists, dir)
+			if HasStepNonce(dir) {
+				return fmt.Errorf("%w: %s", ErrStepDirExists, dir)
+			}
+			fi, lerr := os.Lstat(dir)
+			if lerr != nil {
+				return lerr
+			}
+			if !fi.IsDir() {
+				return fmt.Errorf("%w: %s is not a directory", ErrStepDirInvalid, dir)
+			}
+			return nil
 		}
 		return err
 	}
@@ -94,6 +108,12 @@ func execDetached(exe, dir string, attachOnly bool, argv []string) error {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// PrepareStepsDir creates dir (the steps directory) world-writable with the
+// sticky bit, refusing a symlink there. The shim installer runs it from the
+// pod's init container, so the directory is owned by the init container's user
+// (root) and not by whichever step happens to run first.
+func PrepareStepsDir(dir string) error { return ensureStepsParent(dir) }
 
 // ensureStepsParent creates parent if absent and makes it world-writable with
 // the sticky bit. EEXIST is tolerated (another step won the race); EACCES is

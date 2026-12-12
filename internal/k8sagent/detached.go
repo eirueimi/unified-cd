@@ -212,13 +212,15 @@ func runDetached(ctx context.Context, ex detachedExecer, podName, container stri
 	}
 
 	// A new execution is started with a plain "exec-detached", which refuses a
-	// step directory that already exists (the name is an unguessable per-attempt
-	// nonce, so an existing directory was planted, not left by a previous
-	// agent). An execution a previous agent may have started (se.Resume: the key
-	// came back from the journal) is attached to first, and only started when
-	// its directory is absent. Both use the --attach-only flag of every shim
-	// version, so a pod whose shim predates nonces still works, including for an
-	// intent journaled under a plain (nonce-less) key.
+	// nonce-named step directory that already exists (exit 4: the name is an
+	// unguessable per-attempt nonce, so a directory under it is this agent's own
+	// from a racing start, and the agent attaches to it). An execution a
+	// previous agent may have started (se.Resume: the key came back from the
+	// journal) is attached to first, and started only when its directory is
+	// absent; that includes an intent journaled by v0.29.0 under a plain
+	// (nonce-less) key, which is then started under that name. Both forms use
+	// the --attach-only flag every shim version has, so a pod whose shim predates
+	// nonces still works.
 	attach := se.AttachOnly || se.Resume
 	startStep := func(attachOnly bool) (int, error) {
 		start := []string{ucdShimPath, "exec-detached", "--dir", r.dir}
@@ -235,8 +237,8 @@ func runDetached(ctx context.Context, ex detachedExecer, podName, container stri
 				return 0, ctx.Err()
 			}
 			return -1, fmt.Errorf("start detached step: %w", err)
-		case code == 3:
-			return 3, nil
+		case code == 3 || code == 4:
+			return code, nil
 		case code != 0:
 			return -1, fmt.Errorf("start detached step: ucd-sh exec-detached exited %d: %s", code, strings.TrimSpace(startErr.String()))
 		}
@@ -254,6 +256,8 @@ func runDetached(ctx context.Context, ex detachedExecer, podName, container stri
 	case code == 3:
 		return -1, agentlib.ErrStepDirMissing
 	}
+	// code 4 on a start: the directory is already there under our own
+	// unguessable name; follow it like any started step.
 
 	if err := r.waitStarted(ctx); err != nil {
 		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
