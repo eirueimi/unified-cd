@@ -23,7 +23,7 @@ func TestDetachedExec_SurvivesExecStreamLoss_K8s(t *testing.T) {
 	podName := podReadyOrSkip(t, pm, uniqueRunID("detached"))
 	ex := NewExecutor(client, restCfg, ns)
 
-	se := agentlib.StepExec{Key: "r1.s0.a1", Detach: func() bool { return true }}
+	se := agentlib.StepExec{Key: testExecKey, Detach: func() bool { return true }}
 	argv := buildEnvShellCommand(nil, "echo started >> /tmp/starts; sleep 3; echo done", nil)
 
 	// First agent: follow, then lose the stream (cancelled; Detach leaves the

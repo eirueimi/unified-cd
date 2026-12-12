@@ -125,7 +125,12 @@ v3.13.1+) with three modes:
   k8s primary injection).
 - `ucd-sh --install <path>` — copy own executable to path (mode 0755); lets
   the k8s init container populate the shared volume without needing `cp` in
-  its image (Argo argoexec's self-copy trick).
+  its image (Argo argoexec's self-copy trick). When the destination's
+  directory is `/.ucd` (the pod's shared volume) it also pre-creates
+  `/.ucd/steps` (world-writable, sticky, 01777) and, when running as root,
+  makes `/.ucd` root-owned 0755 so a job cannot replace the shim or swap the
+  steps directory; both are best effort and never fail the install. Any other
+  destination only gets the copy.
 
 ### Interpreter constraints (verified upstream, to be documented verbatim)
 

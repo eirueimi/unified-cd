@@ -325,9 +325,11 @@ the agent draws for each new attempt. The agent journals the key with the attemp
 **before** it starts the step, so a takeover agent re-attaches to the same directory (it runs
 `exec-detached --attach-only` first and starts the step only if the directory is absent). The
 nonce keeps any other process in the Pod from creating a later step's directory ahead of time and
-forging its `exit` file. The name is unguessable before the step starts, but once the exec runs it
-is readable from `/proc/<pid>/cmdline` by every process that shares the PID namespace, so the
-ownership and mode check, not the name, is what vouches for a directory found at attach time. That
+forging its `exit` file. The name is unguessable before the step starts. Once it exists, any container of the Pod can learn
+it by listing the world-readable `/.ucd/steps`, and `/proc/<pid>/cmdline` shows it to every process
+in the same PID namespace (the same container, or the whole Pod with `shareProcessNamespace`), so the
+ownership and mode check, not the name, is what vouches for a directory found at attach time; the
+guards never rely on the name being secret. That
 check stops other users only: a process running as the step's exec user, or as root, that can see
 the exec's command line can still pre-create a directory that passes it (all containers of a claim
 Pod share one trust domain). A new attempt never gets a nonce-less key. An intent journaled by v0.29.0
@@ -335,7 +337,13 @@ holds the plain hash: a successor attaches to that directory, or starts under th
 absent (the start is still `mkdir`-exclusive for nonce names; for a plain name the shim keeps the
 v0.29.0 meaning of "exists = already started", so an old agent re-driving its own run still
 works). The exec key is always read back from the journal (`Journal.RecordedExecKey`), never
-regenerated, because the outputs re-read after a takeover attaches to it. The shim also refuses a
+regenerated, because the outputs re-read after a takeover attaches to it. A key that is not exactly
+32 lowercase hex characters, optionally followed by `-` and 32 more (`agent.ValidExecKey`), is never
+joined into a path: the step fails. Its shape alone selects the shim's legacy behaviour, so a
+journal that holds a malformed key is an error, not a reason to start under a new name. The init
+container makes `/.ucd` root-owned `0755` after installing `ucd-sh` and creating `/.ucd/steps`
+(only when it runs as root), so a job cannot replace the shim or swap the steps directory by path;
+nothing at runtime may create entries directly in `/.ucd` as another user. The shim also refuses a
 symlink at `/.ucd/steps` or at a step directory and never chmods through one. `ucd-sh exec-detached`
 exit codes: 0 started or attached, 1 error, 2 usage, 3 attach-only and absent, 4 a nonce-named
 directory already exists and is the caller's (a resume attaches; a new start fails), 5 a nonce-named

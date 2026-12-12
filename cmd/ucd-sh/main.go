@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -125,17 +126,38 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "[ucd-sh] install: %v\n", err)
 			return 1
 		}
-		// Create the steps directory next to the installed binary, owned by
-		// the installing (init container) user, so that no step's uid owns it.
-		// Best effort: a failure leaves the lazy creation by the first step.
-		if err := shim.PrepareStepsDir(filepath.Join(filepath.Dir(args[1]), "steps")); err != nil {
-			fmt.Fprintf(stderr, "[ucd-sh] install: preparing the steps directory: %v\n", err)
+		// Only the Kubernetes init container installs into the shared /.ucd
+		// volume; any other destination is just a copy of the binary and its
+		// parent directory is left as it is.
+		if abs, err := filepath.Abs(args[1]); err == nil && filepath.ToSlash(filepath.Dir(abs)) == path.Dir(shim.StepsDir) {
+			prepareToolsDir(filepath.Dir(abs), stderr)
 		}
 		return 0
 
 	default:
 		usage(stderr)
 		return 2
+	}
+}
+
+// prepareToolsDir runs after the shim is installed into the pod's /.ucd
+// volume (dir). It creates the steps directory next to the binary, owned by the
+// installing (init container) user so that no step's uid owns it, and then, as
+// root, makes dir root-owned 0755 so a job's code can neither replace ucd-sh nor
+// swap /.ucd/steps. Everything here is best effort and never fails the install:
+// without the steps directory the first step creates it lazily as an
+// unprivileged user, which needs a writable /.ucd, so the lock is skipped then;
+// a non-root installer (a pod-level runAsUser) cannot lock. In each of these
+// cases /.ucd stays world-writable and one line says so.
+func prepareToolsDir(dir string, stderr io.Writer) {
+	if err := shim.PrepareStepsDir(filepath.Join(dir, "steps")); err != nil {
+		fmt.Fprintf(stderr, "[ucd-sh] install: preparing the steps directory: %v\n[ucd-sh] install: leaving %s world-writable so the first step can create it\n", err, dir)
+		return
+	}
+	if locked, err := shim.LockToolsDir(dir); err != nil {
+		fmt.Fprintf(stderr, "[ucd-sh] install: could not make %s root-owned 0755; leaving it world-writable: %v\n", dir, err)
+	} else if !locked {
+		fmt.Fprintf(stderr, "[ucd-sh] install: not running as root; leaving %s world-writable\n", dir)
 	}
 }
 

@@ -24,10 +24,12 @@ var ErrStepDirMissing = errors.New("step directory missing")
 
 // ErrStepDirExists reports that a start found its nonce-named step directory
 // already there and owned by the caller (see ErrStepDirForeign). The name
-// cannot be guessed before the step starts, but any process that shares the
-// PID namespace can read it from /proc/<pid>/cmdline once the exec runs, so
-// existence alone proves nothing: a caller that expects the directory (a
-// resume) attaches to it, any other caller treats this as an error.
+// cannot be guessed before the step starts. Afterwards any container of the Pod
+// can list /.ucd/steps, and a process in the same PID namespace can read it from
+// /proc/<pid>/cmdline (the same container, or the whole Pod with
+// shareProcessNamespace). Existence alone
+// therefore proves nothing: a caller that expects the directory (a resume)
+// attaches to it, any other caller treats this as an error.
 // `ucd-sh exec-detached` exits 4 for it.
 var ErrStepDirExists = errors.New("step directory already exists")
 

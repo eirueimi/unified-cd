@@ -405,7 +405,8 @@ the agent that created it, so mixed versions can meet during a rolling upgrade o
 - A new agent taking over a run of v0.29.0 attaches to the plain-named step directories that run
   used (and starts under the plain name an open attempt whose directory is absent). Its Pods
   still carry the old shim, which has none of the directory hardening; that applies to those runs
-  and to pooled Pods (`podTemplate.reuse`) until they are recycled. New attempts get nonce names,
+  and to pooled Pods (`podTemplate.reuse`) until they are recycled. This includes a
+  world-writable `/.ucd`, which only a Pod created by the new shim makes root-owned. New attempts get nonce names,
   which already rules out pre-created directories.
 - The new shim treats an existing directory under a plain (nonce-less) name as "already started",
   as v0.29.0 did, so a v0.29.0 agent that re-drives an open attempt of its own run still works.
@@ -1041,19 +1042,28 @@ Every Pod this agent builds — job Pods, scope Pods (from a `uses:`-level
   bit so a step running as any user can create its own directory, which is mode `0700` (other
   users in the Pod cannot read it). The `ucd-shim` init container creates `/.ucd/steps` itself
   (owned by the init container's user, normally root), so no step's user owns it; if that fails the
-  first step creates it. The shim refuses to start a step whose (nonce-named) directory already
+  first step creates it, and `/.ucd` is left world-writable (the installer logs it). After that, when the init container runs as root (the default), it makes
+  `/.ucd` itself root-owned and mode `0755`, so no other user can add, rename or remove anything
+  directly in `/.ucd`: `/.ucd/ucd-sh` cannot be replaced and `/.ucd/steps` cannot be swapped for
+  another directory. If the init container does not run as root (a pod-level `runAsUser`, for
+  instance), or the change fails, `ucd-sh --install` logs one line and `/.ucd` stays world-writable
+  as in v0.29.1; the Pod works either way. The shim refuses to start a step whose (nonce-named) directory already
   exists (shim exit code 4; only a takeover's resume, which expects the directory, attaches to it,
   and only if it is owned by the exec user with mode `0700`, else exit 5 and the step fails), and
-  refuses a symlink at `/.ucd/steps`. The nonce name is unguessable before the step starts but is
-  readable from `/proc/<pid>/cmdline` by processes that share the PID namespace afterwards (the
-  same container, or the whole Pod with `shareProcessNamespace`), so the ownership check, not the
-  name, guards an existing directory. That check stops other users only: a process running as the
+  refuses a symlink at `/.ucd/steps`. The nonce name is unguessable before the step starts. Afterwards any container of the Pod can
+  learn it by listing `/.ucd/steps` (which is world-readable), and processes that share the PID
+  namespace can also read it from `/proc/<pid>/cmdline` (the same container, or the whole Pod
+  with `shareProcessNamespace`), so the ownership check, not the name, guards an existing
+  directory; the guards do not rely on the name being secret. That check stops other users only: a process running as the
   step's exec user, or as root, that can see the exec's command line can still pre-create a
   directory that passes it (the shared trust domain above). All containers of a claim Pod still share one trust domain:
   a process running as the same user (or root) in a container of the Pod can read and alter the
   files of the step that is running, and the user that owns `/.ucd/steps` (when the init container
-  could not create it) can rename any step directory in it. `/.ucd` itself is world-writable, so
-  a swap of `/.ucd/steps` after the shim's checks is not excluded either. The files hold the **raw, unmasked** output (masking happens in
+  could not create it) can rename any step directory in it. `/.ucd` itself is root-owned `0755`
+  when the init container ran as root, which excludes a swap of `/.ucd/steps` or a replacement
+  of `ucd-sh`; when it did not (see above) `/.ucd` is world-writable, and a swap of
+  `/.ucd/steps` after the shim's checks is not excluded. A Pod created by v0.29.1 keeps its
+  world-writable `/.ucd` for its lifetime. The files hold the **raw, unmasked** output (masking happens in
   the agent before logs are sent) and live on the Pod's `ucd-tools` `emptyDir` until the run ends.
   A per-run Pod is deleted at the end of the run and takes them with it. A pooled Pod
   (`podTemplate.reuse`) outlives the run, so the agent removes everything under `/.ucd/steps`

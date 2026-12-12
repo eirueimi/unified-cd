@@ -407,3 +407,91 @@ func TestRun_ExecDetachedAttachOnlyMissingExitsThree(t *testing.T) {
 		t.Fatalf("code = %d, want 3 (stderr: %s)", code, errOut.String())
 	}
 }
+
+// prepareToolsDir (the part of --install that is specific to the pod's /.ucd
+// volume) pre-creates the steps directory as 01777 and, only as root, makes the
+// directory root-owned 0755; otherwise it leaves the directory alone and one
+// line says so.
+func TestPrepareToolsDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("detached steps are unix-only")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	var errOut bytes.Buffer
+	prepareToolsDir(dir, &errOut)
+	fi, err := os.Stat(filepath.Join(dir, "steps"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&(os.ModeSticky|os.ModePerm) != os.ModeSticky|0o777 {
+		t.Fatalf("steps mode = %v, want sticky 0777", fi.Mode())
+	}
+	di, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 {
+		if di.Mode().Perm() != 0o755 {
+			t.Fatalf("root: tools dir mode = %v, want 0755", di.Mode())
+		}
+		return
+	}
+	if di.Mode().Perm() != 0o777 {
+		t.Fatalf("non-root: tools dir must be left alone, mode = %v", di.Mode())
+	}
+	if !strings.Contains(errOut.String(), "not running as root") {
+		t.Fatalf("want a line saying the tools directory stays world-writable, got %q", errOut.String())
+	}
+}
+
+// When the steps directory cannot be prepared the tools directory is not
+// locked (the first step must create it) and the log says it stays writable.
+func TestPrepareToolsDir_StepsFailureLeavesDirWritable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("detached steps are unix-only")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, filepath.Join(dir, "steps")); err != nil {
+		t.Fatal(err)
+	}
+	var errOut bytes.Buffer
+	prepareToolsDir(dir, &errOut)
+	di, _ := os.Stat(dir)
+	if di.Mode().Perm() != 0o777 {
+		t.Fatalf("tools dir mode = %v, want 0777", di.Mode())
+	}
+	if !strings.Contains(errOut.String(), "world-writable") {
+		t.Fatalf("log must say /.ucd stays world-writable, got %q", errOut.String())
+	}
+}
+
+// --install to an ordinary path only copies the binary: its parent directory is
+// not locked and no steps directory appears next to it.
+func TestRun_InstallElsewhereLeavesParentUntouched(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("modes are not meaningful on windows")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--install", filepath.Join(dir, "ucd-sh")}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("exit code = %d (stderr: %s)", code, errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "steps")); !os.IsNotExist(err) {
+		t.Fatalf("no steps directory may be created outside /.ucd, stat err = %v", err)
+	}
+	if di, _ := os.Stat(dir); di.Mode().Perm() != 0o777 {
+		t.Fatalf("parent mode = %v, want 0777 untouched", di.Mode())
+	}
+	if errOut.Len() != 0 {
+		t.Fatalf("unexpected stderr: %q", errOut.String())
+	}
+}

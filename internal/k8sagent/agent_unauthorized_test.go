@@ -143,7 +143,7 @@ func TestRunDetached_UnauthorizedEndsAtOnce(t *testing.T) {
 	t.Run("follow", func(t *testing.T) {
 		f := &detachedFake{follow: func(context.Context, int, []string, io.Writer, io.Writer) (int, error) { return -1, revoked }}
 		c := &fakeClock{}
-		_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, stallTimings(c))
+		_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, stallTimings(c))
 		require.Error(t, err)
 		assert.True(t, isIdentityRevoked(err), "err = %v", err)
 		assert.Empty(t, c.nap, "no backoff before giving up")
@@ -155,14 +155,14 @@ func TestRunDetached_UnauthorizedEndsAtOnce(t *testing.T) {
 		c := &fakeClock{}
 		tm := stallTimings(c)
 		tm.podLost = func(context.Context) (bool, error) { return false, revoked }
-		_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, tm)
+		_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, tm)
 		require.Error(t, err)
 		assert.True(t, isIdentityRevoked(err), "err = %v", err)
 		assert.Empty(t, c.nap)
 	})
 	t.Run("start", func(t *testing.T) {
 		f := &detachedFake{start: func([]string, io.Writer, io.Writer) (int, error) { return -1, revoked }}
-		_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+		_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, fastTimings)
 		require.Error(t, err)
 		assert.True(t, isIdentityRevoked(err), "err = %v", err)
 	})

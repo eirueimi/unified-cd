@@ -19,9 +19,11 @@ import (
 // ("<32 hex>-<32 hex>", see HasStepNonce) a start must be the one that creates
 // it: a dir that already exists is refused (ErrStepDirExists, or
 // ErrStepDirForeign when it is not owned by the caller's euid with mode 0700).
-// The nonce is unguessable before the step starts but readable by any process
-// in the PID namespace afterwards, so the ownership check is the guard, and
-// only a caller that expects the directory (a resume) goes on to attach. A dir
+// The nonce is unguessable before the step starts. Afterwards any container of
+// the Pod can learn it by listing the world-readable steps directory, and a
+// process in the same PID namespace can read it from /proc/<pid>/cmdline, so
+// the ownership check is the guard, not the name, and only a caller that
+// expects the directory (a resume) goes on to attach. A dir
 // whose name has no nonce was
 // named by a v0.29.0 agent, which re-drives an open attempt with a plain start
 // and expects "already exists" to mean "already started": for those names an
@@ -160,6 +162,43 @@ func checkOwnStepDir(dir string, fi os.FileInfo) error {
 // pod's init container, so the directory is owned by the init container's user
 // (root) and not by whichever step happens to run first.
 func PrepareStepsDir(dir string) error { return ensureStepsParent(dir) }
+
+// LockToolsDir makes dir (the /.ucd emptyDir, once the shim and the steps
+// directory are in it) owned by root with mode 0755, so that no other uid can
+// create, rename or remove entries in it: /.ucd/ucd-sh and /.ucd/steps can then
+// no more be replaced or swapped from inside the pod. kubelet creates the
+// emptyDir world-writable (and group-writable with setgid under an fsGroup), so
+// this has to run after that, from the init container.
+//
+// Only root can do it. For any other euid (a pod-level runAsUser, say) it
+// returns locked=false without error and leaves dir as it is; the pod then
+// runs as in v0.29.1, with the world-writable /.ucd documented in the
+// operator manual. A failure to change the owner or mode is returned.
+func LockToolsDir(dir string) (locked bool, err error) {
+	if os.Geteuid() != 0 {
+		return false, nil
+	}
+	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return false, fmt.Errorf("open %s: %w", dir, err)
+	}
+	f := os.NewFile(uintptr(fd), dir)
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
+		if err := f.Chown(0, -1); err != nil {
+			return false, fmt.Errorf("chown %s to root: %w", dir, err)
+		}
+	}
+	// Chmod through the descriptor; 0755 without the setgid bit an fsGroup adds.
+	if err := f.Chmod(0o755); err != nil {
+		return false, fmt.Errorf("chmod %s: %w", dir, err)
+	}
+	return true, nil
+}
 
 // ensureStepsParent creates parent if absent and makes it world-writable with
 // the sticky bit. EEXIST is tolerated (another step won the race); EACCES is

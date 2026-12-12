@@ -559,3 +559,58 @@ func TestExecDetached_OwnDirPassesCheckUnderSetgidParentAndUmask(t *testing.T) {
 		t.Fatalf("attach-only on the shim's own directory: %v", err)
 	}
 }
+
+// LockToolsDir does nothing for a non-root user, and makes the directory
+// root-owned 0755 for root.
+func TestLockToolsDir(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, os.ModeSetgid|0o777); err != nil {
+		t.Fatal(err)
+	}
+	locked, err := LockToolsDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 {
+		if locked || fi.Mode().Perm() != 0o777 || fi.Mode()&os.ModeSetgid == 0 {
+			t.Fatalf("non-root must leave the directory alone: locked=%v mode=%v", locked, fi.Mode())
+		}
+		return
+	}
+	if !locked || fi.Mode()&(os.ModeSetgid|os.ModeSticky|os.ModePerm) != 0o755 {
+		t.Fatalf("root: locked=%v mode=%v, want 0755 without setgid", locked, fi.Mode())
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != 0 {
+		t.Fatalf("directory not owned by root: %+v", fi.Sys())
+	}
+}
+
+// A symlink in place of the tools directory is not followed.
+func TestLockToolsDir_RefusesSymlink(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("only root locks the directory")
+	}
+	root := t.TempDir()
+	target := filepath.Join(root, "t")
+	if err := os.Mkdir(target, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(target, 0o777); err != nil { // beyond the umask
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "l")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LockToolsDir(link); err == nil {
+		t.Fatal("want an error for a symlink")
+	}
+	if fi, _ := os.Stat(target); fi.Mode().Perm() != 0o777 {
+		t.Fatalf("symlink target was chmodded: %v", fi.Mode())
+	}
+}

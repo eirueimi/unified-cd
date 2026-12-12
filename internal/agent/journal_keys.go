@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/url"
+	"regexp"
 	"strconv"
 
 	"github.com/eirueimi/unified-cd/internal/api"
@@ -60,6 +61,22 @@ func NewExecKey(runID, journalKey string) string {
 	_, _ = rand.Read(n[:]) // never fails (Go 1.24+: crashes the program instead)
 	return ExecKey(runID, journalKey) + "-" + hex.EncodeToString(n[:])
 }
+
+// execKeyRe is the shape of every exec key an agent has ever produced: the
+// plain 32-hex ExecKey (an intent journaled by v0.29.0) or ExecKey, "-" and the
+// 32-hex nonce (NewExecKey). internal/shim.HasStepNonce matches the second form
+// only; a test keeps the two in step.
+var execKeyRe = regexp.MustCompile(`^[0-9a-f]{32}(-[0-9a-f]{32})?$`)
+
+// ValidExecKey reports whether key has the shape of an exec key. A key read
+// back from the journal is checked with it before it is joined into a path:
+// the key names a directory, and its shape alone selects the shim's legacy
+// (nonce-less, no owner check) semantics.
+func ValidExecKey(key string) bool { return execKeyRe.MatchString(key) }
+
+// ExecKeyHasNonce reports whether a valid exec key carries a nonce (it was made
+// by NewExecKey) rather than being a plain v0.29.0 ExecKey.
+func ExecKeyHasNonce(key string) bool { return ValidExecKey(key) && len(key) > 32 }
 
 // LogOffsets are the controller-accepted byte offsets of one execution's
 // stdout and stderr streams.
