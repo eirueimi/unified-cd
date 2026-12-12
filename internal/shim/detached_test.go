@@ -252,7 +252,10 @@ func TestSupervise_StartFailureRecords127(t *testing.T) {
 	}
 }
 
-// procsWithArg returns the PIDs whose command line contains arg.
+// procsWithArg returns the PIDs of "sleep" processes (argv[0] is sleep) that
+// have arg among their arguments. Matching on argv[0] matters: the supervisor
+// (the test binary itself) carries the same arg in its own command line and,
+// in a -race binary, lingers for a while after writing the exit file.
 func procsWithArg(t *testing.T, arg string) []string {
 	t.Helper()
 	cmdlines, err := filepath.Glob("/proc/[0-9]*/cmdline")
@@ -262,8 +265,18 @@ func procsWithArg(t *testing.T, arg string) []string {
 	var pids []string
 	for _, p := range cmdlines {
 		b, err := os.ReadFile(p)
-		if err == nil && bytes.Contains(b, []byte(arg)) {
-			pids = append(pids, filepath.Base(filepath.Dir(p)))
+		if err != nil {
+			continue
+		}
+		argv := bytes.Split(bytes.TrimRight(b, "\x00"), []byte{0})
+		if len(argv) < 2 || filepath.Base(string(argv[0])) != "sleep" {
+			continue
+		}
+		for _, a := range argv[1:] {
+			if string(a) == arg {
+				pids = append(pids, filepath.Base(filepath.Dir(p)))
+				break
+			}
 		}
 	}
 	return pids
