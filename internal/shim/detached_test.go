@@ -97,8 +97,8 @@ func TestExecDetached_StepDirMode0700(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pi.Mode()&os.ModeSticky == 0 || pi.Mode().Perm() != 0o733 {
-		t.Fatalf("parent mode = %v, want sticky 0733", pi.Mode())
+	if pi.Mode()&os.ModeSticky == 0 || pi.Mode().Perm() != 0o777 {
+		t.Fatalf("parent mode = %v, want sticky 0777", pi.Mode())
 	}
 	waitState(t, dir, "exited", 10*time.Second)
 	for _, f := range []string{"stdout", "stderr"} {
@@ -466,8 +466,7 @@ func TestHasStepNonce(t *testing.T) {
 }
 
 // PrepareStepsDir (run by the init container) creates the steps directory
-// sticky with mode 0733 (others can create and traverse, not list), and
-// refuses a symlink.
+// sticky and world-writable, and refuses a symlink.
 func TestPrepareStepsDir(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "steps")
@@ -478,8 +477,8 @@ func TestPrepareStepsDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode()&os.ModeSticky == 0 || fi.Mode().Perm() != 0o733 {
-		t.Fatalf("mode = %v, want sticky 0733", fi.Mode())
+	if fi.Mode()&os.ModeSticky == 0 || fi.Mode().Perm() != 0o777 {
+		t.Fatalf("mode = %v, want sticky 0777", fi.Mode())
 	}
 	link := filepath.Join(root, "link")
 	if err := os.Symlink(dir, link); err != nil {
@@ -559,56 +558,6 @@ func TestExecDetached_OwnDirPassesCheckUnderSetgidParentAndUmask(t *testing.T) {
 	if err := ExecDetached(dir, true, []string{"true"}); err != nil {
 		t.Fatalf("attach-only on the shim's own directory: %v", err)
 	}
-}
-
-// A steps directory left at 01777 by a v0.29.1 init container is tightened to
-// 01733 by its owner (here: the test user) the next time a step starts or the
-// installer runs, and a setgid bit from an fsGroup is cleared with it.
-func TestPrepareStepsDir_TightensExistingWorldReadable(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "steps")
-	if err := os.Mkdir(dir, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dir, os.ModeSetgid|os.ModeSticky|0o777); err != nil {
-		t.Fatal(err)
-	}
-	if err := PrepareStepsDir(dir); err != nil {
-		t.Fatal(err)
-	}
-	fi, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode()&(os.ModeSticky|os.ModeSetgid|os.ModePerm) != os.ModeSticky|0o733 {
-		t.Fatalf("mode = %v, want exactly sticky 0733", fi.Mode())
-	}
-}
-
-// A step container's own uid (not the owner, not root) cannot list the steps
-// directory but can create and reach its own entry in it.
-func TestStepsDir_NotListableByOthersButUsable(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root bypasses directory permissions")
-	}
-	dir := filepath.Join(t.TempDir(), "steps")
-	if err := PrepareStepsDir(dir); err != nil {
-		t.Fatal(err)
-	}
-	// The owner itself has rwx on a 0733 directory; what others get is the
-	// "other" triplet, 3 (wx). Assert that triplet has no read bit, and that a
-	// step directory can still be made and reached under it.
-	fi, err := os.Stat(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fi.Mode().Perm()&0o004 != 0 || fi.Mode().Perm()&0o040 != 0 {
-		t.Fatalf("group/other can read the steps directory: %v", fi.Mode())
-	}
-	step := filepath.Join(dir, nonceStepName)
-	if err := ExecDetached(step, false, []string{"true"}); err != nil {
-		t.Fatal(err)
-	}
-	waitState(t, step, "exited", 10*time.Second)
 }
 
 // LockToolsDir does nothing for a non-root user, and makes the directory

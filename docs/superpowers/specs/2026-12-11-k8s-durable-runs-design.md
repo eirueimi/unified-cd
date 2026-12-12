@@ -220,8 +220,8 @@ starting a new process.
   directory already exists and is the caller's (a resume attaches, a new
   start fails), 5 nonce-named directory not owned by the caller's euid with
   mode 0700 (refused). The nonce is unguessable before the start but readable
-  from `/proc/<pid>/cmdline` by processes that can read the exec's command line afterwards
-  (the steps directory is not listable), so
+  from `/proc/<pid>/cmdline` by processes in the PID namespace, and by any container
+  of the Pod by listing `/.ucd/steps`, afterwards, so
   the ownership and mode check guards an existing directory, not its name.
   The check stops other users only: a process running as the step's exec user,
   or as root, that can see the exec's command line can still pre-create a
@@ -362,15 +362,14 @@ controller's accepted offsets. Sidecar log pumps resume from a journaled
   never changes; durable runs are not cached.
 - **Volume locks.** PVC locks held under the run ID are released and re-taken
   by the new owner on takeover.
-- **Step directories.** `/.ucd/steps` is created with the sticky bit and mode 01733
-  (create and traverse, no listing) so each step can create its own 0700
-  directory, named with a per-attempt random nonce (see section 5), without
-  being able to list the others. It must be a real directory, not a symlink. The
-  init container, when it runs as root, then makes `/.ucd` root-owned 0755
-  (v0.29.1 left it world-writable, so a path swap of `/.ucd/steps` or
-  `/.ucd/ucd-sh` was possible); a non-root init container leaves it as is. No
-  container can list the steps directory, so the pooled Pod of a durable run is
-  deleted at the end of the run instead of being cleaned and reused.
+- **Step directories.** `/.ucd/steps` is created world-writable with the sticky
+  bit so each step can create its own 0700 directory, named with a per-attempt
+  random nonce (see section 5). It is listable, so the nonce name is not a
+  secret; the guards do not depend on it. It must be a real directory, not a
+  symlink. The init container, when it runs as root, then makes `/.ucd`
+  root-owned 0755 (v0.29.1 left it world-writable, so a path swap of
+  `/.ucd/steps` or `/.ucd/ucd-sh` was possible); a non-root init container
+  leaves it as is.
 - **Agent identity in templates.** After a takeover, `.Agent` and
   `UNIFIED_AGENT_*` name the new agent for the steps that run afterwards.
 

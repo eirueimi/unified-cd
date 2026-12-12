@@ -554,7 +554,7 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 				}
 				return
 			}
-			a.releaseClaimPod(teardownCtx, podName, pooledPod, c.Durable, nil)
+			a.releaseClaimPod(teardownCtx, podName, pooledPod, firstStepContainer(c), nil)
 		}()
 	} else {
 		claimed, err := a.createClaimPod(ctx, c)
@@ -587,7 +587,7 @@ func (a *K8sAgent) executeRun(ctx context.Context, c api.ClaimResponse) {
 			defer cancelTeardown()
 			// The volumes are released after the delete is issued, never
 			// before: the pod's label keeps the volume busy while it terminates.
-			a.releaseClaimPod(teardownCtx, podName, nil, c.Durable, releaseVolumes)
+			a.releaseClaimPod(teardownCtx, podName, nil, "", releaseVolumes)
 		}()
 	}
 
@@ -727,20 +727,29 @@ func (a *K8sAgent) clearWorkspaceIfRequested(ctx context.Context, j *agentlib.Jo
 	return nil
 }
 
+// stepDirsCleanupScript removes every step directory under /.ucd/steps (the
+// raw, unmasked output of the run's detached steps). The directory itself,
+// world-writable with the sticky bit, is kept for the next run. rm exits
+// non-zero when an entry could not be removed (a step that ran as another
+// user, say), which is how a leak is detected.
+const stepDirsCleanupScript = "rm -rf " + detachedStepsDir + "/* " + detachedStepsDir + "/.[!.]* " + detachedStepsDir + "/..?*"
+
 // releaseClaimPod ends a run's claim pod: a pooled pod (pp non-nil, with a pool)
-// of a non-durable run goes back to the idle pool, any other is deleted.
-//
-// A durable run's pooled pod is deleted too. Its detached steps leave their raw,
-// unmasked output in /.ucd/steps, which would outlive the run in a reused pod,
-// and nothing can remove it: the directory is created 01733 (see
-// shim.PrepareStepsDir), so an unprivileged step container cannot list it to
-// clear it, and the entries belong to the steps' own uids. A pod that was never
-// used by a durable run has no step directories and is pooled as before.
+// goes back to the idle pool, any other is deleted. A pooled pod outlives the
+// run, so the run's step directories are removed first (in container, the
+// run's step container); if that fails the pod is deleted instead of being
+// pooled with the run's output in it. A deleted pod takes them with it.
 // afterDelete, when set, then runs; it is how volume locks are given back, and
 // it must come after the delete is issued.
-func (a *K8sAgent) releaseClaimPod(ctx context.Context, podName string, pp *PooledPod, durable bool, afterDelete func(context.Context)) {
-	if pp != nil && a.pool != nil && !durable {
-		if err := a.pool.ReleasePod(ctx, pp, true); err != nil {
+func (a *K8sAgent) releaseClaimPod(ctx context.Context, podName string, pp *PooledPod, container string, afterDelete func(context.Context)) {
+	if pp != nil && a.pool != nil {
+		if err := a.removeStepDirs(ctx, podName, container); err != nil {
+			slog.Warn("k8s: could not remove the run's step directories from a pooled Pod; deleting it instead of returning it to the pool",
+				"pod", podName, "error", err)
+			if derr := a.pm.DeletePod(ctx, podName); derr != nil {
+				slog.Warn("k8s: failed to delete Pod", "pod", podName, "error", derr)
+			}
+		} else if err := a.pool.ReleasePod(ctx, pp, true); err != nil {
 			slog.Warn("k8s: failed to release Pod", "pod", podName, "error", err)
 		}
 	} else if err := a.pm.DeletePod(ctx, podName); err != nil {
@@ -749,6 +758,18 @@ func (a *K8sAgent) releaseClaimPod(ctx context.Context, podName string, pp *Pool
 	if afterDelete != nil {
 		afterDelete(ctx)
 	}
+}
+
+// removeStepDirs runs stepDirsCleanupScript in the pod.
+func (a *K8sAgent) removeStepDirs(ctx context.Context, podName, container string) error {
+	exit, err := a.exec.ExecStep(ctx, podName, container, stepDirsCleanupScript, nil, nil, io.Discard, io.Discard)
+	if err != nil {
+		return err
+	}
+	if exit != 0 {
+		return fmt.Errorf("removing %s/* exited %d", detachedStepsDir, exit)
+	}
+	return nil
 }
 
 // journaledClear runs clearReusedWorkspace once per run across agent restarts

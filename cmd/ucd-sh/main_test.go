@@ -408,8 +408,7 @@ func TestRun_ExecDetachedAttachOnlyMissingExitsThree(t *testing.T) {
 	}
 }
 
-// --install pre-creates the steps directory as 01733 (others create and
-// traverse, not list). The tools directory is made root-owned 0755 only when
+// --install pre-creates the steps directory as 01777. The tools directory is made root-owned 0755 only when
 // the installer runs as root; otherwise it is left alone and one line says so.
 func TestRun_InstallStepsDirAndToolsDirMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -427,8 +426,8 @@ func TestRun_InstallStepsDirAndToolsDirMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode()&(os.ModeSticky|os.ModePerm) != os.ModeSticky|0o733 {
-		t.Fatalf("steps mode = %v, want sticky 0733", fi.Mode())
+	if fi.Mode()&(os.ModeSticky|os.ModePerm) != os.ModeSticky|0o777 {
+		t.Fatalf("steps mode = %v, want sticky 0777", fi.Mode())
 	}
 	di, err := os.Stat(dir)
 	if err != nil {

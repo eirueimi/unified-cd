@@ -63,9 +63,9 @@ func parseDirFlags(cmd string, args []string, stderr io.Writer, extra map[string
 //	3  --attach-only and the directory does not exist
 //	4  a start of a nonce-named directory found it already there, owned by the
 //	   caller with mode 0700 (a caller that expects it, a resume, attaches; the
-//	   name is not listable, but processes that can read the exec's command
-//	   line learn it once the step has started, so the ownership check is what
-//	   vouches for it)
+//	   name can be listed from /.ucd/steps by any container of the Pod and
+//	   read from /proc/<pid>/cmdline in the PID namespace once the step has
+//	   started, so the ownership check is what vouches for it)
 //	5  a nonce-named directory (start or --attach-only) exists but is not owned
 //	   by the caller's euid with mode 0700: refused
 func runExecDetached(args []string, stderr io.Writer) int {

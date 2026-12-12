@@ -405,8 +405,8 @@ the agent that created it, so mixed versions can meet during a rolling upgrade o
 - A new agent taking over a run of v0.29.0 attaches to the plain-named step directories that run
   used (and starts under the plain name an open attempt whose directory is absent). Its Pods
   still carry the old shim, which has none of the directory hardening; that applies to those runs
-  and to pooled Pods (`podTemplate.reuse`) until they are recycled. This includes a `01777`
-  steps directory and a world-writable `/.ucd`, which only a Pod created by the new shim tightens. New attempts get nonce names,
+  and to pooled Pods (`podTemplate.reuse`) until they are recycled. This includes a
+  world-writable `/.ucd`, which only a Pod created by the new shim makes root-owned. New attempts get nonce names,
   which already rules out pre-created directories.
 - The new shim treats an existing directory under a plain (nonce-less) name as "already started",
   as v0.29.0 did, so a v0.29.0 agent that re-drives an open attempt of its own run still works.
@@ -609,9 +609,7 @@ With `reuse: true`, the Pod is returned to a pool after the run and reused by th
 run skips scheduling and image pulls. **It does not carry the workspace over**: the agent empties
 the workspace of a reused Pod, dot-files included, before every run. If it cannot, the run fails
 (`k8s: could not clear the reused Pod's workspace: ...`) and the Pod is deleted rather than returned
-to the pool. A **durable** run's Pod is never returned to the pool: it is deleted, because the raw
-output its detached steps left under `/.ucd/steps` cannot be cleaned out of the Pod (see
-[`/.ucd` shim injection](#ucd-shim-injection)). Everything outside the emptied workspace is **kept**, though: a reused `mysql`
+to the pool. Everything outside the emptied workspace is **kept**, though: a reused `mysql`
 sidecar keeps its data directory and listeners, processes a previous run backgrounded keep
 running, and `/tmp`, `$HOME`, installed packages and other container-filesystem changes
 survive, as do the Pod's other volumes (an `emptyDir` or a generic `ephemeral` volume from
@@ -1040,10 +1038,9 @@ Every Pod this agent builds — job Pods, scope Pods (from a `uses:`-level
 - Step directories: every step command runs detached and writes its raw stdout, stderr and exit
   code under `/.ucd/steps/<execKey>/`. The key ends in a random per-attempt nonce that the agent
   journals before it starts the step, so no process in the Pod can predict (and pre-create) the
-  directory of a later step. `/.ucd/steps` is created with the sticky bit and mode `01733` (others
-  can create and traverse, not list), so a step running as any user can create its own directory,
-  which is mode `0700` (other users in the Pod cannot read it), but cannot list the names of the
-  others. The `ucd-shim` init container creates `/.ucd/steps` itself
+  directory of a later step. `/.ucd/steps` is created world-writable with the sticky
+  bit so a step running as any user can create its own directory, which is mode `0700` (other
+  users in the Pod cannot read it). The `ucd-shim` init container creates `/.ucd/steps` itself
   (owned by the init container's user, normally root), so no step's user owns it; if that fails the
   first step creates it. After that, when the init container runs as root (the default), it makes
   `/.ucd` itself root-owned and mode `0755`, so no other user can add, rename or remove anything
@@ -1053,11 +1050,11 @@ Every Pod this agent builds — job Pods, scope Pods (from a `uses:`-level
   as in v0.29.1; the Pod works either way. The shim refuses to start a step whose (nonce-named) directory already
   exists (shim exit code 4; only a takeover's resume, which expects the directory, attaches to it,
   and only if it is owned by the exec user with mode `0700`, else exit 5 and the step fails), and
-  refuses a symlink at `/.ucd/steps`. The nonce name is unguessable before the step starts. Afterwards it is not
-  listable from the filesystem (`/.ucd/steps` is `01733`), but it is still readable from
-  `/proc/<pid>/cmdline` by processes that can see the exec's command line (the same container, or
-  the whole Pod with `shareProcessNamespace`), so the ownership check, not the
-  name, guards an existing directory. That check stops other users only: a process running as the
+  refuses a symlink at `/.ucd/steps`. The nonce name is unguessable before the step starts. Afterwards any container of the Pod can
+  learn it by listing `/.ucd/steps` (which is world-readable), and processes that share the PID
+  namespace can also read it from `/proc/<pid>/cmdline` (the same container, or the whole Pod
+  with `shareProcessNamespace`), so the ownership check, not the name, guards an existing
+  directory; the guards do not rely on the name being secret. That check stops other users only: a process running as the
   step's exec user, or as root, that can see the exec's command line can still pre-create a
   directory that passes it (the shared trust domain above). All containers of a claim Pod still share one trust domain:
   a process running as the same user (or root) in a container of the Pod can read and alter the
@@ -1066,13 +1063,14 @@ Every Pod this agent builds — job Pods, scope Pods (from a `uses:`-level
   when the init container ran as root, which excludes a swap of `/.ucd/steps` or a replacement
   of `ucd-sh`; when it did not (see above) `/.ucd` is world-writable, and a swap of
   `/.ucd/steps` after the shim's checks is not excluded. A Pod created by v0.29.1 keeps its
-  `01777` steps directory and world-writable `/.ucd` for its lifetime. The files hold the **raw, unmasked** output (masking happens in
+  world-writable `/.ucd` for its lifetime. The files hold the **raw, unmasked** output (masking happens in
   the agent before logs are sent) and live on the Pod's `ucd-tools` `emptyDir` until the run ends.
   A per-run Pod is deleted at the end of the run and takes them with it. A pooled Pod
-  (`podTemplate.reuse`) would outlive the run, and no container can list `/.ucd/steps` to clear
-  it, so the Pod of a **durable** run is deleted at the end of the run instead of being returned
-  to the idle pool (a pooled Pod used by a run that is not durable has no step directories and is
-  reused as before). A durable run therefore does not benefit from `podTemplate.reuse`.
+  (`podTemplate.reuse`) outlives the run, so the agent removes everything under `/.ucd/steps`
+  (in the first step's container) before returning the Pod to the idle pool; if that fails (an
+  exec error, or an entry it is not allowed to remove because a step ran as another user), the Pod
+  is deleted instead of being pooled, and the agent logs `could not remove the run's step
+  directories from a pooled Pod; deleting it instead of returning it to the pool`.
   **Sizing:** every step's full output stays on node ephemeral storage for the whole run, in an
   `emptyDir` that has no `sizeLimit` and is not covered by `workspaceSizeLimit`. A run whose
   steps write a lot of output (verbose builds, large test logs) needs that much node ephemeral

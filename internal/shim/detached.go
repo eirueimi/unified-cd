@@ -14,9 +14,8 @@ import (
 )
 
 // StepsDir is the parent of every detached step directory in a job pod. It is
-// created with the sticky bit and mode 0733 (see stepsDirMode) so each step
-// (which may run as a different user) can create its own 0700 directory in it,
-// while no other user can list the names in it.
+// created world-writable with the sticky bit so each step (which may run as a
+// different user) can create its own 0700 directory.
 const StepsDir = "/.ucd/steps"
 
 // ErrStepDirMissing reports that a step directory does not exist where it was
@@ -25,10 +24,10 @@ var ErrStepDirMissing = errors.New("step directory missing")
 
 // ErrStepDirExists reports that a start found its nonce-named step directory
 // already there and owned by the caller (see ErrStepDirForeign). The name
-// cannot be guessed before the step starts. Afterwards it is not listable (the
-// steps directory is 0733), but any process that can read the exec's command
-// line, /proc/<pid>/cmdline in the same PID namespace (the same container, or
-// the whole Pod with shareProcessNamespace), still learns it. Existence alone
+// cannot be guessed before the step starts. Afterwards any container of the Pod
+// can list /.ucd/steps, and a process in the same PID namespace can read it from
+// /proc/<pid>/cmdline (the same container, or the whole Pod with
+// shareProcessNamespace). Existence alone
 // therefore proves nothing: a caller that expects the directory (a resume)
 // attaches to it, any other caller treats this as an error.
 // `ucd-sh exec-detached` exits 4 for it.

@@ -19,11 +19,11 @@ import (
 // ("<32 hex>-<32 hex>", see HasStepNonce) a start must be the one that creates
 // it: a dir that already exists is refused (ErrStepDirExists, or
 // ErrStepDirForeign when it is not owned by the caller's euid with mode 0700).
-// The nonce is unguessable before the step starts. Afterwards the steps
-// directory cannot be listed (0733), but a process that can read the exec's
-// command line (/proc/<pid>/cmdline in a shared PID namespace) still learns it,
-// so the ownership check is the guard, and only a caller that expects the
-// directory (a resume) goes on to attach. A dir
+// The nonce is unguessable before the step starts. Afterwards any container of
+// the Pod can learn it by listing the world-readable steps directory, and a
+// process in the same PID namespace can read it from /proc/<pid>/cmdline, so
+// the ownership check is the guard, not the name, and only a caller that
+// expects the directory (a resume) goes on to attach. A dir
 // whose name has no nonce was
 // named by a v0.29.0 agent, which re-drives an open attempt with a plain start
 // and expects "already exists" to mean "already started": for those names an
@@ -157,17 +157,8 @@ func checkOwnStepDir(dir string, fi os.FileInfo) error {
 	return nil
 }
 
-// stepsDirMode is the mode of the steps directory: sticky, and for others
-// write+search only (01733). A step running as any uid can create its own entry
-// in it and reach that entry by name, but cannot list it, so the names of other
-// steps' directories (which carry the per-attempt nonce) are not readable from
-// the filesystem. Nothing needs to list the directory: the agent never reads it
-// (it passes each step's exact name), and a pooled pod that ran durable steps is
-// deleted instead of returned to the idle pool.
-const stepsDirMode = os.ModeSticky | 0o733
-
-// PrepareStepsDir creates dir (the steps directory) with mode 01733 (see
-// stepsDirMode), refusing a symlink there. The shim installer runs it from the
+// PrepareStepsDir creates dir (the steps directory) world-writable with the
+// sticky bit, refusing a symlink there. The shim installer runs it from the
 // pod's init container, so the directory is owned by the init container's user
 // (root) and not by whichever step happens to run first.
 func PrepareStepsDir(dir string) error { return ensureStepsParent(dir) }
@@ -209,36 +200,25 @@ func LockToolsDir(dir string) (locked bool, err error) {
 	return true, nil
 }
 
-// ensureStepsParent creates parent if absent and gives it stepsDirMode. EEXIST
-// is tolerated (another step won the race); EACCES is retried for up to a
-// second because a sibling may be mid-way through creating a directory we need
-// to traverse. A parent that is not a real directory (a symlink planted by
-// another process in the pod) is refused, and the mode is set through a
-// descriptor opened with O_NOFOLLOW, so a symlink swapped in afterwards is
-// never chmodded either.
-//
-// An existing directory with another mode (01777, from a pod whose init
-// container ran v0.29.1) is tightened to stepsDirMode only by its owner or
-// root; anyone else's chmod fails with EPERM and is ignored, so the directory
-// stays as it was and keeps working (names remain listable in that pod).
+// ensureStepsParent creates parent if absent and makes it world-writable with
+// the sticky bit. EEXIST is tolerated (another step won the race); EACCES is
+// retried for up to a second because a sibling may be mid-way through creating
+// a directory we need to traverse. A parent that is not a real directory (a
+// symlink planted by another process in the pod) is refused, and the mode is
+// set through a descriptor opened with O_NOFOLLOW, so a symlink swapped in
+// afterwards is never chmodded either.
 func ensureStepsParent(parent string) error {
-	if fi, err := os.Lstat(parent); err == nil {
-		if !fi.IsDir() {
-			return fmt.Errorf("%w: %s is not a real directory", ErrStepDirInvalid, parent)
-		}
-	} else {
-		err := retryEACCES(func() error {
-			if err := os.MkdirAll(filepath.Dir(parent), 0o777); err != nil && !errors.Is(err, os.ErrExist) {
-				return err
-			}
-			if err := os.Mkdir(parent, 0o777); err != nil && !errors.Is(err, os.ErrExist) {
-				return err
-			}
-			return nil
-		})
-		if err != nil {
+	err := retryEACCES(func() error {
+		if err := os.MkdirAll(filepath.Dir(parent), 0o777); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
+		if err := os.Mkdir(parent, 0o777); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	fi, err := os.Lstat(parent)
 	if err != nil {
@@ -247,8 +227,8 @@ func ensureStepsParent(parent string) error {
 	if !fi.IsDir() {
 		return fmt.Errorf("%w: %s is not a real directory", ErrStepDirInvalid, parent)
 	}
-	const want = stepsDirMode
-	if fi.Mode()&(os.ModeSticky|os.ModeSetgid|os.ModeSetuid|os.ModePerm) == want {
+	const want = os.ModeSticky | 0o777
+	if fi.Mode()&(os.ModeSticky|os.ModePerm) == want {
 		return nil
 	}
 	fd, err := syscall.Open(parent, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
