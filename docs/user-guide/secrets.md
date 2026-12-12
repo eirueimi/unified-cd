@@ -270,6 +270,14 @@ declare a secret dependency.
 You do not need a separate declaration: a supported static reference is the
 declaration.
 
+Only `env:` and `run:` text declares a dependency. `{{ .Secrets.NAME }}` written
+anywhere else (a step's `outputs:`, a `uses.with` value, a cache key or a matrix
+source) does not cause the secret to be fetched, so it renders as an empty string
+unless an `env:` or `run:` of the same job also references that secret. This is a
+known limitation. A cache key or matrix source that does it is rejected when the job
+is applied; elsewhere, reference the secret in `env:` and pass the value on from the
+step (for example through its stdout).
+
 This "only what's needed" set is not just computed for the claim response — it is
 **enforced** on the agent's secrets-fetch call. The controller recomputes the same set
 from the run's stored spec using the same parser and AST validation, then rejects

@@ -1,9 +1,9 @@
 # Migrating: a secret value in a `call:` param, cache key or matrix value is refused
 
 A job that puts a secret value into a `call:` parameter, a `cache:` key, path or `restoreKeys`
-entry, or a `matrix:`/`foreach:` value used to run on every agent (only a durable Kubernetes run
-already refused it, at the run journal). It now **fails**, on every agent, durable or not,
-because these values are stored
+entry, or a `matrix:`/`foreach:` value used to run on every agent. (Only a durable Kubernetes run
+already refused a cache or matrix value, at the run journal; a `call:` parameter was never refused.)
+It now **fails**, on every agent, durable or not, because these values are stored
 outside the run in the clear: a call parameter with the child run (its params, display name
 and metrics), a cache key in the audit log and in the cache entry's metadata in object storage,
 and a matrix value in step names, variants, outputs and metric labels.
@@ -15,7 +15,8 @@ Two kinds of job break, and they fail at different times.
 **1. `{{ .Secrets.NAME }}` written directly in a cache `key`, `path` or `restoreKeys` entry, or in a
 `matrix`/`foreach` source.** This is now rejected when the job is applied (and when a run's spec is
 resolved, and at claim time for a job stored before the upgrade). Before, such a secret was not even
-fetched for the run, because the controller collects secret names from `run:` and `env:` only, so the
+fetched for the run (unless a `run:` or `env:` of the job also referenced it), because the controller
+collects secret names from `run:` and `env:` only, so the
 field rendered with an empty value (a key like `deps-`) and the run succeeded on a wrong key.
 
 ```
@@ -31,9 +32,11 @@ This cannot be seen when the job is applied; the agent refuses the expanded valu
 ```yaml
 steps:
   - name: tok
-    run: "true"
+    env:
+      KEY: "{{ .Secrets.deploy-key }}"     # env: is what makes the controller fetch the secret
+    run: printf '%s' "$KEY"
     outputs:
-      t: "{{ .Secrets.deploy-key }}"
+      t: "{{ .Stdout }}"                   # the output now holds the secret value
   - name: deploy
     call:
       job: deploy
@@ -48,6 +51,9 @@ steps:
       key: "deps-{{ .Secrets.CACHE_SALT }}"   # rejected at apply (kind 1)
       path: node_modules
 ```
+
+The producer reads the secret in `env:` because the controller fetches only the secrets named in
+`run:` and `env:`; a secret named only in `outputs:` is not fetched and the output renders empty.
 
 A secret that is short, or whose value also appears in ordinary configuration, can make a
 value that merely contains the same characters fail too (for example a secret `42` and the key

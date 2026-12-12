@@ -297,3 +297,49 @@ type erroringFetcher struct{}
 func (erroringFetcher) Fetch(ctx context.Context, uri gittemplate.URI, cred gittemplate.Credential) ([]byte, error) {
 	return nil, fmt.Errorf("network unreachable")
 }
+
+// TestResolveGitPendingRuns_FailsOnSecretsInCacheKey: a stored spec (applied
+// before the static rule existed) whose cache key reads {{ .Secrets.* }} is
+// failed at resolution with the reason in the System log. A run whose fetched
+// template does the same is failed too, by the resolver's own template
+// validation (which, as for any invalid template, writes no System-log line).
+func TestResolveGitPendingRuns_FailsOnSecretsInCacheKey(t *testing.T) {
+	cleanTmpl := []byte("apiVersion: unified-cd/v1\nkind: JobTemplate\nmetadata: {name: tmpl}\nspec:\n  steps:\n    - {name: s, run: echo hi}\n")
+	secretTmpl := []byte("apiVersion: unified-cd/v1\nkind: JobTemplate\nmetadata: {name: tmpl}\nspec:\n  steps:\n    - name: c\n      cache: {key: 'k-{{ .Secrets.TOK }}', path: p}\n")
+	cases := []struct {
+		name    string
+		spec    string
+		tmpl    []byte
+		wantLog bool
+	}{
+		{"stored caller step", `{"steps":[{"name":"c","cache":{"key":"k-{{ .Secrets.TOK }}","path":"p"}},{"name":"tpl","uses":{"job":"git://github.com/org/repo/job.yaml@v1"}}]}`, cleanTmpl, true},
+		{"fetched template step", `{"steps":[{"name":"tpl","uses":{"job":"git://github.com/org/repo/job.yaml@v1"}}]}`, secretTmpl, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pg := storetest.NewTestPostgres(t)
+			_, _ = pg.UpsertJob(t.Context(), "j", "unified-cd/v1", []byte(`{}`), store.JobMeta{})
+			run, err := pg.CreateRun(t.Context(), "j", nil, []byte(tc.spec), nil, nil, "", "", store.RunOrigin{})
+			require.NoError(t, err)
+
+			resolver := gittemplate.NewResolver(contentFetcher{yaml: tc.tmpl}, nil)
+			bo := newFailureBackoff(time.Minute, time.Hour, 10_000)
+			resolveGitPendingRuns(t.Context(), pg, resolver, nil, bo, time.Hour)
+
+			got, err := pg.GetRun(t.Context(), run.ID)
+			require.NoError(t, err)
+			assert.Equal(t, api.RunFailed, got.Status, "a secret in a cache key must fail the run at resolution")
+
+			logs, err := pg.TailLogs(t.Context(), run.ID, 0, 100)
+			require.NoError(t, err)
+			var all string
+			for _, l := range logs {
+				all += l.Line + "\n"
+			}
+			if tc.wantLog {
+				assert.Contains(t, all, "cache.key must not reference {{ .Secrets.* }}")
+			}
+			assert.NotContains(t, all, "TOK }}")
+		})
+	}
+}

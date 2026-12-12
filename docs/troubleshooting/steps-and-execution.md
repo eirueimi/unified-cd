@@ -48,7 +48,9 @@ A job that writes `{{ .Secrets.NAME }}` directly in a cache `key`, `path` or `re
 `matrix`/`foreach` source, never gets this far: it is rejected when applied with
 `cache.key must not reference {{ .Secrets.* }}` (or `cache.path`, `cache.restoreKeys[<n>]`, `foreach.in`,
 `matrix.<dimension>`). The same message fails the claim of a run whose stored job predates the rule. Such a
-secret is not fetched for the run at all, so without the rejection the field would render empty.
+secret is not fetched for the run unless an `env:` or `run:` of the job also references it (only those
+two fields declare a secret dependency; the same is true of `outputs:` and `uses.with`, where
+`{{ .Secrets.NAME }}` renders empty), so without the rejection the field would render empty.
 
 **Cause**
 
