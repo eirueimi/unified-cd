@@ -61,7 +61,6 @@ func NewExecKey(runID, journalKey string) string {
 	return ExecKey(runID, journalKey) + "-" + hex.EncodeToString(n[:])
 }
 
-
 // LogOffsets are the controller-accepted byte offsets of one execution's
 // stdout and stderr streams.
 type LogOffsets struct{ Stdout, Stderr int64 }

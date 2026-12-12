@@ -473,23 +473,40 @@ func TestRunDetached_ResumeStartsWhenDirAbsent(t *testing.T) {
 	}
 }
 
-// A new start that finds its (unguessable) directory already there, exit 4, is
-// racing with itself: the agent attaches and follows instead of failing.
-func TestRunDetached_NewStartExit4AttachesInsteadOfFailing(t *testing.T) {
+// A new start has no reason to find its directory already there (only this
+// agent knows the nonce, and it issues one start), so exit 4 is an error and
+// the agent does not follow the directory.
+func TestRunDetached_NewStartExit4IsAnError(t *testing.T) {
 	f := &detachedFake{}
 	f.start = func(_ []string, _, stderr io.Writer) (int, error) {
 		io.WriteString(stderr, "[ucd-sh] exec-detached: step directory already exists\n")
 		return 4, nil
 	}
-	code, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: "k-0123"}, []string{"x"}, io.Discard, io.Discard, fastTimings)
-	if err != nil || code != 0 {
-		t.Fatalf("code=%d err=%v", code, err)
+	_, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: "k-0123"}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("err = %v", err)
 	}
-	if got := startFlags(f); strings.Join(got, ",") != "start" {
-		t.Fatalf("exec-detached calls = %v, want a single plain start", got)
+	if len(f.argvsOf("follow")) != 0 {
+		t.Fatal("a directory found on a new start was followed")
 	}
-	if len(f.argvsOf("follow")) == 0 {
-		t.Fatal("the step was not followed")
+}
+
+// A foreign directory (exit 5, not owned by the exec user with mode 0700) is
+// refused on a resume too.
+func TestRunDetached_ForeignDirIsRefused(t *testing.T) {
+	f := &detachedFake{}
+	f.start = func(_ []string, _, stderr io.Writer) (int, error) {
+		io.WriteString(stderr, "[ucd-sh] exec-detached: step directory is not owned by the caller with mode 0700\n")
+		return 5, nil
+	}
+	for _, se := range []agentlib.StepExec{{Key: "k-0123"}, {Key: "k-0123", Resume: true}, {Key: "k-0123", AttachOnly: true}} {
+		_, err := runDetached(context.Background(), f, "pod", "job", se, []string{"x"}, io.Discard, io.Discard, fastTimings)
+		if err == nil || !strings.Contains(err.Error(), "exited 5") {
+			t.Fatalf("%+v: err = %v", se, err)
+		}
+	}
+	if len(f.argvsOf("follow")) != 0 {
+		t.Fatal("a foreign directory was followed")
 	}
 }
 

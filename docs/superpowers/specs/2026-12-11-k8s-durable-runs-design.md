@@ -207,8 +207,7 @@ starting a new process.
   plus a random 128-bit nonce drawn per attempt; the agent journals it with the
   attempt's intent before the start, so a takeover re-attaches to the same
   directory and never starts the same attempt twice. A new start creates the
-  directory with `mkdir` and fails if it exists (the name is unguessable, so an
-  existing directory was planted); a takeover first runs `exec-detached
+  directory with `mkdir` and fails if it exists; a takeover first runs `exec-detached
   --attach-only` and starts the step only if the directory is absent. The shim
   also refuses a symlink at `/.ucd/steps` and never chmods through one. An
   intent journaled by v0.29.0 holds the plain hash: a successor attaches to
@@ -218,7 +217,11 @@ starting a new process.
   and the key is always read back from the journal (the outputs re-read after
   a takeover attaches to it). Exit codes of `exec-detached`: 0 started or
   attached, 1 error, 2 usage, 3 attach-only and absent, 4 nonce-named
-  directory already exists (the agent attaches). The init container creates
+  directory already exists and is the caller's (a resume attaches, a new
+  start fails), 5 nonce-named directory not owned by the caller's euid with
+  mode 0700 (refused). The nonce is unguessable before the start but readable
+  from `/proc/<pid>/cmdline` by processes in the PID namespace afterwards, so
+  the ownership and mode check guards an existing directory, not its name. The init container creates
   `/.ucd/steps` so no step's user owns it. Rolling back to v0.29.0 with
   durable runs in flight is not supported (see the operator manual).
 - The agent follows output with a streaming exec of `ucd-sh follow --dir ...

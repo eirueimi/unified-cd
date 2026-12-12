@@ -212,9 +212,11 @@ func runDetached(ctx context.Context, ex detachedExecer, podName, container stri
 	}
 
 	// A new execution is started with a plain "exec-detached", which refuses a
-	// nonce-named step directory that already exists (exit 4: the name is an
-	// unguessable per-attempt nonce, so a directory under it is this agent's own
-	// from a racing start, and the agent attaches to it). An execution a
+	// nonce-named step directory that already exists (exit 4, or 5 when it is
+	// foreign: not owned by the exec user with mode 0700). The name is
+	// unguessable before the start but readable in the PID namespace afterwards,
+	// so a new start treats exit 4 as an error; only a resume, which expects the
+	// directory, attaches on it. An execution a
 	// previous agent may have started (se.Resume: the key came back from the
 	// journal) is attached to first, and started only when its directory is
 	// absent; that includes an intent journaled by v0.29.0 under a plain
@@ -255,9 +257,11 @@ func runDetached(ctx context.Context, ex detachedExecer, podName, container stri
 		return -1, err
 	case code == 3:
 		return -1, agentlib.ErrStepDirMissing
+	case code == 4 && !se.Resume:
+		return -1, errors.New("start detached step: the step directory already exists although this start is new")
 	}
-	// code 4 on a start: the directory is already there under our own
-	// unguessable name; follow it like any started step.
+	// code 4 on a resume's start: the directory (owned by us, mode 0700, the
+	// shim checked) appeared between the attach and the start; follow it.
 
 	if err := r.waitStarted(ctx); err != nil {
 		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {

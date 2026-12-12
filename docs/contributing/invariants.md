@@ -317,13 +317,17 @@ run whose `durable` flag is set; read it from the database.
 ### A durable step command starts once per exec key
 
 `ucd-sh exec-detached` creates `/.ucd/steps/<execKey>` with `mkdir` and launches the command only
-if it created the directory; a directory that already exists is an error, not "already started".
+if it created the directory. For a nonce-named directory, one that already exists is an error for a
+new start; only a resume, which expects it, attaches to it, and only if it is owned by the exec
+user with mode `0700` (otherwise it is refused).
 The exec key is the hash of the run, step, variant and attempt followed by a random 128-bit nonce
 the agent draws for each new attempt. The agent journals the key with the attempt's intent
 **before** it starts the step, so a takeover agent re-attaches to the same directory (it runs
 `exec-detached --attach-only` first and starts the step only if the directory is absent). The
 nonce keeps any other process in the Pod from creating a later step's directory ahead of time and
-forging its `exit` file. A new attempt never gets a nonce-less key. An intent journaled by v0.29.0
+forging its `exit` file. The name is unguessable before the step starts, but once the exec runs it
+is readable from `/proc/<pid>/cmdline` by every process that shares the PID namespace, so the
+ownership and mode check, not the name, is what vouches for a directory found at attach time. A new attempt never gets a nonce-less key. An intent journaled by v0.29.0
 holds the plain hash: a successor attaches to that directory, or starts under that name when it is
 absent (the start is still `mkdir`-exclusive for nonce names; for a plain name the shim keeps the
 v0.29.0 meaning of "exists = already started", so an old agent re-driving its own run still
@@ -331,7 +335,8 @@ works). The exec key is always read back from the journal (`Journal.RecordedExec
 regenerated, because the outputs re-read after a takeover attaches to it. The shim also refuses a
 symlink at `/.ucd/steps` or at a step directory and never chmods through one. `ucd-sh exec-detached`
 exit codes: 0 started or attached, 1 error, 2 usage, 3 attach-only and absent, 4 a nonce-named
-directory already exists (the agent attaches).
+directory already exists and is the caller's (a resume attaches; a new start fails), 5 a nonce-named
+directory exists but is not owned by the caller's euid with mode 0700 (refused).
 
 *What this rules out:* starting the command a second time to "recover" a start whose outcome is
 unknown. If the directory exists but the command was never launched, the attempt fails with

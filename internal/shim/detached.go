@@ -23,10 +23,19 @@ const StepsDir = "/.ucd/steps"
 var ErrStepDirMissing = errors.New("step directory missing")
 
 // ErrStepDirExists reports that a start found its nonce-named step directory
-// already there. The name cannot be guessed, so the directory was made by the
-// same agent (a racing retry): the caller attaches to it instead of starting.
+// already there and owned by the caller (see ErrStepDirForeign). The name
+// cannot be guessed before the step starts, but any process that shares the
+// PID namespace can read it from /proc/<pid>/cmdline once the exec runs, so
+// existence alone proves nothing: a caller that expects the directory (a
+// resume) attaches to it, any other caller treats this as an error.
 // `ucd-sh exec-detached` exits 4 for it.
 var ErrStepDirExists = errors.New("step directory already exists")
+
+// ErrStepDirForeign reports a nonce-named step directory that is not owned by
+// the calling euid or is not mode 0700, so it was not made by a step start of
+// this user and is refused (exit 5). It is what protects a resume's attach from
+// a directory another process pre-created after reading the name.
+var ErrStepDirForeign = errors.New("step directory is not owned by the caller with mode 0700")
 
 // stepNonceRe matches the name of a step directory that carries a nonce.
 var stepNonceRe = regexp.MustCompile(`^[0-9a-f]{32}-[0-9a-f]{32}$`)

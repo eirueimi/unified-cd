@@ -453,9 +453,9 @@ func TestExecDetached_NonceLessExistingDirIsAlreadyStarted(t *testing.T) {
 
 func TestHasStepNonce(t *testing.T) {
 	for name, want := range map[string]bool{
-		nonceStepName: true,
-		"0123456789abcdef0123456789abcdef":                                  false,
-		"0123456789abcdef0123456789abcdef-fedcba":                           false,
+		nonceStepName:                             true,
+		"0123456789abcdef0123456789abcdef":        false,
+		"0123456789abcdef0123456789abcdef-fedcba": false,
 		"0123456789ABCDEF0123456789abcdef-fedcba9876543210fedcba9876543210": false,
 		"k1": false,
 	} {
@@ -486,5 +486,47 @@ func TestPrepareStepsDir(t *testing.T) {
 	}
 	if err := PrepareStepsDir(link); !errors.Is(err, ErrStepDirInvalid) {
 		t.Fatalf("symlink: err = %v, want ErrStepDirInvalid", err)
+	}
+}
+
+// A nonce-named directory that already exists is accepted by --attach-only and
+// reported as ErrStepDirExists by a start only when it is owned by the caller
+// with mode 0700; a directory planted by another uid or with another mode is
+// refused with ErrStepDirForeign.
+func TestExecDetached_NonceDirOwnershipAndMode(t *testing.T) {
+	root := t.TempDir()
+	mk := func(name string) string {
+		dir := filepath.Join(root, "steps", name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	own := mk(nonceStepName)
+	if err := ExecDetached(own, true, []string{"true"}); err != nil {
+		t.Fatalf("own dir, attach-only: %v", err)
+	}
+	if err := ExecDetached(own, false, []string{"true"}); !errors.Is(err, ErrStepDirExists) {
+		t.Fatalf("own dir, start: err = %v, want ErrStepDirExists", err)
+	}
+
+	wrongMode := mk(strings.Repeat("a", 32) + "-" + strings.Repeat("b", 32))
+	if err := os.Chmod(wrongMode, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, attachOnly := range []bool{true, false} {
+		if err := ExecDetached(wrongMode, attachOnly, []string{"true"}); !errors.Is(err, ErrStepDirForeign) {
+			t.Fatalf("wrong mode, attachOnly=%v: err = %v, want ErrStepDirForeign", attachOnly, err)
+		}
+	}
+
+	foreign := mk(strings.Repeat("c", 32) + "-" + strings.Repeat("d", 32))
+	if err := os.Chown(foreign, 12345, 12345); err != nil {
+		t.Skipf("cannot chown to another uid (not root): %v", err)
+	}
+	for _, attachOnly := range []bool{true, false} {
+		if err := ExecDetached(foreign, attachOnly, []string{"true"}); !errors.Is(err, ErrStepDirForeign) {
+			t.Fatalf("foreign owner, attachOnly=%v: err = %v, want ErrStepDirForeign", attachOnly, err)
+		}
 	}
 }

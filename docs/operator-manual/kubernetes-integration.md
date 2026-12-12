@@ -409,11 +409,13 @@ the agent that created it, so mixed versions can meet during a rolling upgrade o
   which already rules out pre-created directories.
 - The new shim treats an existing directory under a plain (nonce-less) name as "already started",
   as v0.29.0 did, so a v0.29.0 agent that re-drives an open attempt of its own run still works.
-- A v0.29.0 agent that takes over a run on which a newer agent already started a step cannot find
-  the step: it re-reads the step's outputs under the plain name, and the nonce-named directory is
-  not there. A step with `outputs:` that it did not see finish then fails (`its outputs cannot be
-  re-evaluated`), and a step it resumes is started again under the plain name. Do not roll the
-  agent back to v0.29.0 while durable runs are in flight; drain them first.
+- A v0.29.0 agent that takes over a run on which a newer agent already started a step resumes the
+  open attempt under the journaled (nonce) key with a plain start. The new shim answers exit 4 for
+  the existing directory, which v0.29.0 treats as an error, so the step fails; if the directory is
+  absent it starts the step once under the nonce name. For a step that already has a result, v0.29.0
+  re-reads `outputs:` under the plain name, the nonce-named directory is not there, and the step
+  fails (`its outputs cannot be re-evaluated`). Do not roll the agent back to v0.29.0 while durable
+  runs are in flight; drain them first.
 
 **Spot guidance (long jobs).** To run the agent on Spot nodes while jobs contain steps of many
 hours:
@@ -1040,8 +1042,12 @@ Every Pod this agent builds — job Pods, scope Pods (from a `uses:`-level
   users in the Pod cannot read it). The `ucd-shim` init container creates `/.ucd/steps` itself
   (owned by the init container's user, normally root), so no step's user owns it; if that fails the
   first step creates it. The shim refuses to start a step whose (nonce-named) directory already
-  exists unless it is the agent's own racing start (shim exit code 4, the agent then attaches), and
-  refuses a symlink at `/.ucd/steps`. All containers of a claim Pod still share one trust domain:
+  exists (shim exit code 4; only a takeover's resume, which expects the directory, attaches to it,
+  and only if it is owned by the exec user with mode `0700`, else exit 5 and the step fails), and
+  refuses a symlink at `/.ucd/steps`. The nonce name is unguessable before the step starts but is
+  readable from `/proc/<pid>/cmdline` by processes that share the PID namespace afterwards (the
+  same container, or the whole Pod with `shareProcessNamespace`), so the ownership check, not the
+  name, guards an existing directory. All containers of a claim Pod still share one trust domain:
   a process running as the same user (or root) in a container of the Pod can read and alter the
   files of the step that is running, and the user that owns `/.ucd/steps` (when the init container
   could not create it) can rename any step directory in it. `/.ucd` itself is world-writable, so

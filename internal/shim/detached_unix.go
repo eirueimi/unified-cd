@@ -17,9 +17,12 @@ import (
 // soon as the supervisor has recorded the command's pid. Creating dir with
 // os.Mkdir is the start-once lock. For a dir named with a per-attempt nonce
 // ("<32 hex>-<32 hex>", see HasStepNonce) a start must be the one that creates
-// it: a dir that already exists is refused with ErrStepDirExists, because the
-// name cannot be guessed, so whoever made it is the agent itself (a racing
-// retry) and the caller attaches instead. A dir whose name has no nonce was
+// it: a dir that already exists is refused (ErrStepDirExists, or
+// ErrStepDirForeign when it is not owned by the caller's euid with mode 0700).
+// The nonce is unguessable before the step starts but readable by any process
+// in the PID namespace afterwards, so the ownership check is the guard, and
+// only a caller that expects the directory (a resume) goes on to attach. A dir
+// whose name has no nonce was
 // named by a v0.29.0 agent, which re-drives an open attempt with a plain start
 // and expects "already exists" to mean "already started": for those names an
 // existing real directory is a successful no-op, as before.
@@ -53,6 +56,9 @@ func execDetached(exe, dir string, attachOnly bool, argv []string) error {
 		if !fi.IsDir() {
 			return fmt.Errorf("%w: %s is not a directory", ErrStepDirInvalid, dir)
 		}
+		if HasStepNonce(dir) {
+			return checkOwnStepDir(dir, fi)
+		}
 		return nil
 	}
 	if err := ensureStepsParent(filepath.Dir(dir)); err != nil {
@@ -60,15 +66,18 @@ func execDetached(exe, dir string, attachOnly bool, argv []string) error {
 	}
 	if err := retryEACCES(func() error { return os.Mkdir(dir, 0o700) }); err != nil {
 		if errors.Is(err, os.ErrExist) {
-			if HasStepNonce(dir) {
-				return fmt.Errorf("%w: %s", ErrStepDirExists, dir)
-			}
 			fi, lerr := os.Lstat(dir)
 			if lerr != nil {
 				return lerr
 			}
 			if !fi.IsDir() {
 				return fmt.Errorf("%w: %s is not a directory", ErrStepDirInvalid, dir)
+			}
+			if HasStepNonce(dir) {
+				if cerr := checkOwnStepDir(dir, fi); cerr != nil {
+					return cerr
+				}
+				return fmt.Errorf("%w: %s", ErrStepDirExists, dir)
 			}
 			return nil
 		}
@@ -107,6 +116,20 @@ func execDetached(exe, dir string, attachOnly bool, argv []string) error {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+}
+
+// checkOwnStepDir accepts an existing nonce-named step directory only if it is
+// owned by the calling euid with mode 0700 (fi comes from Lstat, so a symlink
+// has already been rejected). The agent execs the shim in the same container,
+// as the same user, for the start and for a takeover's attach, so a step
+// directory the shim made always passes; one made by another uid, or with
+// another mode, was planted.
+func checkOwnStepDir(dir string, fi os.FileInfo) error {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != os.Geteuid() || fi.Mode().Perm() != 0o700 || fi.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
+		return fmt.Errorf("%w: %s", ErrStepDirForeign, dir)
+	}
+	return nil
 }
 
 // PrepareStepsDir creates dir (the steps directory) world-writable with the
