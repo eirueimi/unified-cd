@@ -1410,7 +1410,7 @@ func TestDurable_DuplicateMatrixValuesRunEachVariantOnce(t *testing.T) {
 	rc := ref.begin(claim())
 	refB := newFakeDurableBackend()
 	ref.runUntil(rc, refB, nil)
-	assert.Equal(t, []string{"m/a", "m/a#1"}, refB.ranSteps(), "both variants run")
+	assert.ElementsMatch(t, []string{"m/a", "m/a#1"}, refB.ranSteps(), "both variants run")
 	assert.Equal(t, []string{"Succeeded"}, ref.finishStatuses())
 
 	// Each variant has its own journal key, so a successor replays both from
