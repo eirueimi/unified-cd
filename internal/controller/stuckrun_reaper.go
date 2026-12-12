@@ -21,8 +21,8 @@ const stuckRunReaperLockKey = int64(0x7374756B) // 'stuk'
 // one replica acts. Fails (never re-queues) — re-running partially-executed steps
 // could duplicate side effects. Returns immediately if st is nil.
 //
-// The first sweep runs no earlier than staleAfter after this function is
-// called; see waitReaperStartupGrace.
+// The first sweep runs once, right after a wait of staleAfter from the call
+// (see waitReaperStartupGrace); later sweeps follow every interval.
 func RunStuckRunReaper(ctx context.Context, st store.Store, interval, staleAfter, grace, takeoverTimeout time.Duration) {
 	if st == nil {
 		return
@@ -39,14 +39,17 @@ func RunStuckRunReaper(ctx context.Context, st store.Store, interval, staleAfter
 	// agent missing from the inventory. See runStuckRunReaperOnce.
 	missingSince := map[string]time.Time{}
 	for {
+		if ctx.Err() != nil {
+			return
+		}
+		metrics.ObservePass("stuck_run_reaper", func() (int, int, error) {
+			return runStuckRunReaperOnce(ctx, st, staleAfter, grace, takeoverTimeout, missingSince)
+		})
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
-		metrics.ObservePass("stuck_run_reaper", func() (int, int, error) {
-			return runStuckRunReaperOnce(ctx, st, staleAfter, grace, takeoverTimeout, missingSince)
-		})
 	}
 }
 
@@ -59,8 +62,9 @@ func RunStuckRunReaper(ctx context.Context, st store.Store, interval, staleAfter
 // frozen at the moment the outage began, so a sweep run before agents have had
 // a full staleness window to reach it would read healthy agents as dead and
 // fail their runs (or their Queued runs as unclaimable). Delaying the first
-// sweep by the staleness window gives every live agent time to heartbeat
-// first. A replica that has been up all along is unaffected: its goroutine
+// sweep by the staleness window gives live agents a chance to heartbeat
+// first (the window starts before the listener and any load balancer are
+// ready, so the effective time is staleAfter minus start-up/readiness time). A replica that has been up all along is unaffected: its goroutine
 // started long ago and heartbeats kept landing on it.
 func waitReaperStartupGrace(ctx context.Context, grace time.Duration) bool {
 	if grace <= 0 {
