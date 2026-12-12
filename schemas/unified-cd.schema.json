@@ -144,15 +144,15 @@
       "additionalProperties": false,
       "properties": {
         "key": {
-          "description": "cache key; supports template expansion",
+          "description": "cache key; supports template expansion; must not contain a secret value",
           "type": "string"
         },
         "path": {
-          "description": "directory to cache; supports template expansion",
+          "description": "directory to cache; supports template expansion; must not contain a secret value",
           "type": "string"
         },
         "restoreKeys": {
-          "description": "fallback key prefixes; support template expansion",
+          "description": "fallback key prefixes; support template expansion; must not contain a secret value",
           "items": {
             "type": "string"
           },

@@ -548,9 +548,9 @@ func stringifyValue(v any) string {
 }
 
 type CacheStep struct {
-	Path        string   `yaml:"path"`                  // directory to cache; supports template expansion
-	Key         string   `yaml:"key"`                   // cache key; supports template expansion
-	RestoreKeys []string `yaml:"restoreKeys,omitempty"` // fallback key prefixes; support template expansion
+	Path        string   `yaml:"path"`                  // directory to cache; supports template expansion; must not contain a secret value
+	Key         string   `yaml:"key"`                   // cache key; supports template expansion; must not contain a secret value
+	RestoreKeys []string `yaml:"restoreKeys,omitempty"` // fallback key prefixes; support template expansion; must not contain a secret value
 	TTLDays     int      `yaml:"ttlDays,omitempty"`     // default 30, max 365
 }
 

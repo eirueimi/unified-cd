@@ -67,8 +67,9 @@ var heartbeatInterval = DefaultHeartbeatInterval
 //
 // It is written to the RUN's log, so it must be safe to put there: it names
 // the owning step and its expanded cache key, and the key is passed through
-// the claim's masker before it ships (see recordPhaseTruncated) because a
-// `cache: key:` may legitimately interpolate {{ .Secrets.X }}.
+// the claim's masker before it ships (see recordPhaseTruncated). A cache key
+// that holds a secret value is refused before it gets here (cacheRestore);
+// the masking is defence in depth for a form the masker only matches here.
 type deferredHook struct {
 	label string
 	fn    func(context.Context)

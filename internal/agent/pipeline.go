@@ -9,6 +9,7 @@ import (
 
 	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/eirueimi/unified-cd/internal/dsl"
+	"github.com/eirueimi/unified-cd/internal/secrets"
 )
 
 // safeStepCtx protects a dsl.TemplateData with a sync.RWMutex.
@@ -188,7 +189,7 @@ func RunPipeline(
 	mode ConcurrencyMode,
 	run func(ctx context.Context, step api.ClaimStep) error,
 ) error {
-	return runPipelineJ(ctx, nil, "", stages, getData, maxCombos, mode, run)
+	return runPipelineJ(ctx, nil, "", stages, getData, maxCombos, nil, mode, run)
 }
 
 // matrixVariant is one recorded combination of an expanded matrix step.
@@ -200,12 +201,12 @@ type matrixVariant struct {
 // matrixVariants is the journal payload of "<phase>/s<n>/matrix".
 type matrixVariants []matrixVariant
 
-// JournalSecretStrings: the variant keys and values are expanded from step
-// outputs and templates, so they are replayed as data and must not hold a secret.
+// JournalSecretStrings: the variant values are expanded from step outputs and
+// templates, so they are replayed as data and must not hold a secret. The key
+// is the values joined with "/" (no dimension names), so it adds nothing.
 func (m matrixVariants) JournalSecretStrings() []string {
 	var out []string
 	for _, v := range m {
-		out = append(out, v.Key)
 		for _, val := range v.Values {
 			out = append(out, val)
 		}
@@ -218,14 +219,24 @@ func (m matrixVariants) JournalSecretStrings() []string {
 // from the record, not from the template data (which a takeover may rebuild
 // differently). A failed expansion is not recorded.
 func expandStepJ(ctx context.Context, j *Journal, phase string, step api.ClaimStep,
-	getData func() dsl.TemplateData, maxCombos int) ([]api.ClaimStep, error) {
+	getData func() dsl.TemplateData, maxCombos int, masker *secrets.Masker) ([]api.ClaimStep, error) {
 	if step.Matrix == nil || !j.Enabled() {
-		return ExpandMatrixStep(step, getData(), maxCombos)
+		expanded, err := ExpandMatrixStep(step, getData(), maxCombos, masker)
+		if err != nil {
+			return nil, err
+		}
+		if err := refuseSecretVariants(masker, step, expanded); err != nil {
+			return nil, err
+		}
+		return expanded, nil
 	}
 	key := fmt.Sprintf("%s/s%d/matrix", phase, step.Index)
 	if _, recorded := j.Lookup(key); !recorded {
-		expanded, err := ExpandMatrixStep(step, getData(), maxCombos)
+		expanded, err := ExpandMatrixStep(step, getData(), maxCombos, masker)
 		if err != nil {
+			return nil, err
+		}
+		if err := refuseSecretVariants(masker, step, expanded); err != nil {
 			return nil, err
 		}
 		variants := make(matrixVariants, len(expanded))
@@ -262,6 +273,7 @@ func runPipelineJ(
 	stages []api.ClaimStage,
 	getData func() dsl.TemplateData,
 	maxCombos int,
+	masker *secrets.Masker,
 	mode ConcurrencyMode,
 	run func(ctx context.Context, step api.ClaimStep) error,
 ) error {
@@ -272,7 +284,7 @@ func runPipelineJ(
 		}
 		var expanded []api.ClaimStep
 		for _, st := range members {
-			ex, err := expandStepJ(ctx, j, phase, st, getData, maxCombos)
+			ex, err := expandStepJ(ctx, j, phase, st, getData, maxCombos, masker)
 			if err != nil {
 				return err
 			}
@@ -363,4 +375,23 @@ func runOne(ctx context.Context, step api.ClaimStep, run func(context.Context, a
 		return nil
 	}
 	return e
+}
+
+// refuseSecretVariants fails the expansion when a matrix/foreach value holds a
+// secret value of the run. The values become MatrixKey, which is sent to the
+// controller inside every step report's name/variant, step outputs, child-run
+// step identity and metric labels. The error names the dimension, never the
+// value.
+func refuseSecretVariants(masker *secrets.Masker, step api.ClaimStep, expanded []api.ClaimStep) error {
+	if masker == nil {
+		return nil
+	}
+	for _, s := range expanded {
+		for dim, val := range s.MatrixValues {
+			if err := refuseSecret(masker, fmt.Sprintf("matrix expansion for step %q: dimension %q", step.Name, dim), val); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

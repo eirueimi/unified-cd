@@ -1723,3 +1723,27 @@ func TestAgentHeartbeat_PodBindingSetsRecordEveryPod(t *testing.T) {
 	beat(api.HeartbeatRequest{ActiveRunIDs: []string{run.ID}, PodBindings: map[string]api.PodBinding{run.ID: {PodName: "old", PodUID: "old-uid"}}})
 	assert.Equal(t, []string{"old-uid"}, uids())
 }
+
+// A job stored before the rule existed may read {{ .Secrets.* }} in a cache key
+// or matrix source. The secret is never fetched for those fields, so the claim
+// fails with the field named instead of running with an empty key.
+func TestBuildClaimResponse_RejectsSecretsInCacheKeyAndMatrixSource(t *testing.T) {
+	tests := []struct {
+		name  string
+		entry dsl.StepEntry
+		want  string
+	}{
+		{"cache key", dsl.StepEntry{Name: "c", Cache: &dsl.CacheStep{Key: "k-{{ .Secrets.TOK }}", Path: "p"}}, "cache.key must not reference"},
+		{"matrix", dsl.StepEntry{Name: "m", Run: "x", Matrix: &dsl.MatrixDef{Dimensions: []dsl.MatrixDimension{
+			{Name: "env", Source: dsl.ForeachSource{Expr: "{{ .Secrets.TOK }}"}}}}}, "matrix.env must not reference"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			specJSON, err := json.Marshal(dsl.Spec{Steps: []dsl.StepEntry{tt.entry}})
+			require.NoError(t, err)
+			_, err = buildClaimResponse(&store.ClaimedRun{Run: api.Run{ID: "r", JobName: "j"}, Spec: specJSON}, nil)
+			require.ErrorContains(t, err, tt.want)
+			assert.NotContains(t, err.Error(), "TOK }}")
+		})
+	}
+}

@@ -270,6 +270,14 @@ declare a secret dependency.
 You do not need a separate declaration: a supported static reference is the
 declaration.
 
+Only `env:` and `run:` text declares a dependency. `{{ .Secrets.NAME }}` written
+anywhere else (a step's `outputs:`, a `uses.with` value, a cache key or a matrix
+source) does not cause the secret to be fetched, so it renders as an empty string
+unless an `env:` or `run:` of the same job also references that secret. This is a
+known limitation. A cache key or matrix source that does it is rejected when the job
+is applied; elsewhere, reference the secret in `env:` and pass the value on from the
+step (for example through its stdout).
+
 This "only what's needed" set is not just computed for the claim response — it is
 **enforced** on the agent's secrets-fetch call. The controller recomputes the same set
 from the run's stored spec using the same parser and AST validation, then rejects
@@ -314,6 +322,21 @@ All three of the following forms are masked:
 
 > Masking is best-effort. Encoding forms not covered (e.g. `echo $SECRET | base32`) may not be masked.
 > Do not write commands that intentionally print secret values.
+
+**Limitation: only the exact value is matched.** The masker, and the checks that refuse a secret in a
+`call:` parameter, a `cache:` key or path or a `matrix`/`foreach` value, and drop a secret from a step
+output (with a warning), match the value
+itself and the forms in the table above (for a multi-line value, also each line of at least four bytes).
+They do not recognise a *derived* form: a fragment (`{{ .Secrets.creds | cut ":" 2 }}`), the base64 of
+`user:password` (as in basic auth or a Docker `auth` field, which does not contain the base64 of either
+part), base64url or hex, or a token minted from a secret. Such a value is neither masked in logs nor
+refused. Treat anything computed from a secret as a secret yourself, and do not print it.
+
+**A secret cannot be used as a cache key, a `call:` parameter or a matrix value.** `{{ .Secrets.NAME }}` in a
+cache `key`, `path` or `restoreKeys` entry or in a `matrix`/`foreach` source is rejected when the job is
+applied. If an expanded value of one of these fields (or of a `call:` parameter) contains a secret value of
+the run that arrived through a step output, the step fails and says which field; see
+[the troubleshooting entry](../troubleshooting/steps-and-execution.md#a-step-is-refused-because-a-value-contains-a-secret-value).
 
 ---
 

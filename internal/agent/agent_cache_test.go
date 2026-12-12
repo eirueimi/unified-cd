@@ -59,7 +59,7 @@ func TestExecuteCacheStep_PathTemplateExpandedOnRestore(t *testing.T) {
 
 	var postHooksMu sync.Mutex
 	var postHooks []deferredHook
-	require.NoError(t, executeCacheStep(ctx, a.Client, a.ID, step, "r1", sctx, &postHooksMu, &postHooks, newHostBackend(a, "r1", "test-job", workDir, nil), ScopeHandle{}))
+	require.NoError(t, executeCacheStep(ctx, a.Client, a.ID, step, "r1", sctx, &postHooksMu, &postHooks, newHostBackend(a, "r1", "test-job", workDir, nil), ScopeHandle{}, nil))
 
 	got, err := os.ReadFile(filepath.Join(dest, "f.txt"))
 	require.NoError(t, err, "cache should restore into the template-expanded path")
@@ -81,7 +81,7 @@ func TestExecuteCacheStep_PathTemplateExpandedOnDeferredSave(t *testing.T) {
 
 	var postHooksMu sync.Mutex
 	var postHooks []deferredHook
-	require.NoError(t, executeCacheStep(ctx, a.Client, a.ID, step, "r1", sctx, &postHooksMu, &postHooks, newHostBackend(a, "r1", "test-job", workDir, nil), ScopeHandle{}))
+	require.NoError(t, executeCacheStep(ctx, a.Client, a.ID, step, "r1", sctx, &postHooksMu, &postHooks, newHostBackend(a, "r1", "test-job", workDir, nil), ScopeHandle{}, nil))
 	require.Len(t, postHooks, 1)
 	postHooks[0].fn(ctx)
 
@@ -101,7 +101,7 @@ func TestExecuteCacheStep_PathTemplateParseErrorFailsStep(t *testing.T) {
 
 	var postHooksMu sync.Mutex
 	var postHooks []deferredHook
-	err := executeCacheStep(context.Background(), a.Client, a.ID, step, "r1", sctx, &postHooksMu, &postHooks, newHostBackend(a, "r1", "test-job", "", nil), ScopeHandle{})
+	err := executeCacheStep(context.Background(), a.Client, a.ID, step, "r1", sctx, &postHooksMu, &postHooks, newHostBackend(a, "r1", "test-job", "", nil), ScopeHandle{}, nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "cache path")
 	assert.Empty(t, postHooks, "no save should be registered when the path template is invalid")
@@ -114,7 +114,7 @@ func TestExecuteCacheStep_EmptyExpandedPathSkipsCache(t *testing.T) {
 
 	var postHooksMu sync.Mutex
 	var postHooks []deferredHook
-	err := executeCacheStep(context.Background(), a.Client, a.ID, step, "r1", sctx, &postHooksMu, &postHooks, newHostBackend(a, "r1", "test-job", "", nil), ScopeHandle{})
+	err := executeCacheStep(context.Background(), a.Client, a.ID, step, "r1", sctx, &postHooksMu, &postHooks, newHostBackend(a, "r1", "test-job", "", nil), ScopeHandle{}, nil)
 	require.NoError(t, err, "an empty expanded path is warn+skip, not a step failure")
 	assert.Empty(t, postHooks, "no save should be registered when the path expands to empty")
 }
@@ -126,7 +126,7 @@ func TestExecuteCacheStep_EmptyExpandedKeySkipsCache(t *testing.T) {
 
 	var postHooksMu sync.Mutex
 	var postHooks []deferredHook
-	err := executeCacheStep(context.Background(), a.Client, a.ID, step, "r1", sctx, &postHooksMu, &postHooks, newHostBackend(a, "r1", "test-job", "", nil), ScopeHandle{})
+	err := executeCacheStep(context.Background(), a.Client, a.ID, step, "r1", sctx, &postHooksMu, &postHooks, newHostBackend(a, "r1", "test-job", "", nil), ScopeHandle{}, nil)
 	require.NoError(t, err, "an empty expanded key is warn+skip, not a step failure")
 	assert.Empty(t, postHooks, "no save should be registered when the key expands to empty")
 }
@@ -152,7 +152,7 @@ func TestExecuteCacheStep_HashFileHashesWorkspaceNotProcessCwd(t *testing.T) {
 	step := cacheClaimStep(&dsl.CacheStep{Path: "restored", Key: `go-{{ hashFile "go.sum" }}`})
 	var postHooksMu sync.Mutex
 	var postHooks []deferredHook
-	require.NoError(t, executeCacheStep(ctx, a.Client, a.ID, step, "r1", sctx, &postHooksMu, &postHooks, newHostBackend(a, "r1", "test-job", workDir, nil), ScopeHandle{}))
+	require.NoError(t, executeCacheStep(ctx, a.Client, a.ID, step, "r1", sctx, &postHooksMu, &postHooks, newHostBackend(a, "r1", "test-job", workDir, nil), ScopeHandle{}, nil))
 
 	got, err := os.ReadFile(filepath.Join(workDir, "restored", "f.txt"))
 	require.NoError(t, err, "key must hash the workspace go.sum so the seeded cache is hit")

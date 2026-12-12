@@ -21,6 +21,14 @@ type MatrixCombo struct {
 // A dimension that resolves to an empty list yields zero combinations (skip).
 // Values containing "/" are rejected because "/" is the key separator.
 func EvalMatrix(def MatrixDef, data TemplateData, maxCombos int) ([]MatrixCombo, error) {
+	return EvalMatrixChecked(def, data, maxCombos, nil)
+}
+
+// EvalMatrixChecked is EvalMatrix with a hook: check, when non-nil, is called
+// per dimension with the dimension name and the expanded source string before
+// it is split into values or validated (see EvalForeachSourceChecked). A
+// non-nil error from it is returned unwrapped.
+func EvalMatrixChecked(def MatrixDef, data TemplateData, maxCombos int, check func(dim, raw string) error) ([]MatrixCombo, error) {
 	if maxCombos <= 0 {
 		maxCombos = DefaultMatrixMaxCombinations
 	}
@@ -29,7 +37,18 @@ func EvalMatrix(def MatrixDef, data TemplateData, maxCombos int) ([]MatrixCombo,
 	}
 	combos := []MatrixCombo{{Values: map[string]string{}}}
 	for _, dim := range def.Dimensions {
-		items, err := EvalForeachSource(dim.Source, data)
+		var dimCheck func(string) error
+		var checkErr error
+		if check != nil {
+			dimCheck = func(raw string) error {
+				checkErr = check(dim.Name, raw)
+				return checkErr
+			}
+		}
+		items, err := EvalForeachSourceChecked(dim.Source, data, dimCheck)
+		if checkErr != nil {
+			return nil, checkErr
+		}
 		if err != nil {
 			return nil, fmt.Errorf("matrix.%s: %w", dim.Name, err)
 		}

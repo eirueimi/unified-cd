@@ -1,6 +1,7 @@
 package dsl
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -168,4 +169,25 @@ func TestTemplate_MatrixVarAndAggregatedOutputs(t *testing.T) {
 	out, err = ExpandTemplate(`{{ keys .Steps.build.Outputs.version }}`, data)
 	require.NoError(t, err)
 	require.Equal(t, "[linux/amd64 linux/arm64]", out)
+}
+
+func TestEvalMatrixChecked_SeesRawExpressionBeforeSplit(t *testing.T) {
+	data := TemplateData{Params: map[string]string{"v": "a b/c,d"}}
+	def := MatrixDef{Dimensions: []MatrixDimension{{Name: "env", Source: ForeachSource{Expr: "{{ .Params.v }}"}}}}
+	var gotDim, gotRaw string
+	sentinel := errors.New("refused")
+	_, err := EvalMatrixChecked(def, data, 0, func(dim, raw string) error {
+		gotDim, gotRaw = dim, raw
+		return sentinel
+	})
+	if !errors.Is(err, sentinel) || err.Error() != "refused" {
+		t.Fatalf("want the unwrapped hook error, got %v", err)
+	}
+	if gotDim != "env" || gotRaw != "a b/c,d" {
+		t.Fatalf("hook got %q %q", gotDim, gotRaw)
+	}
+	// Without a hook the "/" validation still runs.
+	if _, err := EvalMatrix(def, data, 0); err == nil {
+		t.Fatal("expected the separator error")
+	}
 }

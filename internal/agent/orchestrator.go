@@ -666,14 +666,13 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 	// question this record exists to answer.
 	//
 	// BOTH sinks get the masked text, the run's log and the agent's own slog.
-	// A `cache: key:` may interpolate {{ .Secrets.X }}, so the attribution can
-	// carry a secret; this call site does not otherwise pass through the masker
-	// the way a step's log writers do. Masking one sink and not the other would
+	// A cache key holding a secret value is refused when it is expanded
+	// (cacheRestore), so the attribution should not carry one; masking stays as
+	// defence in depth because this call site does not otherwise pass through
+	// the masker the way a step's log writers do. Masking one sink and not the other would
 	// put in the process log exactly what was scrubbed from the run log — an
 	// asymmetry nobody reading this would expect, and one that survives into
-	// whatever ships the agent's stdout off the host. (executeCacheStep's save
-	// closure does still slog the raw key; that is a pre-existing sink of the
-	// same class, not a reason to add another.)
+	// whatever ships the agent's stdout off the host.
 	recordPhaseTruncated := func(phase, attribution string) {
 		line := fmt.Sprintf("unified-cd: %s did not finish: it hit the %s cleanup budget (finallyTimeout) and was stopped. "+
 			"Work still in flight was interrupted and anything not yet started was skipped.", phase, phaseBudget)
@@ -1202,13 +1201,14 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 				sendRunning()
 				rec, fresh, cerr := JournalDo(stepCtx, j, stepKey+"/cache-restore", "cache-restore", ReplayRerun, nil,
 					func(ctx context.Context, _ json.RawMessage) (cacheRec, error) {
-						return cacheRestore(ctx, step, sctx, b, scope)
+						return cacheRestore(ctx, step, sctx, b, scope, masker)
 					})
 				if cerr != nil && !effectFailed(fresh, cerr) {
 					return journalFailure(withStepName(cerr, step.Name))
 				}
 				if cerr != nil {
 					slog.Error("cache step failed", "step", step.Name, "error", cerr)
+					reportRefusal(stepCtx, client, agentID, c.RunID, &step, masker, cerr)
 					return finishEffect("Failed")
 				}
 				var regSeq int64
@@ -1374,10 +1374,11 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 				var freshOutputs map[string]string
 				rec, fresh, cerr := JournalDo(stepCtx, j, stepKey+"/call", "call", ReplayRerun, nil,
 					func(ctx context.Context, _ json.RawMessage) (callRec, error) {
-						outs, childID, err := ExecuteCallStepKeyed(ctx, client, agentID, c.RunID, step, tplData, callKey)
+						outs, childID, err := ExecuteCallStepKeyed(ctx, client, agentID, c.RunID, step, tplData, callKey, masker)
 						if err != nil {
 							if !j.Stopped() {
 								slog.Error("call step failed", "step", step.Name, "error", err)
+								reportRefusal(ctx, client, agentID, c.RunID, &step, masker, err)
 							}
 							return callRec{ChildRunID: childID, Status: "Failed"}, nil
 						}
@@ -2111,13 +2112,15 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 	}
 
 	mainRunner := makeStepRunner(PhaseMain, statusView, true, &anyStepFailed, true, nil)
-	dagErr := runPipelineJ(runCtx, j, PhaseMain, c.Stages, getData, c.MatrixMaxCombinations, b.ConcurrencyMode(), mainRunner)
+	dagErr := runPipelineJ(runCtx, j, PhaseMain, c.Stages, getData, c.MatrixMaxCombinations, masker, b.ConcurrencyMode(), mainRunner)
 
 	// A stopped journal means another agent owns the run (or this agent leaves
-	// it for takeover): no drains, no finally:, no FinishRun, no teardown.
+	// it for takeover): no drains, no finally:, no FinishRun, no teardown, and
+	// no refusal line either (the successor writes it).
 	if j.Stopped() {
 		return
 	}
+	reportRefusal(ctx, client, agentID, c.RunID, nil, masker, dagErr)
 	if isJournalFault(dagErr) {
 		failForJournal(dagErr)
 	}
@@ -2196,9 +2199,10 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 		j.OnStop(cancelFinally)
 		// runPipelineJ, not RunPipeline: a finally: matrix expands once and its
 		// variants replay from the record.
-		if err := runPipelineJ(finallyCtx, j, PhaseFinally, c.Finally, getData, c.MatrixMaxCombinations, b.ConcurrencyMode(), finallyRunner); err != nil {
+		if err := runPipelineJ(finallyCtx, j, PhaseFinally, c.Finally, getData, c.MatrixMaxCombinations, masker, b.ConcurrencyMode(), finallyRunner); err != nil {
 			if !j.Stopped() {
 				slog.Warn("finally: structural error", "runId", c.RunID, "error", err)
+				reportRefusal(ctx, client, agentID, c.RunID, nil, masker, err)
 			}
 			finallyFailed.Store(true)
 			if isJournalFault(err) {
@@ -2523,13 +2527,14 @@ func executeCacheStep(
 	postHooks *[]deferredHook,
 	b ExecBackend,
 	scope ScopeHandle,
+	masker *secrets.Masker,
 ) error {
 	started := time.Now().UTC()
 	_ = client.ReportStep(ctx, agentID, api.StepReportRequest{
 		RunID: runID, StepIndex: step.Index, StageIndex: step.StageIndex, StepName: step.DisplayName(), Variant: step.MatrixKey, Status: "Running", StartedAt: started,
 	})
 
-	rec, err := cacheRestore(ctx, step, sctx, b, scope)
+	rec, err := cacheRestore(ctx, step, sctx, b, scope, masker)
 	if err != nil {
 		return err
 	}
@@ -2556,7 +2561,7 @@ type cacheRec struct {
 // cacheRestore expands a cache step's key and path, restores the cache and
 // returns what the deferred save needs. Restore problems are lenient (see
 // below); only a template error or a rejected path is returned as an error.
-func cacheRestore(ctx context.Context, step api.ClaimStep, sctx *safeStepCtx, b ExecBackend, scope ScopeHandle) (cacheRec, error) {
+func cacheRestore(ctx context.Context, step api.ClaimStep, sctx *safeStepCtx, b ExecBackend, scope ScopeHandle, masker *secrets.Masker) (cacheRec, error) {
 	cs := step.Cache
 	tplData := sctx.snapshot()
 	// hashFile in key/path/restoreKeys reads the job workspace; only a backend
@@ -2567,9 +2572,18 @@ func cacheRestore(ctx context.Context, step api.ClaimStep, sctx *safeStepCtx, b 
 	if err != nil {
 		return cacheRec{}, fmt.Errorf("cache key template: %w", err)
 	}
+	// The key is sent to the controller (audit_logs.resource, the cache .meta
+	// object) and logged below: refuse a key holding a secret value before any
+	// of that. The same goes for the path and the restore keys.
+	if err := refuseSecret(masker, "cache key", key); err != nil {
+		return cacheRec{}, err
+	}
 	cachePath, err := dsl.ExpandStepTemplate(cs.Path, tplData, wsRoot)
 	if err != nil {
 		return cacheRec{}, fmt.Errorf("cache path template: %w", err)
+	}
+	if err := refuseSecret(masker, "cache path", cachePath); err != nil {
+		return cacheRec{}, err
 	}
 	// A key/path template that expands SUCCESSFULLY to an empty string is
 	// warn+skip (cache operation skipped, step still Succeeded), matching the
@@ -2601,6 +2615,9 @@ func cacheRestore(ctx context.Context, step api.ClaimStep, sctx *safeStepCtx, b 
 	var restoreKeys []string
 	for _, rk := range cs.RestoreKeys {
 		expanded, _ := dsl.ExpandStepTemplate(rk, tplData, wsRoot)
+		if err := refuseSecret(masker, "cache restoreKeys", expanded); err != nil {
+			return cacheRec{}, err
+		}
 		if expanded != "" {
 			restoreKeys = append(restoreKeys, expanded)
 		}

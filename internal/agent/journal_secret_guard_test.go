@@ -27,13 +27,16 @@ func assertNoSecretInJournal(t *testing.T, h *durableHarness, secret string) {
 	}
 }
 
+// assertSecretRefusal checks that the agent refused the value before it was
+// journaled (the journal guard is the second line, covered by the unit tests
+// below): the run failed, the log names the field and never the value.
 func assertSecretRefusal(t *testing.T, h *durableHarness, secret, wantFragment string) {
 	t.Helper()
 	assert.Equal(t, []string{"Failed"}, h.finishStatuses())
 	found := false
 	for _, l := range h.systemLines() {
 		assert.NotContains(t, l, secret, "the run log must never print the secret")
-		if strings.Contains(l, "cannot store secret values in the run journal") && strings.Contains(l, wantFragment) {
+		if strings.Contains(l, wantFragment) {
 			found = true
 		}
 	}
@@ -46,16 +49,21 @@ func TestDurableSecretGuard_CacheKeyWithSecretFailsRun(t *testing.T) {
 	h := newDurableHarness(t)
 	h.secrets = map[string]string{"TOKEN": secret}
 	c := h.begin(simpleDurableClaim("run-cache-secret",
-		api.ClaimStep{Name: "build", Cache: &dsl.CacheStep{Key: "deps-{{ .Secrets.TOKEN }}", Path: "node_modules", TTLDays: 7}}))
+		api.ClaimStep{Name: "gen", Run: "emit", Outputs: map[string]string{"t": "{{ .Secrets.TOKEN }}"}},
+		api.ClaimStep{Name: "build", Cache: &dsl.CacheStep{Key: "deps-{{ .Steps.gen.Outputs.t }}", Path: "node_modules", TTLDays: 7}}))
 	c.SecretsNeeded = []string{"TOKEN"}
 
 	b := newFakeDurableBackend()
 	h.resume(c, b)
 
-	assertSecretRefusal(t, h, secret, `step "build": cache key or path contains a secret value`)
-	_, stored := h.entry("main/s0/cache-restore#r")
-	assert.False(t, stored, "nothing is appended for the refused row")
+	assertSecretRefusal(t, h, secret, `step "build": cache key contains a secret value`)
 	assert.Empty(t, b.cacheSaveKeys(), "no cache save is registered")
+	// The refused step IS recorded (JournalDo stores a failed result row), but
+	// only with the masked refusal text: the row exists and holds no value.
+	row, stored := h.entry("main/s1/cache-restore#r")
+	require.True(t, stored, "a failed result row is recorded")
+	assert.Contains(t, string(row), "cache key contains a secret value")
+	assert.NotContains(t, string(row), secret)
 }
 
 func TestDurableSecretGuard_CachePathWithSecretFailsRun(t *testing.T) {
@@ -63,11 +71,12 @@ func TestDurableSecretGuard_CachePathWithSecretFailsRun(t *testing.T) {
 	h := newDurableHarness(t)
 	h.secrets = map[string]string{"TOKEN": secret}
 	c := h.begin(simpleDurableClaim("run-cache-path-secret",
-		api.ClaimStep{Name: "build", Cache: &dsl.CacheStep{Key: "deps", Path: "dir-{{ .Secrets.TOKEN }}", TTLDays: 7}}))
+		api.ClaimStep{Name: "gen", Run: "emit", Outputs: map[string]string{"t": "{{ .Secrets.TOKEN }}"}},
+		api.ClaimStep{Name: "build", Cache: &dsl.CacheStep{Key: "deps", Path: "dir-{{ .Steps.gen.Outputs.t }}", TTLDays: 7}}))
 	c.SecretsNeeded = []string{"TOKEN"}
 
 	h.resume(c, newFakeDurableBackend())
-	assertSecretRefusal(t, h, secret, `step "build": cache key or path contains a secret value`)
+	assertSecretRefusal(t, h, secret, `step "build": cache path contains a secret value`)
 }
 
 func TestDurableSecretGuard_MatrixValueFromSecretOutputFailsRun(t *testing.T) {
@@ -85,7 +94,7 @@ func TestDurableSecretGuard_MatrixValueFromSecretOutputFailsRun(t *testing.T) {
 	b.scripts["gen"] = durableScript{Stdout: secret}
 	h.resume(c, b)
 
-	assertSecretRefusal(t, h, secret, `step "deploy": matrix values contain a secret value`)
+	assertSecretRefusal(t, h, secret, `matrix expansion for step "deploy": dimension "env" contains a secret value`)
 	_, stored := h.entry("main/s1/matrix")
 	assert.False(t, stored)
 	assert.NotContains(t, b.ranSteps(), "deploy")
@@ -96,11 +105,12 @@ func TestDurableSecretGuard_EscapedSecretIsDetected(t *testing.T) {
 	h := newDurableHarness(t)
 	h.secrets = map[string]string{"TOKEN": secret}
 	c := h.begin(simpleDurableClaim("run-cache-escaped",
-		api.ClaimStep{Name: "build", Cache: &dsl.CacheStep{Key: "k-{{ .Secrets.TOKEN }}", Path: "p", TTLDays: 1}}))
+		api.ClaimStep{Name: "gen", Run: "emit", Outputs: map[string]string{"t": "{{ .Secrets.TOKEN }}"}},
+		api.ClaimStep{Name: "build", Cache: &dsl.CacheStep{Key: "k-{{ .Steps.gen.Outputs.t }}", Path: "p", TTLDays: 1}}))
 	c.SecretsNeeded = []string{"TOKEN"}
 
 	h.resume(c, newFakeDurableBackend())
-	assertSecretRefusal(t, h, secret, `cache key or path contains a secret value`)
+	assertSecretRefusal(t, h, secret, `cache key contains a secret value`)
 }
 
 func TestDurableSecretGuard_NoSecretInTemplatesSucceeds(t *testing.T) {
@@ -187,12 +197,13 @@ func TestDurableSecretGuard_TakeoverChecksAgainstTheRefetchedSecret(t *testing.T
 	h := newDurableHarness(t)
 	h.secrets = map[string]string{"TOKEN": "tok-A-first"}
 	c := h.begin(simpleDurableClaim("run-takeover-secret",
+		api.ClaimStep{Name: "gen", Run: "emit", Outputs: map[string]string{"t": "{{ .Secrets.TOKEN }}"}},
 		api.ClaimStep{Name: "one", Cache: &dsl.CacheStep{Key: "k1", Path: "p", TTLDays: 1}},
-		api.ClaimStep{Name: "two", Cache: &dsl.CacheStep{Key: "k2-{{ .Secrets.TOKEN }}", Path: "p", TTLDays: 1}}))
+		api.ClaimStep{Name: "two", Cache: &dsl.CacheStep{Key: "k2-{{ .Steps.gen.Outputs.t }}", Path: "p", TTLDays: 1}}))
 	c.SecretsNeeded = []string{"TOKEN"}
 
 	first := newFakeDurableBackend()
-	h.runUntil(c, first, onJournalKey("main/s0/cache-reg"))
+	h.runUntil(c, first, onJournalKey("main/s1/cache-reg"))
 
 	h.takeover()
 	h.mu.Lock()
@@ -202,10 +213,10 @@ func TestDurableSecretGuard_TakeoverChecksAgainstTheRefetchedSecret(t *testing.T
 	h.resume(c, second)
 
 	// The backend's call log is shared across the agents: step one's restore
-	// ran once (it is replayed, not repeated), and step two's own restore ran
-	// with the real value before its journal row was refused.
-	assert.Equal(t, []string{"k1", "k2-tok-B-second"}, second.cacheRestoreKeys())
-	assertSecretRefusal(t, h, "tok-B-second", `step "two": cache key or path contains a secret value`)
+	// ran once (it is replayed, not repeated), and step two's key is refused
+	// against the refetched secret before any restore is attempted.
+	assert.Equal(t, []string{"k1"}, second.cacheRestoreKeys())
+	assertSecretRefusal(t, h, "tok-B-second", `step "two": cache key contains a secret value`)
 	assertNoSecretInJournal(t, h, "tok-A-first")
 }
 
