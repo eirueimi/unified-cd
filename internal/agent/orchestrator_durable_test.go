@@ -1353,3 +1353,184 @@ func TestDurable_StoppedDuringIfSendsNoReport(t *testing.T) {
 		})
 	}
 }
+
+// The step's exec key carries a fresh random nonce. It is journaled with the
+// attempt's intent before the step is started, and the agent that takes the
+// run over resumes the same execution under the same key.
+func TestDurable_ExecKeyNonceJournaledBeforeStartAndReusedOnTakeover(t *testing.T) {
+	h := newDurableHarness(t)
+	c := h.begin(simpleDurableClaim("run-nonce",
+		api.ClaimStep{Name: "one", Run: "stream"}))
+
+	first := newFakeDurableBackend().shipLogsTo(h)
+	first.scripts["one"] = durableScript{Lines: 100, HangAfter: 50}
+	var journaledAtStart string
+	first.onRun = func(_ context.Context, _ api.ClaimStep) {
+		if p, ok := h.entry("main/s0/a1"); ok {
+			var row struct {
+				Intent attemptIntent `json:"intent"`
+			}
+			_ = json.Unmarshal(p, &row)
+			journaledAtStart = row.Intent.ExecKey
+		}
+	}
+	h.runUntil(c, first, func(e durableEvent) bool { return e.Kind == "log" && e.StepIndex == 0 && e.Line == "l030" })
+
+	require.NotEmpty(t, journaledAtStart, "the intent must be journaled before the step is started")
+	require.Regexp(t, `^[0-9a-f]{32}-[0-9a-f]{32}$`, journaledAtStart, "a new attempt gets a nonce-carrying key")
+	require.Equal(t, ExecKey("run-nonce", "main/s0/a1"), journaledAtStart[:32])
+	calls := first.execs.callsOf(ExecKey("run-nonce", "main/s0/a1"))
+	require.Len(t, calls, 1)
+	assert.Equal(t, execCall{Key: journaledAtStart}, calls[0], "a new start is neither a resume nor an attach")
+
+	h.takeover()
+	second := first.nextAgent().shipLogsTo(h)
+	second.scripts["one"] = durableScript{Lines: 100}
+	h.resume(c, second)
+
+	calls = second.execs.callsOf(ExecKey("run-nonce", "main/s0/a1"))
+	require.Len(t, calls, 2)
+	assert.Equal(t, execCall{Key: journaledAtStart, Resume: true}, calls[1], "the successor resumes the journaled execution")
+}
+
+// A repeated matrix value (here "a,a") is two variants: in a durable run each
+// has its own journal key, so the second is executed, not replayed from the
+// first, and a successor that takes over after the first only runs the second.
+func TestDurable_DuplicateMatrixValuesRunEachVariantOnce(t *testing.T) {
+	claim := func() api.ClaimResponse {
+		return simpleDurableClaim("run-dupmatrix", api.ClaimStep{
+			Name: "m", Run: "echo {{ .Matrix.env }}",
+			Matrix: &api.ClaimMatrixDef{Dimensions: []api.ClaimMatrixDimension{
+				{Name: "env", Source: api.ClaimForeachSource{Literal: []string{"a", "a"}}},
+			}},
+		})
+	}
+
+	ref := newDurableHarness(t)
+	rc := ref.begin(claim())
+	refB := newFakeDurableBackend()
+	ref.runUntil(rc, refB, nil)
+	assert.ElementsMatch(t, []string{"m/a", "m/a#1"}, refB.ranSteps(), "both variants run")
+	assert.Equal(t, []string{"Succeeded"}, ref.finishStatuses())
+
+	// Each variant has its own journal key, so a successor replays both from
+	// the record and starts neither again.
+	h := newDurableHarness(t)
+	c := h.begin(claim())
+	first := newFakeDurableBackend()
+	h.runUntil(c, first, nil)
+	for _, k := range []string{"main/s0/v=a/a1#r", "main/s0/v=a%231/a1#r"} {
+		_, ok := h.entry(k)
+		assert.True(t, ok, "journal entry %q", k)
+	}
+	assert.ElementsMatch(t, []string{"m/a", "m/a#1"}, first.ranSteps())
+	assert.Equal(t, 1, first.startsOf(ExecKey("run-dupmatrix", "main/s0/v=a/a1")))
+	assert.Equal(t, 1, first.startsOf(ExecKey("run-dupmatrix", "main/s0/v=a%231/a1")))
+	h.takeover()
+	second := first.nextAgent()
+	h.resume(c, second)
+	assert.Empty(t, second.ranSteps(), "a finished variant is never run again")
+}
+
+// After a takeover the outputs of a step are re-read from the execution's
+// output file under the key journaled for the attempt, never a fresh one:
+// first when the attempt already has a result, then when it is resumed
+// mid-stream.
+func TestDurable_OutputsReReadUsesJournaledExecKey(t *testing.T) {
+	t.Run("attempt already has a result", func(t *testing.T) {
+		h := newDurableHarness(t)
+		c := h.begin(simpleDurableClaim("run-rr1",
+			api.ClaimStep{Name: "x", Run: "emit", Outputs: map[string]string{"k": "{{ .Stdout }}"}},
+			api.ClaimStep{Name: "after", Run: "echo after"}))
+		first := newFakeDurableBackend()
+		first.scripts["x"] = durableScript{Stdout: "hello"}
+		h.runUntil(c, first, onJournalKey("main/s0/a1#r"))
+		h.takeover()
+		second := first.nextAgent()
+		h.resume(c, second)
+
+		base := ExecKey("run-rr1", "main/s0/a1")
+		calls := second.execs.callsOf(base)
+		require.Len(t, calls, 2, "%+v", calls)
+		assert.False(t, calls[0].Attach)
+		assert.True(t, calls[1].Attach)
+		assert.Equal(t, calls[0].Key, calls[1].Key, "the outputs re-read attaches to the journaled key")
+		assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+		assert.Equal(t, []string{"hello"}, outputsValues(h.stepOutputs(0), "k"))
+	})
+	t.Run("attempt resumed mid-stream", func(t *testing.T) {
+		h := newDurableHarness(t)
+		c := h.begin(simpleDurableClaim("run-rr2",
+			api.ClaimStep{Name: "x", Run: "stream", Outputs: map[string]string{"k": "{{ .Stdout }}"}}))
+		first := newFakeDurableBackend().shipLogsTo(h)
+		first.scripts["x"] = durableScript{Lines: 10, HangAfter: 5}
+		h.runUntil(c, first, func(e durableEvent) bool { return e.Kind == "log" && e.StepIndex == 0 && e.Line == "l003" })
+		h.takeover()
+		second := first.nextAgent().shipLogsTo(h)
+		second.scripts["x"] = durableScript{Lines: 10}
+		h.resume(c, second)
+
+		calls := second.execs.callsOf(ExecKey("run-rr2", "main/s0/a1"))
+		require.Len(t, calls, 3, "%+v", calls) // start, resume, outputs attach
+		assert.True(t, calls[1].Resume)
+		assert.True(t, calls[2].Attach)
+		assert.Equal(t, calls[0].Key, calls[1].Key)
+		assert.Equal(t, calls[0].Key, calls[2].Key, "the outputs re-read attaches to the journaled key")
+		assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+	})
+}
+
+func outputsValues(outs []map[string]string, key string) []string {
+	var r []string
+	for _, o := range outs {
+		if v, ok := o[key]; ok {
+			r = append(r, v)
+		}
+	}
+	return r
+}
+
+// A v0.29.0 intent holds the plain, nonce-less key. A successor resumes it
+// under that same name (it attaches, or starts under it when the directory is
+// absent); only a new attempt gets a nonce.
+func TestDurable_NonceLessIntentIsResumedUnderItsOldKey(t *testing.T) {
+	h := newDurableHarness(t)
+	c := h.begin(simpleDurableClaim("run-old",
+		api.ClaimStep{Name: "x", Run: "emit", Outputs: map[string]string{"k": "{{ .Stdout }}"}}))
+	first := newFakeDurableBackend()
+	first.scripts["x"] = durableScript{Stdout: "hello"}
+	h.runUntil(c, first, onJournalKey("main/s0/a1"))
+
+	// Rewrite the journaled intent as v0.29.0 wrote it.
+	old := ExecKey("run-old", "main/s0/a1")
+	h.mu.Lock()
+	for i := range h.entries {
+		if h.entries[i].Key == "main/s0/a1" {
+			var row struct {
+				Intent attemptIntent `json:"intent"`
+			}
+			require.NoError(t, json.Unmarshal(h.entries[i].Payload, &row))
+			row.Intent.ExecKey = old
+			b, err := json.Marshal(row)
+			require.NoError(t, err)
+			h.entries[i].Payload = b
+		}
+	}
+	h.mu.Unlock()
+
+	h.takeover()
+	second := first.nextAgent()
+	h.resume(c, second)
+	var onOld []execCall
+	for _, cl := range second.execs.calls {
+		if cl.Key == old {
+			onOld = append(onOld, cl)
+		}
+	}
+	require.NotEmpty(t, onOld, "the successor drives the execution under the journaled plain key: %+v", second.execs.calls)
+	assert.True(t, onOld[0].Resume)
+	for _, cl := range onOld {
+		assert.Equal(t, old, cl.Key)
+	}
+	assert.Equal(t, []string{"Succeeded"}, h.finishStatuses())
+}

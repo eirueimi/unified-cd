@@ -191,3 +191,43 @@ func TestEvalMatrixChecked_SeesRawExpressionBeforeSplit(t *testing.T) {
 		t.Fatal("expected the separator error")
 	}
 }
+
+// A repeated value keeps running once per occurrence, but each occurrence has
+// its own Key: the Key is the identity of a variant (journal key, step
+// results, outputs, log streams).
+func TestEvalMatrix_DuplicateValuesGetDistinctKeys(t *testing.T) {
+	def := MatrixDef{Dimensions: []MatrixDimension{
+		{Name: "env", Source: lit("a", "a", "b", "a")},
+	}}
+	combos, err := EvalMatrix(def, TemplateData{}, 0)
+	require.NoError(t, err)
+	var keys, vals []string
+	for _, c := range combos {
+		keys = append(keys, c.Key)
+		vals = append(vals, c.Values["env"])
+	}
+	require.Equal(t, []string{"a", "a#1", "b", "a#3"}, keys)
+	require.Equal(t, []string{"a", "a", "b", "a"}, vals)
+
+	// A real value that looks like a generated key is not clobbered.
+	def.Dimensions[0].Source = lit("a", "a", "a#1")
+	combos, err = EvalMatrix(def, TemplateData{}, 0)
+	require.NoError(t, err)
+	seen := map[string]bool{}
+	for _, c := range combos {
+		require.False(t, seen[c.Key], "duplicate key %q", c.Key)
+		seen[c.Key] = true
+	}
+	require.Equal(t, "a#1", combos[2].Key)
+}
+
+func TestEvalMatrix_DuplicateInOneDimensionOfTwo(t *testing.T) {
+	def := MatrixDef{Dimensions: []MatrixDimension{
+		{Name: "os", Source: lit("linux")},
+		{Name: "arch", Source: lit("amd64", "amd64")},
+	}}
+	combos, err := EvalMatrix(def, TemplateData{}, 0)
+	require.NoError(t, err)
+	require.Equal(t, "linux/amd64", combos[0].Key)
+	require.Equal(t, "linux/amd64#1", combos[1].Key)
+}

@@ -53,6 +53,20 @@ func parseDirFlags(cmd string, args []string, stderr io.Writer, extra map[string
 }
 
 // runExecDetached implements `exec-detached --dir D [--attach-only] -- argv...`.
+//
+// Exit codes:
+//
+//	0  the step was started, or (--attach-only, or a v0.29.0 plain-named dir
+//	   that already exists) the directory exists and nothing was started
+//	1  any other error (including a symlink where a directory is required)
+//	2  bad invocation (unknown flag, missing --dir or command)
+//	3  --attach-only and the directory does not exist
+//	4  a start of a nonce-named directory found it already there, owned by the
+//	   caller with mode 0700 (a caller that expects it, a resume, attaches; the
+//	   name is readable by processes in the PID namespace once the step has
+//	   started, so the ownership check is what vouches for it)
+//	5  a nonce-named directory (start or --attach-only) exists but is not owned
+//	   by the caller's euid with mode 0700: refused
 func runExecDetached(args []string, stderr io.Writer) int {
 	var attachOnly bool
 	dir, argv, ok := parseDirFlags("exec-detached", args, stderr, nil, map[string]*bool{"--attach-only": &attachOnly})
@@ -67,6 +81,12 @@ func runExecDetached(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "[ucd-sh] exec-detached: %v\n", err)
 		if errors.Is(err, shim.ErrStepDirMissing) {
 			return 3
+		}
+		if errors.Is(err, shim.ErrStepDirExists) {
+			return 4
+		}
+		if errors.Is(err, shim.ErrStepDirForeign) {
+			return 5
 		}
 		return 1
 	}

@@ -214,7 +214,9 @@ func (s *Server) handleAgentTakeoverRun(w http.ResponseWriter, r *http.Request) 
 
 // handleAgentRequeueRun puts a run the calling agent owns back in the queue.
 // A run whose journal records its pod as ready is refused with 409: steps may
-// have run (Ruling T4c).
+// have run (Ruling T4c). Only durable runs can be requeued through this route:
+// a non-durable run's owner is cached by the ownership guard on the premise
+// that it never changes, so such a run is refused with 409.
 func (s *Server) handleAgentRequeueRun(w http.ResponseWriter, r *http.Request) {
 	agentID := chi.URLParam(r, "agentId")
 	runID := chi.URLParam(r, "runId")
@@ -226,7 +228,20 @@ func (s *Server) handleAgentRequeueRun(w http.ResponseWriter, r *http.Request) {
 	if respondRunWriteVerdict(w, v, runID) {
 		return
 	}
-	requeued, err := s.store.RequeueClaimedRun(r.Context(), runID, agentID)
+	run, err := s.store.GetRun(r.Context(), runID)
+	if errors.Is(err, store.ErrRunNotFound) {
+		http.Error(w, "run not found", http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !run.Durable {
+		http.Error(w, "run is not durable and cannot be requeued by the agent", http.StatusConflict)
+		return
+	}
+	requeued, err := s.store.RequeueClaimedDurableRun(r.Context(), runID, agentID)
 	if errors.Is(err, store.ErrRequeueAfterPodReady) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
@@ -236,5 +251,8 @@ func (s *Server) handleAgentRequeueRun(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// Durable runs are never cached; dropping the entry is cheap insurance
+	// that no ownership cached on this replica outlives the requeue.
+	s.claimedBy.forget(runID)
 	writeJSON(w, http.StatusOK, map[string]bool{"requeued": requeued})
 }

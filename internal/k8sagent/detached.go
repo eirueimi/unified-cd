@@ -211,25 +211,57 @@ func runDetached(ctx context.Context, ex detachedExecer, podName, container stri
 		tm: tm,
 	}
 
-	start := []string{ucdShimPath, "exec-detached", "--dir", r.dir}
-	if se.AttachOnly {
-		start = append(start, "--attach-only")
-	}
-	start = append(start, "--")
-	start = append(start, argv...)
-	var startErr bytes.Buffer
-	code, err := ex.execArgv(ctx, podName, container, start, io.Discard, &startErr)
-	switch {
-	case err != nil:
-		if ctx.Err() != nil {
-			return r.stop(ctx)
+	// A new execution is started with a plain "exec-detached", which refuses a
+	// nonce-named step directory that already exists (exit 4, or 5 when it is
+	// foreign: not owned by the exec user with mode 0700). The name is
+	// unguessable before the start but readable in the PID namespace afterwards,
+	// so a new start treats exit 4 as an error; only a resume, which expects the
+	// directory, attaches on it. An execution a
+	// previous agent may have started (se.Resume: the key came back from the
+	// journal) is attached to first, and started only when its directory is
+	// absent; that includes an intent journaled by v0.29.0 under a plain
+	// (nonce-less) key, which is then started under that name. Both forms use
+	// the --attach-only flag every shim version has, so a pod whose shim predates
+	// nonces still works.
+	attach := se.AttachOnly || se.Resume
+	startStep := func(attachOnly bool) (int, error) {
+		start := []string{ucdShimPath, "exec-detached", "--dir", r.dir}
+		if attachOnly {
+			start = append(start, "--attach-only")
 		}
-		return -1, fmt.Errorf("start detached step: %w", err)
+		start = append(start, "--")
+		start = append(start, argv...)
+		var startErr bytes.Buffer
+		code, err := ex.execArgv(ctx, podName, container, start, io.Discard, &startErr)
+		switch {
+		case err != nil:
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			return -1, fmt.Errorf("start detached step: %w", err)
+		case code == 3 || code == 4:
+			return code, nil
+		case code != 0:
+			return -1, fmt.Errorf("start detached step: ucd-sh exec-detached exited %d: %s", code, strings.TrimSpace(startErr.String()))
+		}
+		return 0, nil
+	}
+	code, err := startStep(attach)
+	if err == nil && code == 3 && se.Resume && !se.AttachOnly {
+		code, err = startStep(false) // nothing was started yet: start it now
+	}
+	switch {
+	case err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		return r.stop(ctx)
+	case err != nil:
+		return -1, err
 	case code == 3:
 		return -1, agentlib.ErrStepDirMissing
-	case code != 0:
-		return -1, fmt.Errorf("start detached step: ucd-sh exec-detached exited %d: %s", code, strings.TrimSpace(startErr.String()))
+	case code == 4 && !se.Resume:
+		return -1, errors.New("start detached step: the step directory already exists although this start is new")
 	}
+	// code 4 on a resume's start: the directory (owned by us, mode 0700, the
+	// shim checked) appeared between the attach and the start; follow it.
 
 	if err := r.waitStarted(ctx); err != nil {
 		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {

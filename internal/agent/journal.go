@@ -341,6 +341,30 @@ func (j *Journal) HasResult(key string) bool {
 	return ok
 }
 
+// RecordedExecKey returns the exec key journaled in the intent of key (an
+// attempt or hook), whether or not the attempt already has a result. ok is
+// false when no intent with a key is recorded (or the journal is disabled).
+func (j *Journal) RecordedExecKey(key string) (string, bool) {
+	if !j.Enabled() {
+		return "", false
+	}
+	j.mu.Lock()
+	raw, ok := j.plain[key]
+	j.mu.Unlock()
+	if !ok {
+		return "", false
+	}
+	var ir intentRow
+	if json.Unmarshal(raw, &ir) != nil {
+		return "", false
+	}
+	var in attemptIntent
+	if json.Unmarshal(ir.Intent, &in) != nil || in.ExecKey == "" {
+		return "", false
+	}
+	return in.ExecKey, true
+}
+
 // Lookup returns the recorded value for key: the value of a JournalDo result
 // or the payload of a JournalRecord row.
 func (j *Journal) Lookup(key string) (json.RawMessage, bool) {

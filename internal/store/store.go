@@ -347,6 +347,9 @@ type Store interface {
 	// agent — e.g. it was cancelled in the interim — in which case there is
 	// nothing to requeue and nothing stranded.
 	RequeueClaimedRun(ctx context.Context, runID, agentID string) (requeued bool, err error)
+	// RequeueClaimedDurableRun is RequeueClaimedRun restricted, inside its CAS,
+	// to a durable run (requeued is false for a non-durable one).
+	RequeueClaimedDurableRun(ctx context.Context, runID, agentID string) (requeued bool, err error)
 	// AppendRunJournal appends entries to a durable run's journal atomically.
 	// Errors: ErrRunFinalized (run not Running), ErrJournalEpoch, ErrJournalSeq,
 	// ErrJournalConflict. A repeated key with an identical payload is skipped.

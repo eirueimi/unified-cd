@@ -43,9 +43,12 @@ func readFile(t *testing.T, p string) string {
 	return string(b)
 }
 
+// nonceStepName is a step directory name in the nonce format.
+const nonceStepName = "0123456789abcdef0123456789abcdef-fedcba9876543210fedcba9876543210"
+
 func TestExecDetached_StartsOnceAndRecordsExit(t *testing.T) {
 	root := t.TempDir()
-	dir := filepath.Join(root, "steps", "k1")
+	dir := filepath.Join(root, "steps", nonceStepName)
 	counter := filepath.Join(root, "counter")
 	script := "echo x >> " + counter + "; echo out; echo err >&2; exit 7"
 
@@ -63,8 +66,13 @@ func TestExecDetached_StartsOnceAndRecordsExit(t *testing.T) {
 		t.Fatalf("stderr = %q", got)
 	}
 
-	if err := ExecDetached(dir, false, []string{"sh", "-c", script}); err != nil {
-		t.Fatalf("second ExecDetached: %v", err)
+	// A new start never adopts a directory that is already there; only the
+	// explicit attach path treats it as "already started".
+	if err := ExecDetached(dir, false, []string{"sh", "-c", script}); !errors.Is(err, ErrStepDirExists) {
+		t.Fatalf("second start err = %v, want ErrStepDirExists", err)
+	}
+	if err := ExecDetached(dir, true, []string{"sh", "-c", script}); err != nil {
+		t.Fatalf("attach-only ExecDetached: %v", err)
 	}
 	time.Sleep(200 * time.Millisecond)
 	if n := strings.Count(readFile(t, counter), "\n"); n != 1 {
@@ -342,5 +350,212 @@ func TestSupervisorKilled_StatusAndFollowReportDied(t *testing.T) {
 	// The orphaned command is still killable through its recorded group.
 	if err := Signal(dir, syscall.SIGKILL); err != nil {
 		t.Fatalf("Signal on died step: %v", err)
+	}
+}
+
+// A directory planted before the start (a forged "already finished" step) is
+// refused, not adopted, and its contents are left alone.
+func TestExecDetached_PreexistingDirRefusedOnNewStart(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "steps", nonceStepName)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "exit"), []byte("0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, "ran")
+	err := ExecDetached(dir, false, []string{"sh", "-c", "touch " + marker})
+	if !errors.Is(err, ErrStepDirExists) {
+		t.Fatalf("err = %v, want ErrStepDirExists", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if _, serr := os.Stat(marker); serr == nil {
+		t.Fatal("the command ran although the directory pre-existed")
+	}
+}
+
+// A symlink at the steps directory is refused and never chmodded through.
+func TestExecDetached_SymlinkedStepsDirRefused(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	steps := filepath.Join(root, "steps")
+	if err := os.Symlink(target, steps); err != nil {
+		t.Fatal(err)
+	}
+	err := ExecDetached(filepath.Join(steps, "k1"), false, []string{"true"})
+	if !errors.Is(err, ErrStepDirInvalid) {
+		t.Fatalf("err = %v, want ErrStepDirInvalid", err)
+	}
+	fi, serr := os.Stat(target)
+	if serr != nil {
+		t.Fatal(serr)
+	}
+	if fi.Mode().Perm() != 0o755 || fi.Mode()&os.ModeSticky != 0 {
+		t.Fatalf("symlink target mode changed to %v", fi.Mode())
+	}
+	entries, _ := os.ReadDir(target)
+	if len(entries) != 0 {
+		t.Fatalf("a step directory was created through the symlink: %v", entries)
+	}
+}
+
+// attach-only does not follow a symlink standing in for a step directory.
+func TestExecDetached_AttachOnlyRefusesSymlink(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "steps", "k1")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecDetached(dir, true, []string{"true"}); !errors.Is(err, ErrStepDirInvalid) {
+		t.Fatalf("err = %v, want ErrStepDirInvalid", err)
+	}
+}
+
+// A directory named without a nonce is what a v0.29.0 agent uses, and that
+// agent re-drives an open attempt with a plain start: an existing real
+// directory is "already started", as before.
+func TestExecDetached_NonceLessExistingDirIsAlreadyStarted(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"0123456789abcdef0123456789abcdef", "k1"} {
+		dir := filepath.Join(root, "steps", name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(root, "ran-"+name)
+		if err := ExecDetached(dir, false, []string{"sh", "-c", "touch " + marker}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+		if _, serr := os.Stat(marker); serr == nil {
+			t.Fatalf("%s: the command ran although the directory existed", name)
+		}
+	}
+	// ... but a symlink standing there is never accepted.
+	link := filepath.Join(root, "steps", "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecDetached(link, false, []string{"true"}); !errors.Is(err, ErrStepDirInvalid) {
+		t.Fatalf("symlink: err = %v, want ErrStepDirInvalid", err)
+	}
+}
+
+func TestHasStepNonce(t *testing.T) {
+	for name, want := range map[string]bool{
+		nonceStepName:                             true,
+		"0123456789abcdef0123456789abcdef":        false,
+		"0123456789abcdef0123456789abcdef-fedcba": false,
+		"0123456789ABCDEF0123456789abcdef-fedcba9876543210fedcba9876543210": false,
+		"k1": false,
+	} {
+		if got := HasStepNonce("/.ucd/steps/" + name); got != want {
+			t.Errorf("HasStepNonce(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// PrepareStepsDir (run by the init container) creates the steps directory
+// sticky and world-writable, and refuses a symlink.
+func TestPrepareStepsDir(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "steps")
+	if err := PrepareStepsDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&os.ModeSticky == 0 || fi.Mode().Perm() != 0o777 {
+		t.Fatalf("mode = %v, want sticky 0777", fi.Mode())
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareStepsDir(link); !errors.Is(err, ErrStepDirInvalid) {
+		t.Fatalf("symlink: err = %v, want ErrStepDirInvalid", err)
+	}
+}
+
+// A nonce-named directory that already exists is accepted by --attach-only and
+// reported as ErrStepDirExists by a start only when it is owned by the caller
+// with mode 0700; a directory planted by another uid or with another mode is
+// refused with ErrStepDirForeign.
+func TestExecDetached_NonceDirOwnershipAndMode(t *testing.T) {
+	root := t.TempDir()
+	mk := func(name string) string {
+		dir := filepath.Join(root, "steps", name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	own := mk(nonceStepName)
+	if err := ExecDetached(own, true, []string{"true"}); err != nil {
+		t.Fatalf("own dir, attach-only: %v", err)
+	}
+	if err := ExecDetached(own, false, []string{"true"}); !errors.Is(err, ErrStepDirExists) {
+		t.Fatalf("own dir, start: err = %v, want ErrStepDirExists", err)
+	}
+
+	wrongMode := mk(strings.Repeat("a", 32) + "-" + strings.Repeat("b", 32))
+	if err := os.Chmod(wrongMode, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, attachOnly := range []bool{true, false} {
+		if err := ExecDetached(wrongMode, attachOnly, []string{"true"}); !errors.Is(err, ErrStepDirForeign) {
+			t.Fatalf("wrong mode, attachOnly=%v: err = %v, want ErrStepDirForeign", attachOnly, err)
+		}
+	}
+
+	foreign := mk(strings.Repeat("c", 32) + "-" + strings.Repeat("d", 32))
+	if err := os.Chown(foreign, 12345, 12345); err != nil {
+		t.Skipf("cannot chown to another uid (not root): %v", err)
+	}
+	for _, attachOnly := range []bool{true, false} {
+		if err := ExecDetached(foreign, attachOnly, []string{"true"}); !errors.Is(err, ErrStepDirForeign) {
+			t.Fatalf("foreign owner, attachOnly=%v: err = %v, want ErrStepDirForeign", attachOnly, err)
+		}
+	}
+}
+
+// A setgid parent (and any umask) must not make the shim's own directory fail
+// the ownership and mode check a resume applies.
+func TestExecDetached_OwnDirPassesCheckUnderSetgidParentAndUmask(t *testing.T) {
+	root := t.TempDir()
+	steps := filepath.Join(root, "steps")
+	if err := os.Mkdir(steps, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(steps, os.ModeSetgid|os.ModeSticky|0o777); err != nil {
+		t.Fatal(err)
+	}
+	old := syscall.Umask(0o077)
+	defer syscall.Umask(old)
+	dir := filepath.Join(steps, nonceStepName)
+	if err := ExecDetached(dir, false, []string{"true"}); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o700 || fi.Mode()&(os.ModeSetgid|os.ModeSticky) != 0 {
+		t.Fatalf("mode = %v, want plain 0700", fi.Mode())
+	}
+	if err := ExecDetached(dir, true, []string{"true"}); err != nil {
+		t.Fatalf("attach-only on the shim's own directory: %v", err)
 	}
 }

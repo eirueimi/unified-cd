@@ -15,9 +15,22 @@ import (
 
 // ExecDetached starts argv as a detached step supervised in dir and returns as
 // soon as the supervisor has recorded the command's pid. Creating dir with
-// os.Mkdir is the start-once lock: when dir already exists nothing is started
-// and nil is returned, so a retried or taken-over start is a no-op. With
-// attachOnly, an absent dir yields ErrStepDirMissing instead of a start.
+// os.Mkdir is the start-once lock. For a dir named with a per-attempt nonce
+// ("<32 hex>-<32 hex>", see HasStepNonce) a start must be the one that creates
+// it: a dir that already exists is refused (ErrStepDirExists, or
+// ErrStepDirForeign when it is not owned by the caller's euid with mode 0700).
+// The nonce is unguessable before the step starts but readable by any process
+// in the PID namespace afterwards, so the ownership check is the guard, and
+// only a caller that expects the directory (a resume) goes on to attach. A dir
+// whose name has no nonce was
+// named by a v0.29.0 agent, which re-drives an open attempt with a plain start
+// and expects "already exists" to mean "already started": for those names an
+// existing real directory is a successful no-op, as before.
+//
+// A caller that knows a previous agent may already have started the step
+// passes attachOnly: an existing dir (a real directory, never a symlink)
+// yields nil without starting anything, an absent one ErrStepDirMissing, and
+// the caller then decides whether to start it.
 func ExecDetached(dir string, attachOnly bool, argv []string) error {
 	exe, err := os.Executable()
 	if err != nil && !attachOnly {
@@ -33,11 +46,18 @@ func execDetached(exe, dir string, attachOnly bool, argv []string) error {
 		return errors.New("exec-detached: empty command")
 	}
 	if attachOnly {
-		if _, err := os.Stat(dir); err != nil {
+		fi, err := os.Lstat(dir)
+		if err != nil {
 			if os.IsNotExist(err) {
 				return ErrStepDirMissing
 			}
 			return err
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("%w: %s is not a directory", ErrStepDirInvalid, dir)
+		}
+		if HasStepNonce(dir) {
+			return checkOwnStepDir(dir, fi)
 		}
 		return nil
 	}
@@ -46,8 +66,29 @@ func execDetached(exe, dir string, attachOnly bool, argv []string) error {
 	}
 	if err := retryEACCES(func() error { return os.Mkdir(dir, 0o700) }); err != nil {
 		if errors.Is(err, os.ErrExist) {
+			fi, lerr := os.Lstat(dir)
+			if lerr != nil {
+				return lerr
+			}
+			if !fi.IsDir() {
+				return fmt.Errorf("%w: %s is not a directory", ErrStepDirInvalid, dir)
+			}
+			if HasStepNonce(dir) {
+				if cerr := checkOwnStepDir(dir, fi); cerr != nil {
+					return cerr
+				}
+				return fmt.Errorf("%w: %s", ErrStepDirExists, dir)
+			}
 			return nil
 		}
+		return err
+	}
+
+	// Make the mode exactly 0700 whatever the umask, a default ACL or a setgid
+	// parent did to it, so the directory passes checkOwnStepDir later. The
+	// descriptor is opened O_NOFOLLOW, so nothing is chmodded through a link.
+	if err := chmodStepDir(dir); err != nil {
+		_ = os.RemoveAll(dir)
 		return err
 	}
 
@@ -85,13 +126,54 @@ func execDetached(exe, dir string, attachOnly bool, argv []string) error {
 	}
 }
 
+// chmodStepDir sets dir (just created by this process) to mode 0700 through a
+// no-follow descriptor.
+func chmodStepDir(dir string) error {
+	fd, err := syscall.Open(dir, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open step directory: %w", err)
+	}
+	f := os.NewFile(uintptr(fd), dir)
+	defer f.Close()
+	if err := f.Chmod(0o700); err != nil {
+		return fmt.Errorf("chmod step directory: %w", err)
+	}
+	return nil
+}
+
+// checkOwnStepDir accepts an existing nonce-named step directory only if it is
+// owned by the calling euid with mode 0700 (fi comes from Lstat, so a symlink
+// has already been rejected). The agent execs the shim in the same container,
+// as the same user, for the start and for a takeover's attach, so a step
+// directory the shim made always passes; one made by another uid, or with
+// another mode, was planted.
+func checkOwnStepDir(dir string, fi os.FileInfo) error {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != os.Geteuid() || fi.Mode().Perm() != 0o700 || fi.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
+		return fmt.Errorf("%w: %s", ErrStepDirForeign, dir)
+	}
+	return nil
+}
+
+// PrepareStepsDir creates dir (the steps directory) world-writable with the
+// sticky bit, refusing a symlink there. The shim installer runs it from the
+// pod's init container, so the directory is owned by the init container's user
+// (root) and not by whichever step happens to run first.
+func PrepareStepsDir(dir string) error { return ensureStepsParent(dir) }
+
 // ensureStepsParent creates parent if absent and makes it world-writable with
 // the sticky bit. EEXIST is tolerated (another step won the race); EACCES is
 // retried for up to a second because a sibling may be mid-way through creating
-// a directory we need to traverse.
+// a directory we need to traverse. A parent that is not a real directory (a
+// symlink planted by another process in the pod) is refused, and the mode is
+// set through a descriptor opened with O_NOFOLLOW, so a symlink swapped in
+// afterwards is never chmodded either.
 func ensureStepsParent(parent string) error {
 	err := retryEACCES(func() error {
-		if err := os.MkdirAll(parent, 0o777); err != nil && !errors.Is(err, os.ErrExist) {
+		if err := os.MkdirAll(filepath.Dir(parent), 0o777); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if err := os.Mkdir(parent, 0o777); err != nil && !errors.Is(err, os.ErrExist) {
 			return err
 		}
 		return nil
@@ -99,14 +181,33 @@ func ensureStepsParent(parent string) error {
 	if err != nil {
 		return err
 	}
+	fi, err := os.Lstat(parent)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%w: %s is not a real directory", ErrStepDirInvalid, parent)
+	}
 	const want = os.ModeSticky | 0o777
-	if fi, err := os.Stat(parent); err == nil && fi.Mode()&(os.ModeSticky|os.ModePerm) == want {
+	if fi.Mode()&(os.ModeSticky|os.ModePerm) == want {
 		return nil
 	}
+	fd, err := syscall.Open(parent, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
+			return fmt.Errorf("%w: %s is not a real directory", ErrStepDirInvalid, parent)
+		}
+		if errors.Is(err, os.ErrPermission) {
+			return nil // the Mkdir that follows reports the real problem
+		}
+		return err
+	}
+	f := os.NewFile(uintptr(fd), parent)
+	defer f.Close()
 	// (Go expresses the sticky bit as os.ModeSticky, not as raw 01000.)
 	// Chmod needs ownership; if another uid created the directory but did not
 	// get the mode right, the Mkdir that follows reports the real problem.
-	if err := retryEACCES(func() error { return os.Chmod(parent, want) }); err != nil && !errors.Is(err, os.ErrPermission) {
+	if err := retryEACCES(func() error { return f.Chmod(want) }); err != nil && !errors.Is(err, os.ErrPermission) {
 		return err
 	}
 	return nil

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/url"
@@ -30,11 +31,34 @@ func StepKey(phase string, step api.ClaimStep) string {
 	return k
 }
 
-// ExecKey derives the directory-safe key of a detached step execution: the
-// first 32 hex characters of SHA-256(runID + NUL + journalKey).
+// ExecKey derives the directory-safe, deterministic key of a detached step
+// execution: the first 32 hex characters of SHA-256(runID + NUL + journalKey).
+// Anything that knows the run ID and the journal key can compute it, so a
+// detached step's directory must not be named by it alone (see NewExecKey).
+// It is the name of an execution only for an intent journaled before nonces
+// were introduced (v0.29.0).
 func ExecKey(runID, journalKey string) string {
 	sum := sha256.Sum256([]byte(runID + "\x00" + journalKey))
 	return hex.EncodeToString(sum[:])[:32]
+}
+
+// execKeyNonceBytes is the size of the random part of a NewExecKey (128 bits).
+const execKeyNonceBytes = 16
+
+// NewExecKey returns the exec key of a NEW execution attempt: ExecKey followed
+// by "-" and a fresh random nonce (32 hex characters from crypto/rand). The
+// nonce makes the step directory name unguessable to the processes of the
+// step's own pod, so none of them can create a later step's directory ahead of
+// it. The agent journals the key with the attempt's intent before it starts
+// the step, and every later agent re-attaches to the same directory by reading
+// the key back from the journal (Journal.RecordedExecKey). A new attempt never
+// gets a nonce-less key; one found in a journal was written by a v0.29.0 agent
+// and is handled as it was there (attach, or start under that name when the
+// directory is absent).
+func NewExecKey(runID, journalKey string) string {
+	var n [execKeyNonceBytes]byte
+	_, _ = rand.Read(n[:]) // never fails (Go 1.24+: crashes the program instead)
+	return ExecKey(runID, journalKey) + "-" + hex.EncodeToString(n[:])
 }
 
 // LogOffsets are the controller-accepted byte offsets of one execution's
@@ -51,6 +75,12 @@ type StepExec struct {
 	// AttachOnly means a previous agent already started the execution: attach
 	// to it instead of starting it.
 	AttachOnly bool
+	// Resume means Key comes from an intent a previous agent journaled before
+	// the attempt had a result: that agent may or may not have started the
+	// execution, so the backend attaches to it if it exists and starts it
+	// otherwise. Without Resume (and without AttachOnly) the execution is new:
+	// it is started, and a directory already standing under Key is an error.
+	Resume bool
 	// Detach, when non-nil, asks the execution to be left running (the agent
 	// stops following it). It reports whether the execution was detached.
 	Detach func() bool

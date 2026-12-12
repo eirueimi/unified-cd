@@ -596,12 +596,47 @@ type durableExecs struct {
 	starts  map[string]int // real starts: first non-attach call per exec key, or every call of a "name/matrixKey" label
 	resumes map[string]int // non-attach calls for an exec key that was already started
 	attachs map[string]int // AttachOnly calls
+	calls   []execCall     // every call that carried a StepExec, in order, with the raw (nonce-carrying) key
 
 	// Sidecar effects, shared like the pod state.
 	cacheRestores []string // keys CacheRestore was called with
 	cacheSaves    []string // keys CacheSave was called with
 	uploads       int      // UploadArtifact calls (including cut-off ones)
 	uploadsDone   int      // UploadArtifact calls that returned nil
+}
+
+// execCall is one backend call that carried a StepExec.
+type execCall struct {
+	Key            string
+	Resume, Attach bool
+}
+
+// sameExec reports whether exec key k belongs to base (an ExecKey): k is base
+// itself (an intent from before nonces) or base followed by "-<nonce>".
+func sameExec(k, base string) bool { return k == base || strings.HasPrefix(k, base+"-") }
+
+// sumExec adds up the ledger counts of every key belonging to base.
+func sumExec(m map[string]int, base string) int {
+	n := 0
+	for k, v := range m {
+		if sameExec(k, base) {
+			n += v
+		}
+	}
+	return n
+}
+
+// callsOf returns the recorded calls whose exec key belongs to base (an ExecKey).
+func (e *durableExecs) callsOf(base string) []execCall {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []execCall
+	for _, c := range e.calls {
+		if sameExec(c.Key, base) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // fakeDurableBackend is a scripted ExecBackend that honours StepExec: an
@@ -694,6 +729,9 @@ func (b *fakeDurableBackend) RunDefault(ctx context.Context, step api.ClaimStep,
 	attach := false
 	if se, ok := StepExecFrom(ctx); ok {
 		startKey, offset, attach = se.Key, se.Offsets.Stdout, se.AttachOnly
+		b.execs.mu.Lock()
+		b.execs.calls = append(b.execs.calls, execCall{Key: se.Key, Resume: se.Resume, Attach: se.AttachOnly})
+		b.execs.mu.Unlock()
 	}
 	if attach {
 		offset = 0 // an attach reads the whole output file
@@ -713,6 +751,11 @@ func (b *fakeDurableBackend) RunDefault(ctx context.Context, step api.ClaimStep,
 		return 0, attachErr
 	}
 	b.execs.mu.Lock()
+	if attach && isExecKey(startKey) && b.execs.starts[startKey] == 0 {
+		// Attaching to a directory that was never created.
+		b.execs.mu.Unlock()
+		return 0, ErrStepDirMissing
+	}
 	switch {
 	case attach:
 		b.execs.attachs[startKey]++
@@ -761,6 +804,9 @@ func (b *fakeDurableBackend) RunPostHook(ctx context.Context, _ ScopeHandle, _, 
 	attach := false
 	if se, ok := StepExecFrom(ctx); ok {
 		startKey, offset, attach = se.Key, se.Offsets.Stdout, se.AttachOnly
+		b.execs.mu.Lock()
+		b.execs.calls = append(b.execs.calls, execCall{Key: se.Key, Resume: se.Resume, Attach: se.AttachOnly})
+		b.execs.mu.Unlock()
 	}
 	if attach {
 		offset = 0
@@ -808,7 +854,10 @@ func (b *fakeDurableBackend) envOf(step string) []string {
 // isExecKey reports whether a start key is a real exec key (32 hex characters)
 // rather than a "name/matrixKey" label.
 func isExecKey(k string) bool {
-	if len(k) != 32 {
+	if len(k) == 65 && k[32] == '-' {
+		k = k[:32] + k[33:]
+	}
+	if len(k) != 32 && len(k) != 64 {
 		return false
 	}
 	for _, r := range k {
@@ -888,7 +937,7 @@ func (b *fakeDurableBackend) ranSteps() []string {
 func (b *fakeDurableBackend) startsOf(key string) int {
 	b.execs.mu.Lock()
 	defer b.execs.mu.Unlock()
-	return b.execs.starts[key]
+	return sumExec(b.execs.starts, key)
 }
 
 // resumesOf is how many times a non-attach call found the execution already
@@ -896,14 +945,14 @@ func (b *fakeDurableBackend) startsOf(key string) int {
 func (b *fakeDurableBackend) resumesOf(key string) int {
 	b.execs.mu.Lock()
 	defer b.execs.mu.Unlock()
-	return b.execs.resumes[key]
+	return sumExec(b.execs.resumes, key)
 }
 
 // attachesOf is how many AttachOnly calls the execution received.
 func (b *fakeDurableBackend) attachesOf(key string) int {
 	b.execs.mu.Lock()
 	defer b.execs.mu.Unlock()
-	return b.execs.attachs[key]
+	return sumExec(b.execs.attachs, key)
 }
 
 // scriptOf is the script text the step was last run with.

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +21,34 @@ const StepsDir = "/.ucd/steps"
 // ErrStepDirMissing reports that a step directory does not exist where it was
 // required to (attach-only start, follow).
 var ErrStepDirMissing = errors.New("step directory missing")
+
+// ErrStepDirExists reports that a start found its nonce-named step directory
+// already there and owned by the caller (see ErrStepDirForeign). The name
+// cannot be guessed before the step starts, but any process that shares the
+// PID namespace can read it from /proc/<pid>/cmdline once the exec runs, so
+// existence alone proves nothing: a caller that expects the directory (a
+// resume) attaches to it, any other caller treats this as an error.
+// `ucd-sh exec-detached` exits 4 for it.
+var ErrStepDirExists = errors.New("step directory already exists")
+
+// ErrStepDirForeign reports a nonce-named step directory that is not owned by
+// the calling euid or is not mode 0700, so it was not made by a step start of
+// this user and is refused (exit 5). It is what protects a resume's attach from
+// a directory another process pre-created after reading the name.
+var ErrStepDirForeign = errors.New("step directory is not owned by the caller with mode 0700")
+
+// stepNonceRe matches the name of a step directory that carries a nonce.
+var stepNonceRe = regexp.MustCompile(`^[0-9a-f]{32}-[0-9a-f]{32}$`)
+
+// HasStepNonce reports whether the last element of dir is a nonce-carrying
+// step name: 32 hex characters (the hash), "-", 32 hex characters (the nonce).
+// Anything else, including the plain 32-hex name a v0.29.0 agent used, counts
+// as having no nonce.
+func HasStepNonce(dir string) bool { return stepNonceRe.MatchString(filepath.Base(dir)) }
+
+// ErrStepDirInvalid reports a step directory, or the steps directory above it,
+// that is not a real directory (for example a symlink).
+var ErrStepDirInvalid = errors.New("step directory is not a real directory")
 
 // ErrSupervisorDied reports that the supervisor process is gone without having
 // recorded an exit (for example it was OOM-killed).

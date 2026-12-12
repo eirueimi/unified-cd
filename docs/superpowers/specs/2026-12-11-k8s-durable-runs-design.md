@@ -156,7 +156,11 @@ If the journal already has a result for `key`, return it without calling `fn`.
 Otherwise append an intent row, call `fn`, append the result row. Keys are
 deterministic: built from phase (`main`, `drain1`, `finally`, `drain2`,
 `close`), stage index, step index, matrix variant, attempt number and hook
-sequence. Examples of what is journaled:
+sequence. The matrix variant is the combination key, which is unique per
+variant: the matrix expansion appends `#<position>` to the key of a repeated
+value (`a,a` gives `a` and `a#1`), so two variants never share a journal key.
+
+Examples of what is journaled:
 
 | Decision or effect | Recorded payload |
 |---|---|
@@ -199,9 +203,30 @@ starting a new process.
   `ucd-sh exec-detached --dir /.ucd/steps/<execKey> -- <argv>`, which starts the
   command in its own session, appends stdout and stderr to files in that
   directory, writes the exit code atomically when the command ends, and returns
-  immediately. The exec key comes from the journal (run, step, variant,
-  attempt), so a retry or a takeover never starts the same attempt twice: if
-  the directory exists, the start is a no-op.
+  immediately. The exec key is a hash of the run, step, variant and attempt
+  plus a random 128-bit nonce drawn per attempt; the agent journals it with the
+  attempt's intent before the start, so a takeover re-attaches to the same
+  directory and never starts the same attempt twice. A new start creates the
+  directory with `mkdir` and fails if it exists; a takeover first runs `exec-detached
+  --attach-only` and starts the step only if the directory is absent. The shim
+  also refuses a symlink at `/.ucd/steps` and never chmods through one. An
+  intent journaled by v0.29.0 holds the plain hash: a successor attaches to
+  that directory, or starts under that name when it is absent; for a plain
+  name the shim keeps "exists = already started" so a v0.29.0 agent
+  re-driving its run still works. A new attempt never gets a nonce-less key,
+  and the key is always read back from the journal (the outputs re-read after
+  a takeover attaches to it). Exit codes of `exec-detached`: 0 started or
+  attached, 1 error, 2 usage, 3 attach-only and absent, 4 nonce-named
+  directory already exists and is the caller's (a resume attaches, a new
+  start fails), 5 nonce-named directory not owned by the caller's euid with
+  mode 0700 (refused). The nonce is unguessable before the start but readable
+  from `/proc/<pid>/cmdline` by processes in the PID namespace afterwards, so
+  the ownership and mode check guards an existing directory, not its name.
+  The check stops other users only: a process running as the step's exec user,
+  or as root, that can see the exec's command line can still pre-create a
+  directory that passes it (the claim pod is one trust domain). The init container creates
+  `/.ucd/steps` so no step's user owns it. Rolling back to v0.29.0 with
+  durable runs in flight is not supported (see the operator manual).
 - The agent follows output with a streaming exec of `ucd-sh follow --dir ...
   --from <offsets>`, which streams new bytes of both files and ends after the
   exit code appears. A dropped stream is resumed from the last committed
@@ -284,7 +309,10 @@ controller's accepted offsets. Sidecar log pumps resume from a journaled
   (volume-lock wait, pool claim, Pending, image pull), no step has run, so the
   takeover agent deletes any partial claim pod by its deterministic name and
   requeues the run (`claimed_by` cleared, as the existing requeue path does)
-  instead of failing it. Scope pods created later are journaled effects and
+  instead of failing it. The requeue route accepts durable runs only (a
+  non-durable run gets 409, because its owner is cached on the premise that it
+  never changes), and the requeue transaction also deletes the run's pod
+  bindings so the discarded Pods lose their access to the run. Scope pods created later are journaled effects and
   re-adopted by their labels.
 - **Which log lines are covered.** The no-loss/no-duplicate guarantee covers
   step output read from the pod (offset-based, §6). Lines the agent writes
@@ -334,7 +362,8 @@ controller's accepted offsets. Sidecar log pumps resume from a journaled
 - **Volume locks.** PVC locks held under the run ID are released and re-taken
   by the new owner on takeover.
 - **Step directories.** `/.ucd/steps` is created world-writable with the sticky
-  bit so each step can create its own 0700 directory.
+  bit so each step can create its own 0700 directory, named with a per-attempt
+  random nonce (see section 5). It must be a real directory, not a symlink.
 - **Agent identity in templates.** After a takeover, `.Agent` and
   `UNIFIED_AGENT_*` name the new agent for the steps that run afterwards.
 

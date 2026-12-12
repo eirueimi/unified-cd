@@ -362,7 +362,7 @@ Durable runs are on by default; nothing in a Job changes.
 |---|---|
 | The agent Pod is lost (Spot preemption, OOM, node loss, force delete, rolling upgrade) while the job Pod lives | The run is taken over and continues. |
 | The job Pod is lost (node drain, node preemption, eviction, deleted by hand) | The run fails with `k8s: the run's pod was lost while no agent was driving it` if no agent was driving it at that moment; otherwise the running step fails as before. Durable runs do not protect the job Pod. |
-| The agent is lost before the job Pod is `Running` (volume-lock wait, Pod pending, image pull) | No step has run, so the run is normally **requeued** and claimed again from scratch (any partial claim Pod is deleted, and the requeue waits, up to the Pod's termination grace period plus 10 s, until it is gone, since the next claim reuses its name). If the controller refuses the requeue, the run fails with `k8s: the run's agent was lost before its pod was ready, and the run could not be put back in the queue`. |
+| The agent is lost before the job Pod is `Running` (volume-lock wait, Pod pending, image pull) | No step has run, so the run is normally **requeued** and claimed again from scratch (any partial claim Pod is deleted, and the requeue waits, up to the Pod's termination grace period plus 10 s, until it is gone, since the next claim reuses its name; the controller also drops the run's Pod bindings, and the requeue route only accepts durable runs). If the controller refuses the requeue, the run fails with `k8s: the run's agent was lost before its pod was ready, and the run could not be put back in the queue`. |
 | No agent of the group takes the run over within the takeover timeout | The run fails with `agent lost and no agent took the run over`. |
 | The agent's identity is revoked while it still runs (its Pod object was deleted, so its ServiceAccount token stopped working: the API server answers `Unauthorized`) | The agent writes nothing more for its durable runs and leaves them for takeover; it does not fail them. This includes a step the agent starts after its Pod object was deleted, for example the step after an approval granted in the agent's last seconds: the API server refuses the step's `exec`, and the run is left, not failed. It also stops claiming and polling for orphaned runs at once, gives its runs up to 30 s to leave, and exits with an error (`the API server no longer accepts this agent's credentials`), so Kubernetes restarts it with a fresh token instead of it claiming runs it can no longer start. |
 
@@ -399,6 +399,23 @@ the loop returns in time). After a controller restart the first sweep runs once,
 free `maxConcurrent` slot on the taking agent. A
 SIGTERM drain (a rolling upgrade) is unchanged: the agent still finishes in-flight runs within its
 grace period, and a shorter grace period now only means more takeovers.
+
+**Upgrading and rolling back with durable runs in flight.** The shim in a Pod is the one embedded in
+the agent that created it, so mixed versions can meet during a rolling upgrade or a rollback.
+- A new agent taking over a run of v0.29.0 attaches to the plain-named step directories that run
+  used (and starts under the plain name an open attempt whose directory is absent). Its Pods
+  still carry the old shim, which has none of the directory hardening; that applies to those runs
+  and to pooled Pods (`podTemplate.reuse`) until they are recycled. New attempts get nonce names,
+  which already rules out pre-created directories.
+- The new shim treats an existing directory under a plain (nonce-less) name as "already started",
+  as v0.29.0 did, so a v0.29.0 agent that re-drives an open attempt of its own run still works.
+- A v0.29.0 agent that takes over a run on which a newer agent already started a step resumes the
+  open attempt under the journaled (nonce) key with a plain start. The new shim answers exit 4 for
+  the existing directory, which v0.29.0 treats as an error, so the step fails; if the directory is
+  absent it starts the step once under the nonce name. For a step that already has a result, v0.29.0
+  re-reads `outputs:` under the plain name, the nonce-named directory is not there, and the step
+  fails (`its outputs cannot be re-evaluated`). Do not roll the agent back to v0.29.0 while durable
+  runs are in flight; drain them first.
 
 **Spot guidance (long jobs).** To run the agent on Spot nodes while jobs contain steps of many
 hours:
@@ -1018,9 +1035,25 @@ Every Pod this agent builds — job Pods, scope Pods (from a `uses:`-level
   before any user init container (or any regular container) that might also
   need it.
 - Step directories: every step command runs detached and writes its raw stdout, stderr and exit
-  code under `/.ucd/steps/<execKey>/`. `/.ucd/steps` is created world-writable with the sticky
+  code under `/.ucd/steps/<execKey>/`. The key ends in a random per-attempt nonce that the agent
+  journals before it starts the step, so no process in the Pod can predict (and pre-create) the
+  directory of a later step. `/.ucd/steps` is created world-writable with the sticky
   bit so a step running as any user can create its own directory, which is mode `0700` (other
-  users in the Pod cannot read it). The files hold the **raw, unmasked** output (masking happens in
+  users in the Pod cannot read it). The `ucd-shim` init container creates `/.ucd/steps` itself
+  (owned by the init container's user, normally root), so no step's user owns it; if that fails the
+  first step creates it. The shim refuses to start a step whose (nonce-named) directory already
+  exists (shim exit code 4; only a takeover's resume, which expects the directory, attaches to it,
+  and only if it is owned by the exec user with mode `0700`, else exit 5 and the step fails), and
+  refuses a symlink at `/.ucd/steps`. The nonce name is unguessable before the step starts but is
+  readable from `/proc/<pid>/cmdline` by processes that share the PID namespace afterwards (the
+  same container, or the whole Pod with `shareProcessNamespace`), so the ownership check, not the
+  name, guards an existing directory. That check stops other users only: a process running as the
+  step's exec user, or as root, that can see the exec's command line can still pre-create a
+  directory that passes it (the shared trust domain above). All containers of a claim Pod still share one trust domain:
+  a process running as the same user (or root) in a container of the Pod can read and alter the
+  files of the step that is running, and the user that owns `/.ucd/steps` (when the init container
+  could not create it) can rename any step directory in it. `/.ucd` itself is world-writable, so
+  a swap of `/.ucd/steps` after the shim's checks is not excluded either. The files hold the **raw, unmasked** output (masking happens in
   the agent before logs are sent) and live on the Pod's `ucd-tools` `emptyDir` until the run ends.
   A per-run Pod is deleted at the end of the run and takes them with it. A pooled Pod
   (`podTemplate.reuse`) outlives the run, so the agent removes everything under `/.ucd/steps`

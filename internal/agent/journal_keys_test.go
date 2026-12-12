@@ -41,3 +41,17 @@ func TestStepExecContext(t *testing.T) {
 		t.Fatalf("%+v", se)
 	}
 }
+
+func TestNewExecKey_NonceIsRandomAndKeepsTheBase(t *testing.T) {
+	a, b := NewExecKey("run1", "main/s0/a1"), NewExecKey("run1", "main/s0/a1")
+	re := regexp.MustCompile(`^[0-9a-f]{32}-[0-9a-f]{32}$`)
+	if !re.MatchString(a) || !re.MatchString(b) {
+		t.Fatalf("keys %q %q", a, b)
+	}
+	if a == b {
+		t.Fatal("two new keys for one attempt are equal: the nonce is not random")
+	}
+	if a[:32] != ExecKey("run1", "main/s0/a1") {
+		t.Fatalf("base of %q is not the ExecKey", a)
+	}
+}

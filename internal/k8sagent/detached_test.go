@@ -427,3 +427,159 @@ func TestRunDetached_PodGoneReturnsAtOnce(t *testing.T) {
 		t.Fatalf("follows=%d naps=%v", n, c.nap)
 	}
 }
+
+func startFlags(f *detachedFake) []string {
+	var out []string
+	for _, a := range f.argvsOf("exec-detached") {
+		if strings.Contains(strings.Join(a, " "), "--attach-only") {
+			out = append(out, "attach-only")
+		} else {
+			out = append(out, "start")
+		}
+	}
+	return out
+}
+
+// A resumed execution whose directory exists is only attached to, never
+// started again.
+func TestRunDetached_ResumeAttachesToExistingDir(t *testing.T) {
+	f := &detachedFake{}
+	se := agentlib.StepExec{Key: "k-0123", Resume: true}
+	if _, err := runDetached(context.Background(), f, "pod", "job", se, []string{"x"}, io.Discard, io.Discard, fastTimings); err != nil {
+		t.Fatal(err)
+	}
+	if got := startFlags(f); strings.Join(got, ",") != "attach-only" {
+		t.Fatalf("exec-detached calls = %v, want only attach-only", got)
+	}
+}
+
+// A resumed execution whose directory is absent (the previous agent was lost
+// before it created it) is started, under the same key.
+func TestRunDetached_ResumeStartsWhenDirAbsent(t *testing.T) {
+	f := &detachedFake{}
+	f.start = func(argv []string, _, stderr io.Writer) (int, error) {
+		if strings.Contains(strings.Join(argv, " "), "--attach-only") {
+			io.WriteString(stderr, "[ucd-sh] exec-detached: step directory missing\n")
+			return 3, nil
+		}
+		return 0, nil
+	}
+	se := agentlib.StepExec{Key: "k-0123", Resume: true}
+	if _, err := runDetached(context.Background(), f, "pod", "job", se, []string{"x"}, io.Discard, io.Discard, fastTimings); err != nil {
+		t.Fatal(err)
+	}
+	if got := startFlags(f); strings.Join(got, ",") != "attach-only,start" {
+		t.Fatalf("exec-detached calls = %v, want attach-only then start", got)
+	}
+}
+
+// A new start has no reason to find its directory already there (only this
+// agent knows the nonce, and it issues one start), so exit 4 is an error and
+// the agent does not follow the directory.
+func TestRunDetached_NewStartExit4IsAnError(t *testing.T) {
+	f := &detachedFake{}
+	f.start = func(_ []string, _, stderr io.Writer) (int, error) {
+		io.WriteString(stderr, "[ucd-sh] exec-detached: step directory already exists\n")
+		return 4, nil
+	}
+	_, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: "k-0123"}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.argvsOf("follow")) != 0 {
+		t.Fatal("a directory found on a new start was followed")
+	}
+}
+
+// A foreign directory (exit 5, not owned by the exec user with mode 0700) is
+// refused on a resume too.
+func TestRunDetached_ForeignDirIsRefused(t *testing.T) {
+	f := &detachedFake{}
+	f.start = func(_ []string, _, stderr io.Writer) (int, error) {
+		io.WriteString(stderr, "[ucd-sh] exec-detached: step directory is not owned by the caller with mode 0700\n")
+		return 5, nil
+	}
+	for _, se := range []agentlib.StepExec{{Key: "k-0123"}, {Key: "k-0123", Resume: true}, {Key: "k-0123", AttachOnly: true}} {
+		_, err := runDetached(context.Background(), f, "pod", "job", se, []string{"x"}, io.Discard, io.Discard, fastTimings)
+		if err == nil || !strings.Contains(err.Error(), "exited 5") {
+			t.Fatalf("%+v: err = %v", se, err)
+		}
+	}
+	if len(f.argvsOf("follow")) != 0 {
+		t.Fatal("a foreign directory was followed")
+	}
+}
+
+// Any other start failure is an error.
+func TestRunDetached_NewStartOtherFailureIsAnError(t *testing.T) {
+	f := &detachedFake{}
+	f.start = func(_ []string, _, stderr io.Writer) (int, error) {
+		io.WriteString(stderr, "[ucd-sh] exec-detached: step directory is not a real directory\n")
+		return 1, nil
+	}
+	_, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: "k-0123"}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+	if err == nil || !strings.Contains(err.Error(), "not a real directory") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// An intent from v0.29.0 holds a plain key: resumed, it is attached to, or
+// started under that name when the directory is absent.
+func TestRunDetached_ResumeWithNonceLessKey(t *testing.T) {
+	old := "0123456789abcdef0123456789abcdef"
+	f := &detachedFake{}
+	if _, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: old, Resume: true}, []string{"x"}, io.Discard, io.Discard, fastTimings); err != nil {
+		t.Fatal(err)
+	}
+	if got := startFlags(f); strings.Join(got, ",") != "attach-only" {
+		t.Fatalf("existing dir: exec-detached calls = %v", got)
+	}
+
+	f = &detachedFake{}
+	f.start = func(argv []string, _, _ io.Writer) (int, error) {
+		if strings.Contains(strings.Join(argv, " "), "--attach-only") {
+			return 3, nil
+		}
+		return 0, nil
+	}
+	if _, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: old, Resume: true}, []string{"x"}, io.Discard, io.Discard, fastTimings); err != nil {
+		t.Fatal(err)
+	}
+	if got := startFlags(f); strings.Join(got, ",") != "attach-only,start" {
+		t.Fatalf("absent dir: exec-detached calls = %v", got)
+	}
+	for _, a := range f.argvsOf("exec-detached") {
+		if flagValue(a, "--dir") != "/.ucd/steps/"+old {
+			t.Fatalf("dir = %q, want the plain key", flagValue(a, "--dir"))
+		}
+	}
+}
+
+// Resume where the directory appears between the attach and the start (exit 4)
+// attaches too.
+func TestRunDetached_ResumeStartRaceAttaches(t *testing.T) {
+	f := &detachedFake{}
+	f.start = func(argv []string, _, _ io.Writer) (int, error) {
+		if strings.Contains(strings.Join(argv, " "), "--attach-only") {
+			return 3, nil
+		}
+		return 4, nil
+	}
+	code, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: "k-0123", Resume: true}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+	if err != nil || code != 0 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+}
+
+// AttachOnly wins over Resume: a missing directory is never started.
+func TestRunDetached_AttachOnlyWithResumeNeverStarts(t *testing.T) {
+	f := &detachedFake{}
+	f.start = func(_ []string, _, _ io.Writer) (int, error) { return 3, nil }
+	_, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: "k-0123", AttachOnly: true, Resume: true}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+	if !errors.Is(err, agentlib.ErrStepDirMissing) {
+		t.Fatalf("err = %v", err)
+	}
+	if got := startFlags(f); strings.Join(got, ",") != "attach-only" {
+		t.Fatalf("exec-detached calls = %v", got)
+	}
+}

@@ -1140,7 +1140,7 @@ func (p *Postgres) claimNextRun(ctx context.Context, agentID string, agentLabels
 // (status, claimed_by, claimed_at and the durable state: durable, takeover_group,
 // takeover_after; claim_epoch is advanced, never reset, so no driver of the
 // claim being undone can match a later claim's epoch) and deletes the run's
-// journal and keyed log offsets, so the run goes
+// journal, keyed log offsets and Pod bindings, so the run goes
 // back to the queue in the state it was picked from. Nothing else is written between the claim and
 // a caller's decision to requeue: the run's concurrency slot was taken at
 // Pending -> Queued and is untouched here, its planned steps were written at
@@ -1151,6 +1151,18 @@ func (p *Postgres) claimNextRun(ctx context.Context, agentID string, agentLabels
 // resurrects a run that was cancelled in the interim. A run whose journal
 // records run/pod-ready is refused with ErrRequeueAfterPodReady.
 func (p *Postgres) RequeueClaimedRun(ctx context.Context, runID, agentID string) (bool, error) {
+	return p.requeueClaimedRun(ctx, runID, agentID, false)
+}
+
+// RequeueClaimedDurableRun is RequeueClaimedRun for a durable run only: the
+// CAS also requires durable, so a non-durable run (whose owner the controller
+// caches as immutable) is never requeued through it. It is what the agent
+// requeue route uses.
+func (p *Postgres) RequeueClaimedDurableRun(ctx context.Context, runID, agentID string) (bool, error) {
+	return p.requeueClaimedRun(ctx, runID, agentID, true)
+}
+
+func (p *Postgres) requeueClaimedRun(ctx context.Context, runID, agentID string, durableOnly bool) (bool, error) {
 	tx, err := p.pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("requeue claimed run: %w", err)
@@ -1179,7 +1191,7 @@ func (p *Postgres) RequeueClaimedRun(ctx context.Context, runID, agentID string)
 	ct, err := tx.Exec(ctx, `
 		UPDATE runs SET status = 'Queued', claimed_by = NULL, claimed_at = NULL, updated_at = NOW(),
 		       durable = false, claim_epoch = claim_epoch + 1, takeover_after = NULL, takeover_group = NULL
-		WHERE id = $1 AND status = 'Running' AND claimed_by = $2`, runID, agentID)
+		WHERE id = $1 AND status = 'Running' AND claimed_by = $2 AND (durable OR NOT $3)`, runID, agentID, durableOnly)
 	if err != nil {
 		return false, fmt.Errorf("requeue claimed run: %w", err)
 	}
@@ -1192,6 +1204,11 @@ func (p *Postgres) RequeueClaimedRun(ctx context.Context, runID, agentID string)
 	// The keyed log offsets go too: a re-run of a step after the requeue
 	// writes the same stream keys, and stale offsets would drop its lines.
 	if _, err := tx.Exec(ctx, `DELETE FROM run_log_offsets WHERE run_id = $1`, runID); err != nil {
+		return false, fmt.Errorf("requeue claimed run: %w", err)
+	}
+	// The Pods bound to the run belong to the claim that was just undone: a
+	// re-claim reports its own, so none of them may keep access to the run.
+	if _, err := tx.Exec(ctx, `DELETE FROM run_pod_bindings WHERE run_id = $1`, runID); err != nil {
 		return false, fmt.Errorf("requeue claimed run: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -123,6 +124,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if err := shim.Install(args[1]); err != nil {
 			fmt.Fprintf(stderr, "[ucd-sh] install: %v\n", err)
 			return 1
+		}
+		// Create the steps directory next to the installed binary, owned by
+		// the installing (init container) user, so that no step's uid owns it.
+		// Best effort: a failure leaves the lazy creation by the first step.
+		if err := shim.PrepareStepsDir(filepath.Join(filepath.Dir(args[1]), "steps")); err != nil {
+			fmt.Fprintf(stderr, "[ucd-sh] install: preparing the steps directory: %v\n", err)
 		}
 		return 0
 
