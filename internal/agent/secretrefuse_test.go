@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -321,8 +323,96 @@ func TestRunPipeline_MatrixWithoutSecretUnchanged(t *testing.T) {
 func ptrStep(s api.ClaimStep) *api.ClaimStep { return &s }
 
 func TestMatrixVariants_JournalSecretStringsListsOnlyValues(t *testing.T) {
-	got := matrixVariants{{Key: "env=prod", Values: map[string]string{"env": "prod"}}}.JournalSecretStrings()
+	got := matrixVariants{{Key: "prod", Values: map[string]string{"env": "prod"}}}.JournalSecretStrings()
 	assert.Equal(t, []string{"prod"}, got)
+}
+
+// Secrets that the foreach split would break into fragments (whitespace,
+// comma) or that the "/" separator validation would reject and echo.
+var splitSecrets = map[string]string{
+	"space":      "correct horse battery staple",
+	"comma":      "a1,b2,c3",
+	"slash":      "ab/cd+ef/gh",
+	"multi-line": "line one has spaces\nline two, also",
+}
+
+func TestRunPipeline_RefusesSecretMatrixValueBeforeSplit(t *testing.T) {
+	for name, sec := range splitSecrets {
+		m := secrets.NewMasker([]string{sec})
+		data := dsl.TemplateData{
+			Secrets: map[string]string{"TOK": sec},
+			Steps:   map[string]dsl.StepData{"gen": {Outputs: map[string]any{"k": sec}}},
+		}
+		for _, expr := range []string{"{{ .Secrets.TOK }}", "{{ .Steps.gen.Outputs.k }}"} {
+			t.Run(name+" "+expr, func(t *testing.T) {
+				ran := false
+				err := runPipelineJ(context.Background(), nil, PhaseMain, []api.ClaimStage{{Step: ptrStep(matrixOver(expr))}},
+					func() dsl.TemplateData { return data }, 0, m, Sequential,
+					func(context.Context, api.ClaimStep) error { ran = true; return nil })
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), `matrix expansion for step "deploy": dimension "env" contains a secret value`)
+				assert.NotContains(t, err.Error(), sec)
+				assert.NotContains(t, err.Error(), "must not contain", "the separator error must not come first")
+				assert.False(t, ran)
+			})
+		}
+	}
+}
+
+// TestRunClaim_RefusesSecretMatrixInMainAndFinally runs the claim end to end:
+// the refusal is in the System log, the run fails, and neither the controller
+// requests nor the agent process log (slog) ever see the secret.
+func TestRunClaim_RefusesSecretMatrixInMainAndFinally(t *testing.T) {
+	const agentID = "refuse-matrix-agent"
+	for name, sec := range splitSecrets {
+		for _, phase := range []string{"main", "finally"} {
+			t.Run(name+"/"+phase, func(t *testing.T) {
+				var logBuf syncBuffer
+				old := slog.Default()
+				slog.SetDefault(slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+				t.Cleanup(func() { slog.SetDefault(old) })
+
+				rs, srv := newRecordingServer(t, agentID, map[string]string{"TOK": sec})
+				a := &Agent{ID: agentID, Client: NewClient(srv.URL, "tok")}
+				mx := matrixOver("{{ .Secrets.TOK }}")
+				claim := api.ClaimResponse{Native: true, RunID: "run-matrix", JobName: "refuse-job", SecretsNeeded: []string{"TOK"},
+					Stages: []api.ClaimStage{{Step: &api.ClaimStep{Index: 0, Name: "first", Run: "echo hi"}}}}
+				if phase == "main" {
+					mx.Index, mx.StageIndex = 1, 1
+					claim.Stages = append(claim.Stages, api.ClaimStage{Step: &mx})
+				} else {
+					mx.Index, mx.StageIndex = 1, 0
+					claim.Finally = []api.ClaimStage{{Step: &mx}}
+				}
+				a.executeRun(context.Background(), claim, t.TempDir())
+
+				assert.Equal(t, "Failed", rs.finishStatus())
+				assert.True(t, hasLine(rs.logLines(), `matrix expansion for step "deploy": dimension "env" contains a secret value`),
+					"run log must explain the refusal: %v", rs.logLines())
+				rs.assertNeverSent(t, sec)
+				assert.NotContains(t, logBuf.String(), sec, "the agent process log must not print the secret")
+				quoted := fmt.Sprintf("%q", sec)
+				assert.NotContains(t, logBuf.String(), quoted[1:len(quoted)-1], "nor its quoted form")
+			})
+		}
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 // TestRunClaim_RefusesSecretValues drives the non-durable host path end to end

@@ -316,7 +316,8 @@ All three of the following forms are masked:
 > Do not write commands that intentionally print secret values.
 
 **Limitation: only the exact value is matched.** The masker, and the checks that refuse a secret in a
-`call:` parameter, a `cache:` key or path, a `matrix`/`foreach` value or a step output, match the value
+`call:` parameter, a `cache:` key or path or a `matrix`/`foreach` value, and drop a secret from a step
+output (with a warning), match the value
 itself and the forms in the table above (for a multi-line value, also each line of at least four bytes).
 They do not recognise a *derived* form: a fragment (`{{ .Secrets.creds | cut ":" 2 }}`), the base64 of
 `user:password` (as in basic auth or a Docker `auth` field, which does not contain the base64 of either

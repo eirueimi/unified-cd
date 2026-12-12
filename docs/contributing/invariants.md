@@ -333,7 +333,9 @@ metrics; `audit_logs.resource` and the cache `.meta` object (`OriginalKey`); ste
 step outputs and metric labels. The agent therefore refuses one that contains a secret value of the run
 (`Masker.Detects`, exact forms) at the point of expansion, before it is logged, sent to the controller or
 used: `refuseSecret` in `internal/agent/secretrefuse.go`, called from `ExecuteCallStepKeyed`,
-`cacheRestore` and `expandStepJ`. This covers the host agent and the Kubernetes agent (they share the
+`cacheRestore` and `expandStepJ`. A matrix dimension is checked on its whole expanded expression before the
+foreach split and the `/` validation (`dsl.EvalMatrixChecked`), because splitting breaks a secret that holds
+whitespace or a comma into fragments the masker does not know, and the separator error echoes the value. This covers the host agent and the Kubernetes agent (they share the
 orchestrator), durable or not, and a call with or without an idempotency key. The step, or the `matrix`
 expansion, fails with an error that names the field (`call param "<name>"`, `cache key`, `cache path`,
 `cache restoreKeys`, the matrix dimension) and never the value. Refuse, do not mask: a masked key or

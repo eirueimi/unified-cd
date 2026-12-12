@@ -162,6 +162,7 @@ nav:
           - "Run Metadata Reserved Prefixes": operator-manual/migrations/2026-11-26-run-metadata-reserved-prefixes.md
           - "Internal Accounts": operator-manual/migrations/2026-11-27-internal-accounts.md
           - "Pod Templates Declared on the Controller": operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md
+          - "Secret Values Refused in call:, cache: and matrix": operator-manual/migrations/2026-12-12-refuse-secret-values.md
   - Reference:
       - CLI Reference: reference/cli.md
       - Configuration Reference: reference/configuration.md

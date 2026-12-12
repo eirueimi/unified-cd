@@ -430,7 +430,7 @@ hours:
   The message never prints the secret. To fix the job, take the secret out of the `cache:`
   `key:`/`path:` or the `matrix` source, for example key the cache on a lock-file hash, or on a
   non-secret `vars` or `params` value. See
-  [the troubleshooting entry](../troubleshooting/steps-and-execution.md#a-durable-run-fails-because-a-secret-would-be-stored-in-the-run-journal).
+  [the troubleshooting entry](../troubleshooting/steps-and-execution.md#a-step-is-refused-because-a-value-contains-a-secret-value).
 - One journal record may hold at most 64 KiB of JSON. A record that is larger (in practice a
   large `matrix` expansion, or the frozen list of failed steps of a very wide run) is refused by
   the controller with HTTP 400, and the run fails with a run-level log line

@@ -203,7 +203,7 @@ type matrixVariants []matrixVariant
 
 // JournalSecretStrings: the variant values are expanded from step outputs and
 // templates, so they are replayed as data and must not hold a secret. The key
-// is the values joined with the static dimension names, so it adds nothing.
+// is the values joined with "/" (no dimension names), so it adds nothing.
 func (m matrixVariants) JournalSecretStrings() []string {
 	var out []string
 	for _, v := range m {
@@ -221,7 +221,7 @@ func (m matrixVariants) JournalSecretStrings() []string {
 func expandStepJ(ctx context.Context, j *Journal, phase string, step api.ClaimStep,
 	getData func() dsl.TemplateData, maxCombos int, masker *secrets.Masker) ([]api.ClaimStep, error) {
 	if step.Matrix == nil || !j.Enabled() {
-		expanded, err := ExpandMatrixStep(step, getData(), maxCombos)
+		expanded, err := ExpandMatrixStep(step, getData(), maxCombos, masker)
 		if err != nil {
 			return nil, err
 		}
@@ -232,7 +232,7 @@ func expandStepJ(ctx context.Context, j *Journal, phase string, step api.ClaimSt
 	}
 	key := fmt.Sprintf("%s/s%d/matrix", phase, step.Index)
 	if _, recorded := j.Lookup(key); !recorded {
-		expanded, err := ExpandMatrixStep(step, getData(), maxCombos)
+		expanded, err := ExpandMatrixStep(step, getData(), maxCombos, masker)
 		if err != nil {
 			return nil, err
 		}

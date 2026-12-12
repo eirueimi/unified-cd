@@ -54,17 +54,28 @@ storage; a matrix value becomes part of the step's name and variant in reports, 
 The agent refuses them rather than masking them, because a masked key or parameter would mean something else.
 
 Detection matches the secret's exact value and a few encodings (see [Automatic Log
-Masking](../user-guide/secrets.md#automatic-log-masking)), so a short secret can cause a refusal that looks
-unrelated: with a secret whose value is `42`, the key `node-v42` is refused. A value derived from a secret
-in another form (for example the base64 of `user:password`) is not detected.
+Masking](../user-guide/secrets.md#automatic-log-masking)), so a refusal can look unrelated to the secret:
+
+- A short secret matches any value that contains the same characters: with a secret whose value is `42`,
+  the key `node-v42` is refused.
+- A key derived from a hash or other generated text, such as `go-{{ hashFile "go.sum" }}`, is refused at
+  random when the generated text happens to contain a short secret (a 64-character hex hash contains a given
+  two-character secret about one time in five). It then passes or fails as the file changes; renaming the key
+  does not help.
+- A secret whose value also appears in non-secret configuration (a `vars` or `params` value, or a literal in
+  the job) is refused wherever that configuration is used in one of these fields, whatever its length.
+- For a multi-line secret, each line of at least four bytes counts as the secret.
+
+A value derived from a secret in another form (for example the base64 of `user:password`) is not detected.
 
 **Fix**
 
 Take the secret out of the field. Key the cache on something that is not secret, such as a lock-file hash, a
 `vars` value or a `params` value; drive a `matrix` from non-secret values. To give a child job a credential,
 pass the secret's *name* as the parameter and let the child job read it as a secret. If the refusal comes
-from a short secret matching part of an unrelated value, do not reference that secret in this job, or rename
-the key or parameter value so it does not contain the secret's characters.
+from a short secret matching part of an unrelated value or from a generated key, stop referencing that secret
+in this job (renaming a hash-derived key does not help); for a typed key or parameter, change it so it does
+not contain the secret's characters.
 
 ## A durable run fails because a secret would be stored in the run journal
 

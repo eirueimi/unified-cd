@@ -57,6 +57,12 @@ func TestDurableSecretGuard_CacheKeyWithSecretFailsRun(t *testing.T) {
 
 	assertSecretRefusal(t, h, secret, `step "build": cache key contains a secret value`)
 	assert.Empty(t, b.cacheSaveKeys(), "no cache save is registered")
+	// The refused step IS recorded (JournalDo stores a failed result row), but
+	// only with the masked refusal text: the row exists and holds no value.
+	row, stored := h.entry("main/s0/cache-restore#r")
+	require.True(t, stored, "a failed result row is recorded")
+	assert.Contains(t, string(row), "cache key contains a secret value")
+	assert.NotContains(t, string(row), secret)
 }
 
 func TestDurableSecretGuard_CachePathWithSecretFailsRun(t *testing.T) {

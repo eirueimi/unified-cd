@@ -2113,13 +2113,14 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 
 	mainRunner := makeStepRunner(PhaseMain, statusView, true, &anyStepFailed, true, nil)
 	dagErr := runPipelineJ(runCtx, j, PhaseMain, c.Stages, getData, c.MatrixMaxCombinations, masker, b.ConcurrencyMode(), mainRunner)
-	reportRefusal(ctx, client, agentID, c.RunID, nil, masker, dagErr)
 
 	// A stopped journal means another agent owns the run (or this agent leaves
-	// it for takeover): no drains, no finally:, no FinishRun, no teardown.
+	// it for takeover): no drains, no finally:, no FinishRun, no teardown, and
+	// no refusal line either (the successor writes it).
 	if j.Stopped() {
 		return
 	}
+	reportRefusal(ctx, client, agentID, c.RunID, nil, masker, dagErr)
 	if isJournalFault(dagErr) {
 		failForJournal(dagErr)
 	}
