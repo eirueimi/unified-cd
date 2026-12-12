@@ -75,9 +75,11 @@ the controller (`FinishRun`/`SetRunOutputs`), which retries until it lands. It
 runs no job code; it stops at once on any 4xx (a run the controller already
 reaped or deleted); and if the agent gave up on a persistent 5xx the run would
 stay `Running` at the controller forever, because the stuck-run reaper keys on
-**agent** liveness and an agent that gave up is still heartbeating. In a full
-controller outage the agent's own heartbeats fail too, so it goes stale and the
-reaper does take over.
+**agent** liveness and an agent that gave up is still heartbeating. During a full
+controller outage no reaper runs, and a restarted controller waits out the
+staleness window (90 s) before judging liveness, so an agent that is merely cut
+off is not reaped for the outage itself; the reaper takes over only from an
+agent that stays silent past that window once a controller is back.
 
 **Why it did not have one.** `finally:` deliberately ignores run cancellation;
 that is the entire reason it exists. The mechanism for that

@@ -24,7 +24,7 @@ has nothing to surface it** except the metrics and log lines it emits itself.
 | `RunAppSourceReconciler` | `appsource_reconciler.go` | 30s | yes |
 
 `RunStuckRunReaper` and `RunQueuedRunReaper` wait `staleAfter` (90s) after
-the process starts before their first sweep, so a controller restarted after a
+the process starts, then sweep once immediately and every interval after, so a controller restarted after a
 full outage does not judge agent liveness from `last_seen_at` values that
 froze while no controller was reachable. `RunStuckRunReaper` also runs the
 `takeoverTimeout` check on that delayed schedule.

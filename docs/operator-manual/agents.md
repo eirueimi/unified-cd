@@ -1145,8 +1145,11 @@ deliberate: it runs no job code, it stops immediately on any 4xx (a run the
 controller has already reaped or deleted), and if the agent gave up on a
 persistent 5xx the run would stay `Running` at the controller forever — the
 stuck-run reaper keys on **agent** liveness, and an agent that gave up is still
-heartbeating. During a full controller outage the agent's own heartbeats fail
-too, so it goes stale and the reaper does take over.
+heartbeating. During a full controller outage no reaper runs, and a restarted
+controller does not judge agent liveness until it has been up for the
+staleness window (90 s), so an agent that is merely cut off is not reaped
+for the outage itself; the reaper takes over only from an agent that stays
+silent past that window once a controller is back.
 
 ### What you see when a phase is truncated
 
