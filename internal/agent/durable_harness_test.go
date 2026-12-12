@@ -596,12 +596,41 @@ type durableExecs struct {
 	starts  map[string]int // real starts: first non-attach call per exec key, or every call of a "name/matrixKey" label
 	resumes map[string]int // non-attach calls for an exec key that was already started
 	attachs map[string]int // AttachOnly calls
+	calls   []execCall     // every call that carried a StepExec, in order, with the raw (nonce-carrying) key
 
 	// Sidecar effects, shared like the pod state.
 	cacheRestores []string // keys CacheRestore was called with
 	cacheSaves    []string // keys CacheSave was called with
 	uploads       int      // UploadArtifact calls (including cut-off ones)
 	uploadsDone   int      // UploadArtifact calls that returned nil
+}
+
+// execCall is one backend call that carried a StepExec.
+type execCall struct {
+	Key            string
+	Resume, Attach bool
+}
+
+// baseExecKey drops the per-attempt nonce from an exec key, so the ledger
+// counts one execution under one key however many agents reach it.
+func baseExecKey(k string) string {
+	if ExecKeyHasNonce(k) {
+		return k[:32]
+	}
+	return k
+}
+
+// callsOf returns the recorded calls whose exec key belongs to base (an ExecKey).
+func (e *durableExecs) callsOf(base string) []execCall {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []execCall
+	for _, c := range e.calls {
+		if baseExecKey(c.Key) == base {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // fakeDurableBackend is a scripted ExecBackend that honours StepExec: an
@@ -693,7 +722,10 @@ func (b *fakeDurableBackend) RunDefault(ctx context.Context, step api.ClaimStep,
 	var offset int64
 	attach := false
 	if se, ok := StepExecFrom(ctx); ok {
-		startKey, offset, attach = se.Key, se.Offsets.Stdout, se.AttachOnly
+		startKey, offset, attach = baseExecKey(se.Key), se.Offsets.Stdout, se.AttachOnly
+		b.execs.mu.Lock()
+		b.execs.calls = append(b.execs.calls, execCall{Key: se.Key, Resume: se.Resume, Attach: se.AttachOnly})
+		b.execs.mu.Unlock()
 	}
 	if attach {
 		offset = 0 // an attach reads the whole output file
@@ -760,7 +792,10 @@ func (b *fakeDurableBackend) RunPostHook(ctx context.Context, _ ScopeHandle, _, 
 	var offset int64
 	attach := false
 	if se, ok := StepExecFrom(ctx); ok {
-		startKey, offset, attach = se.Key, se.Offsets.Stdout, se.AttachOnly
+		startKey, offset, attach = baseExecKey(se.Key), se.Offsets.Stdout, se.AttachOnly
+		b.execs.mu.Lock()
+		b.execs.calls = append(b.execs.calls, execCall{Key: se.Key, Resume: se.Resume, Attach: se.AttachOnly})
+		b.execs.mu.Unlock()
 	}
 	if attach {
 		offset = 0

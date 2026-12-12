@@ -211,24 +211,48 @@ func runDetached(ctx context.Context, ex detachedExecer, podName, container stri
 		tm: tm,
 	}
 
-	start := []string{ucdShimPath, "exec-detached", "--dir", r.dir}
-	if se.AttachOnly {
-		start = append(start, "--attach-only")
-	}
-	start = append(start, "--")
-	start = append(start, argv...)
-	var startErr bytes.Buffer
-	code, err := ex.execArgv(ctx, podName, container, start, io.Discard, &startErr)
-	switch {
-	case err != nil:
-		if ctx.Err() != nil {
-			return r.stop(ctx)
+	// A new execution is started with a plain "exec-detached", which refuses a
+	// step directory that already exists (the name is an unguessable per-attempt
+	// nonce, so an existing directory was planted, not left by a previous
+	// agent). An execution a previous agent may have started (se.Resume: the key
+	// came back from the journal) is attached to first, and only started when
+	// its directory is absent. Both use the --attach-only flag of every shim
+	// version, so a pod whose shim predates nonces still works, including for an
+	// intent journaled under a plain (nonce-less) key.
+	attach := se.AttachOnly || se.Resume
+	startStep := func(attachOnly bool) (int, error) {
+		start := []string{ucdShimPath, "exec-detached", "--dir", r.dir}
+		if attachOnly {
+			start = append(start, "--attach-only")
 		}
-		return -1, fmt.Errorf("start detached step: %w", err)
+		start = append(start, "--")
+		start = append(start, argv...)
+		var startErr bytes.Buffer
+		code, err := ex.execArgv(ctx, podName, container, start, io.Discard, &startErr)
+		switch {
+		case err != nil:
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			return -1, fmt.Errorf("start detached step: %w", err)
+		case code == 3:
+			return 3, nil
+		case code != 0:
+			return -1, fmt.Errorf("start detached step: ucd-sh exec-detached exited %d: %s", code, strings.TrimSpace(startErr.String()))
+		}
+		return 0, nil
+	}
+	code, err := startStep(attach)
+	if err == nil && code == 3 && se.Resume && !se.AttachOnly {
+		code, err = startStep(false) // nothing was started yet: start it now
+	}
+	switch {
+	case err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		return r.stop(ctx)
+	case err != nil:
+		return -1, err
 	case code == 3:
 		return -1, agentlib.ErrStepDirMissing
-	case code != 0:
-		return -1, fmt.Errorf("start detached step: ucd-sh exec-detached exited %d: %s", code, strings.TrimSpace(startErr.String()))
 	}
 
 	if err := r.waitStarted(ctx); err != nil {

@@ -1353,3 +1353,42 @@ func TestDurable_StoppedDuringIfSendsNoReport(t *testing.T) {
 		})
 	}
 }
+
+// The step's exec key carries a fresh random nonce. It is journaled with the
+// attempt's intent before the step is started, and the agent that takes the
+// run over resumes the same execution under the same key.
+func TestDurable_ExecKeyNonceJournaledBeforeStartAndReusedOnTakeover(t *testing.T) {
+	h := newDurableHarness(t)
+	c := h.begin(simpleDurableClaim("run-nonce",
+		api.ClaimStep{Name: "one", Run: "stream"}))
+
+	first := newFakeDurableBackend().shipLogsTo(h)
+	first.scripts["one"] = durableScript{Lines: 100, HangAfter: 50}
+	var journaledAtStart string
+	first.onRun = func(_ context.Context, _ api.ClaimStep) {
+		if p, ok := h.entry("main/s0/a1"); ok {
+			var row struct {
+				Intent attemptIntent `json:"intent"`
+			}
+			_ = json.Unmarshal(p, &row)
+			journaledAtStart = row.Intent.ExecKey
+		}
+	}
+	h.runUntil(c, first, func(e durableEvent) bool { return e.Kind == "log" && e.StepIndex == 0 && e.Line == "l030" })
+
+	require.NotEmpty(t, journaledAtStart, "the intent must be journaled before the step is started")
+	require.True(t, ExecKeyHasNonce(journaledAtStart), "a new attempt gets a nonce-carrying key: %q", journaledAtStart)
+	require.Equal(t, ExecKey("run-nonce", "main/s0/a1"), journaledAtStart[:32])
+	calls := first.execs.callsOf(ExecKey("run-nonce", "main/s0/a1"))
+	require.Len(t, calls, 1)
+	assert.Equal(t, execCall{Key: journaledAtStart}, calls[0], "a new start is neither a resume nor an attach")
+
+	h.takeover()
+	second := first.nextAgent().shipLogsTo(h)
+	second.scripts["one"] = durableScript{Lines: 100}
+	h.resume(c, second)
+
+	calls = second.execs.callsOf(ExecKey("run-nonce", "main/s0/a1"))
+	require.Len(t, calls, 2)
+	assert.Equal(t, execCall{Key: journaledAtStart, Resume: true}, calls[1], "the successor resumes the journaled execution")
+}

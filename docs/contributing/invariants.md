@@ -316,9 +316,16 @@ run whose `durable` flag is set; read it from the database.
 
 ### A durable step command starts once per exec key
 
-`ucd-sh exec-detached` creates `/.ucd/steps/<execKey>` and launches the command only if that
-directory did not exist. The exec key is derived from the journaled run, step, variant and
-attempt, so a retry of the start (after a lost stream, or by a takeover agent) is a no-op.
+`ucd-sh exec-detached` creates `/.ucd/steps/<execKey>` with `mkdir` and launches the command only
+if it created the directory; a directory that already exists is an error, not "already started".
+The exec key is the hash of the run, step, variant and attempt followed by a random 128-bit nonce
+the agent draws for each new attempt. The agent journals the key with the attempt's intent
+**before** it starts the step, so a takeover agent re-attaches to the same directory (it runs
+`exec-detached --attach-only` first and starts the step only if the directory is absent). The
+nonce keeps any other process in the Pod from creating a later step's directory ahead of time and
+forging its `exit` file. An intent journaled before nonces existed holds the plain hash; it is
+only ever re-attached to, never used for a new start. The shim also refuses a symlink at
+`/.ucd/steps` or at a step directory and never chmods through one.
 
 *What this rules out:* starting the command a second time to "recover" a start whose outcome is
 unknown. If the directory exists but the command was never launched, the attempt fails with

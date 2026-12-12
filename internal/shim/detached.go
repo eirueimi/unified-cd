@@ -21,6 +21,15 @@ const StepsDir = "/.ucd/steps"
 // required to (attach-only start, follow).
 var ErrStepDirMissing = errors.New("step directory missing")
 
+// ErrStepDirExists reports that a start found its step directory already
+// there. The agent picks an unpredictable name per attempt, so a directory
+// that exists was not created by this start's caller and is never trusted.
+var ErrStepDirExists = errors.New("step directory already exists")
+
+// ErrStepDirInvalid reports a step directory, or the steps directory above it,
+// that is not a real directory (for example a symlink).
+var ErrStepDirInvalid = errors.New("step directory is not a real directory")
+
 // ErrSupervisorDied reports that the supervisor process is gone without having
 // recorded an exit (for example it was OOM-killed).
 var ErrSupervisorDied = errors.New("supervisor died without recording an exit")

@@ -427,3 +427,65 @@ func TestRunDetached_PodGoneReturnsAtOnce(t *testing.T) {
 		t.Fatalf("follows=%d naps=%v", n, c.nap)
 	}
 }
+
+func startFlags(f *detachedFake) []string {
+	var out []string
+	for _, a := range f.argvsOf("exec-detached") {
+		if strings.Contains(strings.Join(a, " "), "--attach-only") {
+			out = append(out, "attach-only")
+		} else {
+			out = append(out, "start")
+		}
+	}
+	return out
+}
+
+// A resumed execution whose directory exists is only attached to, never
+// started again.
+func TestRunDetached_ResumeAttachesToExistingDir(t *testing.T) {
+	f := &detachedFake{}
+	se := agentlib.StepExec{Key: "k-0123", Resume: true}
+	if _, err := runDetached(context.Background(), f, "pod", "job", se, []string{"x"}, io.Discard, io.Discard, fastTimings); err != nil {
+		t.Fatal(err)
+	}
+	if got := startFlags(f); strings.Join(got, ",") != "attach-only" {
+		t.Fatalf("exec-detached calls = %v, want only attach-only", got)
+	}
+}
+
+// A resumed execution whose directory is absent (the previous agent was lost
+// before it created it) is started, under the same key.
+func TestRunDetached_ResumeStartsWhenDirAbsent(t *testing.T) {
+	f := &detachedFake{}
+	f.start = func(argv []string, _, stderr io.Writer) (int, error) {
+		if strings.Contains(strings.Join(argv, " "), "--attach-only") {
+			io.WriteString(stderr, "[ucd-sh] exec-detached: step directory missing\n")
+			return 3, nil
+		}
+		return 0, nil
+	}
+	se := agentlib.StepExec{Key: "k-0123", Resume: true}
+	if _, err := runDetached(context.Background(), f, "pod", "job", se, []string{"x"}, io.Discard, io.Discard, fastTimings); err != nil {
+		t.Fatal(err)
+	}
+	if got := startFlags(f); strings.Join(got, ",") != "attach-only,start" {
+		t.Fatalf("exec-detached calls = %v, want attach-only then start", got)
+	}
+}
+
+// A new execution is started with a plain exec-detached, which fails when the
+// directory is already there; the agent does not turn that into an attach.
+func TestRunDetached_NewStartDoesNotAttachAndFailsOnExistingDir(t *testing.T) {
+	f := &detachedFake{}
+	f.start = func(_ []string, _, stderr io.Writer) (int, error) {
+		io.WriteString(stderr, "[ucd-sh] exec-detached: step directory already exists\n")
+		return 1, nil
+	}
+	_, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: "k-0123"}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := startFlags(f); strings.Join(got, ",") != "start" {
+		t.Fatalf("exec-detached calls = %v, want a single plain start", got)
+	}
+}

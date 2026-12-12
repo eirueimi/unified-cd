@@ -82,7 +82,10 @@ type stepStartRec struct {
 }
 
 // attemptIntent is the intent of the journal key "<StepKey>/a<n>": the exec key
-// of the attempt's execution and, for a retry: step with timeoutMinutes, the
+// of the attempt's execution (a fresh random one, see NewExecKey, journaled
+// before the step starts so a taking-over agent re-attaches to the same
+// execution; an intent journaled before nonces existed holds the plain ExecKey)
+// and, for a retry: step with timeoutMinutes, the
 // attempt's absolute deadline.
 type attemptIntent struct {
 	ExecKey   string     `json:"execKey"`
@@ -1546,7 +1549,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 						}
 					}
 					attemptKey := stepKey + "/a" + strconv.Itoa(try)
-					lastExecKey, lastInvoke, lastExtraEnv = ExecKey(c.RunID, attemptKey), invoke, extraEnv
+					lastExecKey, lastInvoke, lastExtraEnv = NewExecKey(c.RunID, attemptKey), invoke, extraEnv
 
 					intent := attemptIntent{ExecKey: lastExecKey, StartedAt: now().UTC()}
 					// Per-attempt timeout (retry steps only; non-retry steps use
@@ -1582,7 +1585,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 							}
 							execCtx := attemptCtx
 							if j.Enabled() {
-								execCtx = WithStepExec(attemptCtx, StepExec{Key: in.ExecKey, Offsets: j.LogOffsets(in.ExecKey), Detach: j.Stopped})
+								execCtx = WithStepExec(attemptCtx, StepExec{Key: in.ExecKey, Offsets: j.LogOffsets(in.ExecKey), Resume: prior != nil, Detach: j.Stopped})
 							}
 
 							shippedStdout, shippedStderr, finishLogs := b.StepLogWriters(execCtx, step.Index)
@@ -2071,7 +2074,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 				// The hook runs like a step attempt: an intent carrying its exec
 				// key, resumed (not started again) by a successor that finds the
 				// intent without a result.
-				intent := attemptIntent{ExecKey: ExecKey(c.RunID, hookKey), StartedAt: now().UTC()}
+				intent := attemptIntent{ExecKey: NewExecKey(c.RunID, hookKey), StartedAt: now().UTC()}
 				_, _, derr := JournalDo(hookCtx, j, hookKey, "hook", ReplayResume, intent,
 					func(ctx context.Context, prior json.RawMessage) (hookRec, error) {
 						in := intent
@@ -2083,7 +2086,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 						}
 						execCtx := ctx
 						if j.Enabled() {
-							execCtx = WithStepExec(ctx, StepExec{Key: in.ExecKey, Offsets: j.LogOffsets(in.ExecKey), Detach: j.Stopped})
+							execCtx = WithStepExec(ctx, StepExec{Key: in.ExecKey, Offsets: j.LogOffsets(in.ExecKey), Resume: prior != nil, Detach: j.Stopped})
 						}
 						postStdout, postStderr, finishPostLogs := b.StepLogWriters(execCtx, entry.stepIndex)
 						runErr := b.RunPostHook(execCtx, entry.scope, entry.container, cmd, entry.shell, extraEnv, postStdout, postStderr)

@@ -63,8 +63,13 @@ func TestExecDetached_StartsOnceAndRecordsExit(t *testing.T) {
 		t.Fatalf("stderr = %q", got)
 	}
 
-	if err := ExecDetached(dir, false, []string{"sh", "-c", script}); err != nil {
-		t.Fatalf("second ExecDetached: %v", err)
+	// A new start never adopts a directory that is already there; only the
+	// explicit attach path treats it as "already started".
+	if err := ExecDetached(dir, false, []string{"sh", "-c", script}); !errors.Is(err, ErrStepDirExists) {
+		t.Fatalf("second start err = %v, want ErrStepDirExists", err)
+	}
+	if err := ExecDetached(dir, true, []string{"sh", "-c", script}); err != nil {
+		t.Fatalf("attach-only ExecDetached: %v", err)
 	}
 	time.Sleep(200 * time.Millisecond)
 	if n := strings.Count(readFile(t, counter), "\n"); n != 1 {
@@ -342,5 +347,74 @@ func TestSupervisorKilled_StatusAndFollowReportDied(t *testing.T) {
 	// The orphaned command is still killable through its recorded group.
 	if err := Signal(dir, syscall.SIGKILL); err != nil {
 		t.Fatalf("Signal on died step: %v", err)
+	}
+}
+
+// A directory planted before the start (a forged "already finished" step) is
+// refused, not adopted, and its contents are left alone.
+func TestExecDetached_PreexistingDirRefusedOnNewStart(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "steps", "k1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "exit"), []byte("0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, "ran")
+	err := ExecDetached(dir, false, []string{"sh", "-c", "touch " + marker})
+	if !errors.Is(err, ErrStepDirExists) {
+		t.Fatalf("err = %v, want ErrStepDirExists", err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if _, serr := os.Stat(marker); serr == nil {
+		t.Fatal("the command ran although the directory pre-existed")
+	}
+}
+
+// A symlink at the steps directory is refused and never chmodded through.
+func TestExecDetached_SymlinkedStepsDirRefused(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	steps := filepath.Join(root, "steps")
+	if err := os.Symlink(target, steps); err != nil {
+		t.Fatal(err)
+	}
+	err := ExecDetached(filepath.Join(steps, "k1"), false, []string{"true"})
+	if !errors.Is(err, ErrStepDirInvalid) {
+		t.Fatalf("err = %v, want ErrStepDirInvalid", err)
+	}
+	fi, serr := os.Stat(target)
+	if serr != nil {
+		t.Fatal(serr)
+	}
+	if fi.Mode().Perm() != 0o755 || fi.Mode()&os.ModeSticky != 0 {
+		t.Fatalf("symlink target mode changed to %v", fi.Mode())
+	}
+	entries, _ := os.ReadDir(target)
+	if len(entries) != 0 {
+		t.Fatalf("a step directory was created through the symlink: %v", entries)
+	}
+}
+
+// attach-only does not follow a symlink standing in for a step directory.
+func TestExecDetached_AttachOnlyRefusesSymlink(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "steps", "k1")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecDetached(dir, true, []string{"true"}); !errors.Is(err, ErrStepDirInvalid) {
+		t.Fatalf("err = %v, want ErrStepDirInvalid", err)
 	}
 }

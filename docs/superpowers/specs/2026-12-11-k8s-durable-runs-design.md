@@ -199,9 +199,16 @@ starting a new process.
   `ucd-sh exec-detached --dir /.ucd/steps/<execKey> -- <argv>`, which starts the
   command in its own session, appends stdout and stderr to files in that
   directory, writes the exit code atomically when the command ends, and returns
-  immediately. The exec key comes from the journal (run, step, variant,
-  attempt), so a retry or a takeover never starts the same attempt twice: if
-  the directory exists, the start is a no-op.
+  immediately. The exec key is a hash of the run, step, variant and attempt
+  plus a random 128-bit nonce drawn per attempt; the agent journals it with the
+  attempt's intent before the start, so a takeover re-attaches to the same
+  directory and never starts the same attempt twice. A new start creates the
+  directory with `mkdir` and fails if it exists (the name is unguessable, so an
+  existing directory was planted); a takeover first runs `exec-detached
+  --attach-only` and starts the step only if the directory is absent. The shim
+  also refuses a symlink at `/.ucd/steps` and never chmods through one. An
+  intent journaled before nonces existed holds the plain hash and is only ever
+  re-attached to.
 - The agent follows output with a streaming exec of `ucd-sh follow --dir ...
   --from <offsets>`, which streams new bytes of both files and ends after the
   exit code appears. A dropped stream is resumed from the last committed
@@ -337,7 +344,8 @@ controller's accepted offsets. Sidecar log pumps resume from a journaled
 - **Volume locks.** PVC locks held under the run ID are released and re-taken
   by the new owner on takeover.
 - **Step directories.** `/.ucd/steps` is created world-writable with the sticky
-  bit so each step can create its own 0700 directory.
+  bit so each step can create its own 0700 directory, named with a per-attempt
+  random nonce (see section 5). It must be a real directory, not a symlink.
 - **Agent identity in templates.** After a takeover, `.Agent` and
   `UNIFIED_AGENT_*` name the new agent for the steps that run afterwards.
 

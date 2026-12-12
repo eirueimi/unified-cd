@@ -1018,9 +1018,14 @@ Every Pod this agent builds — job Pods, scope Pods (from a `uses:`-level
   before any user init container (or any regular container) that might also
   need it.
 - Step directories: every step command runs detached and writes its raw stdout, stderr and exit
-  code under `/.ucd/steps/<execKey>/`. `/.ucd/steps` is created world-writable with the sticky
+  code under `/.ucd/steps/<execKey>/`. The key ends in a random per-attempt nonce that the agent
+  journals before it starts the step, so no process in the Pod can predict (and pre-create) the
+  directory of a later step. `/.ucd/steps` is created world-writable with the sticky
   bit so a step running as any user can create its own directory, which is mode `0700` (other
-  users in the Pod cannot read it). The files hold the **raw, unmasked** output (masking happens in
+  users in the Pod cannot read it). The shim refuses to start a step whose directory already
+  exists, and refuses a symlink at `/.ucd/steps`. All containers of a claim Pod still share one
+  trust domain: a process running as the same user (or root) in a container of the Pod can read
+  and alter the files of the step that is running. The files hold the **raw, unmasked** output (masking happens in
   the agent before logs are sent) and live on the Pod's `ucd-tools` `emptyDir` until the run ends.
   A per-run Pod is deleted at the end of the run and takes them with it. A pooled Pod
   (`podTemplate.reuse`) outlives the run, so the agent removes everything under `/.ucd/steps`
