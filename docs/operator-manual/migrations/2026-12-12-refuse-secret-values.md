@@ -26,6 +26,15 @@ spec.steps[1] (deps): cache.key must not reference {{ .Secrets.* }}: its expande
 The same wording applies to `cache.path`, `cache.restoreKeys[<n>]`, `foreach.in` and `matrix.<dimension>`.
 An already-stored job that does this fails its runs at claim time with the same message.
 
+For example, this step is rejected when the job is applied:
+
+```yaml
+  - name: deps
+    cache:
+      key: "deps-{{ .Secrets.CACHE_SALT }}"   # rejected at apply (kind 1)
+      path: node_modules
+```
+
 **2. A step output that holds a secret, used in a `call:` parameter, a cache field or a matrix source.**
 This cannot be seen when the job is applied; the agent refuses the expanded value when the step runs:
 
@@ -45,10 +54,6 @@ steps:
   - name: deps
     cache:
       key: "deps-{{ .Steps.tok.Outputs.t }}"  # refused at run time (kind 2)
-      path: node_modules
-  - name: deps2
-    cache:
-      key: "deps-{{ .Secrets.CACHE_SALT }}"   # rejected at apply (kind 1)
       path: node_modules
 ```
 
