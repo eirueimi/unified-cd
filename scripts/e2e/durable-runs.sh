@@ -11,6 +11,9 @@
 #   UCD_TOKEN_FILE  file holding an admin PAT (required)
 #   JOB_NS          namespace the job pods run in (default: ci)
 #   TIMEOUT_FINISH  seconds to wait for every run to finish (default: 900)
+#   DIAG_DIR        directory that keeps the killed agent pods' logs after the
+#                   script exits (default: a temporary directory, removed on
+#                   exit; the logs are printed on failure either way)
 #
 # Needs bash 4+ (associative arrays), curl, kubectl, node. Every network call is time-bounded. Exits
 # non-zero after printing "scenario <letter>: <what failed>" for each failure.
@@ -25,12 +28,16 @@ BASE="http://127.0.0.1:$PORT"
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 JOBS="$ROOT/test/k8s-durable/jobs"
 WORK=$(mktemp -d)
+DIAG_DIR=${DIAG_DIR:-$WORK/diag}
+mkdir -p "$DIAG_DIR"
 PF_PID=""
+LOG_PIDS=()
 NODE_LABELLED=""
 FAILED=()
 
 cleanup() {
   [ -n "$PF_PID" ] && kill "$PF_PID" 2>/dev/null || true
+  for p in "${LOG_PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
   if [ -n "$NODE_LABELLED" ]; then
     kc label node "$NODE_LABELLED" ucd-e2e/release- --overwrite >/dev/null 2>&1 || true
   fi
@@ -118,6 +125,13 @@ dump_state() {
   kc -n "$NS" get pods -o wide || true
   kc -n "$JOB_NS" get pods -o wide || true
   kc -n "$NS" logs deployment/unified-cd-controller --tail=80 || true
+  # The killed agent pods cannot be asked for their logs any more (a
+  # force-deleted pod has no --previous): print what was streamed from them.
+  for f in "$DIAG_DIR"/agent-*.log; do
+    [ -f "$f" ] || continue
+    echo "== killed agent pod log $(basename "$f") (last 300 lines; full file in DIAG_DIR)"
+    tail -n 300 "$f"
+  done
 }
 
 declare -A RUN
@@ -264,6 +278,15 @@ HOLD_FILE="$WORK/h-queued"
 SAMPLER_PID=$!
 trap 'kill $SAMPLER_PID 2>/dev/null || true; cleanup' EXIT
 
+# Stream each owner's log from now until its process dies, so a failure can be
+# traced to what the killed agent did in its last seconds (a force-deleted pod
+# leaves nothing for `kubectl logs --previous`).
+for pod in $AGENT_PODS; do
+  kubectl -n "$NS" logs -f "$pod" --timestamps >"$DIAG_DIR/agent-$pod.log" 2>&1 &
+  LOG_PIDS+=("$!")
+done
+sleep 1
+
 KILLED_AT=$(date +%s)
 for pod in $AGENT_PODS; do
   echo "== force-deleting pod $pod"
@@ -272,11 +295,27 @@ done
 
 # ---- 3. release the node label; approve (g) after the takeover ---------------
 
+# The old owner must be gone and a different agent must hold (g) under a newer
+# claim epoch before the approval is posted: the scenario is "approve on the
+# agent that took over". (claimEpoch >= 1 alone is already true for the first
+# claim, which would post the approval while the killed agent may still run.)
+echo "== wait for the killed agent pods to be gone"
+for pod in $AGENT_PODS; do
+  kubectl -n "$NS" wait --for=delete "pod/$pod" --timeout=120s >/dev/null 2>&1 \
+    || die g "agent pod $pod still exists 2 minutes after the force delete"
+done
 echo "== wait for the takeover of (g), then approve it"
 taken=""
 for i in $(seq 1 200); do
   r=$(apic GET "/api/v1/runs/${RUN[g]}")
-  if [ -n "$r" ] && [ "$(printf '%s' "$r" | js '(d.claimEpoch||0)>=1 && d.claimedBy!=="" && d.claimedBy!==undefined')" = true ]; then taken=1; break; fi
+  if [ -n "$r" ] && [ "$(printf '%s' "$r" | BEFORE_EPOCH="${EPOCH_BEFORE[g]}" BEFORE_OWNER="${OWNER_BEFORE[g]}" \
+      js '(d.claimEpoch||0)>Number(process.env.BEFORE_EPOCH) && !!d.claimedBy && d.claimedBy!==process.env.BEFORE_OWNER')" = true ]; then
+    taken=1; break
+  fi
+  # A run that ended before the approval was posted cannot be taken over.
+  case "$(printf '%s' "$r" | js 'd.status' 2>/dev/null)" in
+    Succeeded|Failed|Cancelled) die g "run ended as '$(printf '%s' "$r" | js 'd.status')' before it was taken over (claimedBy=$(printf '%s' "$r" | js 'd.claimedBy||""') epoch=$(printf '%s' "$r" | js 'd.claimEpoch||0'))" ;;
+  esac
   sleep 3
 done
 [ -n "$taken" ] || die g "run was not taken over within 10 minutes of the kill"
@@ -311,14 +350,17 @@ CUR=final
 for l in $LETTERS; do
   CUR=$l
   id=${RUN[$l]}
-  st=$(run_status "$id")
-  if [ "$st" != Succeeded ]; then
-    fail "$l" "run $id ended as '$st', expected Succeeded"
-    continue
-  fi
+  # Logs and steps first, so the per-scenario counts below stay valid (and
+  # say what happened) when the run did not succeed.
   steps="$WORK/steps-$l.json"
   api GET "/api/v1/runs/$id/steps" >"$steps"
   logs "$id" "$WORK/final-$l.log"
+  st=$(run_status "$id")
+  if [ "$st" != Succeeded ]; then
+    fail "$l" "run $id ended as '$st', expected Succeeded; steps: $(js 'd.filter(s=>s.kind!=="sidecar").map(s=>s.name+"="+s.status).join(",")' <"$steps")"
+    grep -E 'unified-cd: |failed to execute' "$WORK/final-$l.log" | head -5 | sed "s/^/   $l log: /" || true
+    continue
+  fi
 
   # Every step exactly once: no (index, variant) pair is reported twice, and no
   # step is left unfinished.

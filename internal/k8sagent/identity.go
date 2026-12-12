@@ -17,9 +17,12 @@ import (
 // a little before the kubelet stops the process. An Unauthorized reply
 // therefore means the agent itself is going away, not that a run misbehaved.
 //
-// A failed exec upgrade (SPDY or websocket) reports the 401 as text inside an
-// httpstream.UpgradeFailureError rather than as a StatusError, so that shape
-// is matched by its message.
+// A failed exec upgrade does not report the 401 as a StatusError, so those
+// shapes are matched by their message. The websocket executor wraps it in an
+// httpstream.UpgradeFailureError. The SPDY executor the agent uses
+// (remotecommand.NewSPDYExecutor) returns a plain error built from the Status
+// body's message: "unable to upgrade connection: Unauthorized". That is what a
+// step exec started after the agent's pod was force-deleted gets.
 func isIdentityRevoked(err error) bool {
 	if err == nil {
 		return false
@@ -27,8 +30,16 @@ func isIdentityRevoked(err error) bool {
 	if apierrors.IsUnauthorized(err) {
 		return true
 	}
-	return httpstream.IsUpgradeFailure(err) && strings.Contains(err.Error(), "Unauthorized")
+	if httpstream.IsUpgradeFailure(err) && strings.Contains(err.Error(), "Unauthorized") {
+		return true
+	}
+	return strings.Contains(err.Error(), spdyUpgradeUnauthorized)
 }
+
+// spdyUpgradeUnauthorized is the text of the SPDY exec upgrade's error for a
+// 401 reply ("unable to upgrade connection: " followed by the Status message,
+// which is "Unauthorized" for a token the API server does not accept).
+const spdyUpgradeUnauthorized = "unable to upgrade connection: Unauthorized"
 
 // ErrIdentityRevoked is what Run returns when the agent stopped because the
 // API server no longer accepts its credentials: the process exits non-zero

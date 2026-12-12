@@ -700,6 +700,9 @@ jobs:
         shell: bash
         env:
           UCD_TOKEN_FILE: ${{ runner.temp }}/admin.pat
+          # The killed agent pods' logs, streamed until they die; printed by
+          # the dump step below on failure.
+          DIAG_DIR: ${{ runner.temp }}/durable-diag
         run: |
           set -euo pipefail
           helm upgrade unified-cd charts/unified-cd -n "$NS" --reuse-values \
@@ -750,6 +753,11 @@ jobs:
           echo "== last /api/v1/agents response"; cat agents.json || true
           kubectl get events -A --sort-by=.lastTimestamp | tail -50 || true
           helm status unified-cd -n "$NS" || true
+          # Logs of the agent pods the durable-runs step force-deleted.
+          for f in "$RUNNER_TEMP"/durable-diag/*.log; do
+            [ -f "$f" ] || continue
+            echo "== $(basename "$f")"; tail -n 2000 "$f"
+          done
 
   # The S3 presign and multipart primitives (internal/objectstore) are only
   # meaningful against a real S3-compatible server, so this job runs them

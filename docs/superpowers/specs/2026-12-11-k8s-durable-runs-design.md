@@ -316,6 +316,13 @@ controller's accepted offsets. Sidecar log pumps resume from a journaled
 - **The agent's own shutdown.** When the agent's drain timeout or shutdown
   cancels its run context, it writes nothing more for its durable runs (no
   failure, no step result) and leaves them for takeover.
+- **The agent's own pod deleted.** Deleting the agent's Pod object revokes its
+  ServiceAccount token, and the process can run for a few seconds more (the
+  SIGTERM drain keeps driving its runs). Any `Unauthorized` from the API server
+  on a durable run, including the step exec's refused upgrade (`unable to
+  upgrade connection: Unauthorized`, which is not a `StatusError`) and the pod
+  lookup after any failed exec, stops the journal and leaves the run for
+  takeover; it never becomes a step or run failure.
 - **Heartbeat after takeover.** `claimed_at` is unchanged by a takeover, so the
   new owner adds the run to its active set before calling takeover, to keep
   heartbeat reconcile from orphaning it again.

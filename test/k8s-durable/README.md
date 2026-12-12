@@ -37,6 +37,15 @@ log archive and the dependent step saw the output; (a) leaves no
 The script sets `UNIFIED_TAKEOVER_TIMEOUT=10m` on the controller, starts its own
 port-forward on `18081`, and removes the node label on exit.
 
+For (g) the approval is posted only after the killed agent pods are gone and the
+run is held by a different agent under a higher `claimEpoch` than at the kill.
+If (g) ends before that, the script fails at once with the run's status, owner
+and epoch.
+
+From just before the kill, the script streams each owner pod's log
+(`kubectl logs -f`) until the process dies: a force-deleted pod leaves nothing
+for `kubectl logs --previous`.
+
 ## Running it locally
 
 You need a chart install whose controller and agent are built from the tree
@@ -67,8 +76,13 @@ kill %1
 NS=unified-cd UCD_TOKEN_FILE=/tmp/admin.pat scripts/e2e/durable-runs.sh
 ```
 
-Optional: `JOB_NS` (job namespace, default `ci`) and `TIMEOUT_FINISH` (seconds to
-wait for the runs to finish, default 900).
+Optional: `JOB_NS` (job namespace, default `ci`), `TIMEOUT_FINISH` (seconds to
+wait for the runs to finish, default 900) and `DIAG_DIR` (keeps the killed agent
+pods' logs after the script exits; by default they go to a temporary directory
+that is removed on exit). CI sets `DIAG_DIR` and prints those logs in its
+failure dump.
 
 On failure the script prints `scenario <letter>: <what failed>` for each failed
-scenario and dumps the runs, the pods and the controller log.
+scenario (for a run that did not succeed, with its step statuses and the first
+`unified-cd:` diagnostic lines of its log) and dumps the runs, the pods, the
+controller log and the last 300 lines of each killed agent pod's log.

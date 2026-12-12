@@ -362,6 +362,12 @@ turned into the stop inside the journaled call that saw it (`leaveIfRevokedJ`), 
 writes the call's result, so the 401 is never recorded as that effect's outcome for a successor to
 replay. A revoked agent also stops claiming and `Run` returns `ErrIdentityRevoked`.
 
+`isIdentityRevoked` must recognise every shape a 401 takes: a `StatusError`, the websocket
+executor's `UpgradeFailureError`, and the SPDY executor's plain `unable to upgrade connection:
+Unauthorized` (the shape a step exec gets, since the agent uses `remotecommand.NewSPDYExecutor`).
+Missing one turns a step started after the agent's Pod was deleted into a failed run. As a backstop,
+`explainPodLoss` treats an `Unauthorized` pod lookup after any failed exec the same way.
+
 *What would break:* a dying agent that reports "step failed" or deletes the Pod turns a run that
 a successor could have continued into a failed run. Every new code path that reports a result
 or tears something down for a durable run must check `j.Stopped()` first.
