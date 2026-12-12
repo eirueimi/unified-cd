@@ -361,6 +361,9 @@ jobs:
     timeout-minutes: 45
     env:
       NS: unified-cd
+      # scripts/e2e/durable-runs.sh streams the logs of the agent pods it
+      # force-deletes here; the failure dump below prints them.
+      DIAG_DIR: ${{ github.workspace }}/durable-diag
     steps:
       - uses: actions/checkout@v4.4.0
       - uses: actions/setup-go@v5.6.0
@@ -750,6 +753,11 @@ jobs:
           echo "== last /api/v1/agents response"; cat agents.json || true
           kubectl get events -A --sort-by=.lastTimestamp | tail -50 || true
           helm status unified-cd -n "$NS" || true
+          # Logs of the agent pods the durable-runs step force-deleted.
+          for f in "$DIAG_DIR"/*.log; do
+            [ -f "$f" ] || continue
+            echo "== $(basename "$f")"; tail -n 2000 "$f"
+          done
 
   # The S3 presign and multipart primitives (internal/objectstore) are only
   # meaningful against a real S3-compatible server, so this job runs them

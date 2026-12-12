@@ -316,6 +316,16 @@ controller's accepted offsets. Sidecar log pumps resume from a journaled
 - **The agent's own shutdown.** When the agent's drain timeout or shutdown
   cancels its run context, it writes nothing more for its durable runs (no
   failure, no step result) and leaves them for takeover.
+- **The agent's own pod deleted.** Deleting the agent's Pod object revokes its
+  ServiceAccount token, and the process can run for a few seconds more (the
+  SIGTERM drain keeps driving its runs). An `Unauthorized` from the API server
+  on a call whose failure would decide a durable run's outcome (pod create and
+  wait, step and hook execs, including the step exec's refused upgrade, which
+  the executor classifies by type; sidecar cache and artifact execs; the
+  workspace clear; scope pod creation; and the pod lookup after a failed step
+  exec) stops the journal and leaves the run for takeover, so it never becomes
+  a step or run failure. Best-effort calls (a volume statfs, the teardown pod
+  delete) only log their 401; they do not decide the outcome.
 - **Heartbeat after takeover.** `claimed_at` is unchanged by a takeover, so the
   new owner adds the run to its active set before calling takeover, to keep
   heartbeat reconcile from orphaning it again.

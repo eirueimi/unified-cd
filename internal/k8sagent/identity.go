@@ -17,9 +17,13 @@ import (
 // a little before the kubelet stops the process. An Unauthorized reply
 // therefore means the agent itself is going away, not that a run misbehaved.
 //
-// A failed exec upgrade (SPDY or websocket) reports the 401 as text inside an
-// httpstream.UpgradeFailureError rather than as a StatusError, so that shape
-// is matched by its message.
+// A failed exec upgrade does not report the 401 as a StatusError. The websocket
+// executor wraps it in an httpstream.UpgradeFailureError, matched below. The
+// SPDY executor the agent uses returns a plain error; Executor.execArgv
+// converts exactly that error into an Unauthorized StatusError at the
+// transport boundary (classifyExecErr), so it is recognised by type. No text
+// match is done on arbitrary errors: an error built from the shim's stderr can
+// carry step-controlled text.
 func isIdentityRevoked(err error) bool {
 	if err == nil {
 		return false

@@ -160,6 +160,13 @@ func (b *k8sBackend) explainPodLoss(ctx context.Context, podName string, err err
 	lctx, cancel := context.WithTimeout(ctx, podLossLookupTimeout)
 	defer cancel()
 	pod, gerr := b.a.pm.GetPod(lctx, podName)
+	// The lookup answering Unauthorized means the agent's own identity is
+	// revoked: whatever shape the exec failure had (a stream broken while the
+	// agent's pod is torn down, say), it is agent loss, not a fault of the
+	// step. A durable run is left for takeover.
+	if b.leaveIfRevoked(gerr) {
+		return err
+	}
 	if gerr != nil || pod == nil {
 		if gerr != nil && !apierrors.IsNotFound(gerr) {
 			slog.Debug("k8s: could not look up pod to explain a failed exec", "pod", podName, "error", gerr)
