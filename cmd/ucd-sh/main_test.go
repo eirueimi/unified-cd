@@ -407,3 +407,43 @@ func TestRun_ExecDetachedAttachOnlyMissingExitsThree(t *testing.T) {
 		t.Fatalf("code = %d, want 3 (stderr: %s)", code, errOut.String())
 	}
 }
+
+// --install pre-creates the steps directory as 01733 (others create and
+// traverse, not list). The tools directory is made root-owned 0755 only when
+// the installer runs as root; otherwise it is left alone and one line says so.
+func TestRun_InstallStepsDirAndToolsDirMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("detached steps are unix-only")
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--install", filepath.Join(dir, "ucd-sh")}, strings.NewReader(""), &out, &errOut); code != 0 {
+		t.Fatalf("exit code = %d (stderr: %s)", code, errOut.String())
+	}
+	fi, err := os.Stat(filepath.Join(dir, "steps"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode()&(os.ModeSticky|os.ModePerm) != os.ModeSticky|0o733 {
+		t.Fatalf("steps mode = %v, want sticky 0733", fi.Mode())
+	}
+	di, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 {
+		if di.Mode().Perm() != 0o755 {
+			t.Fatalf("root: tools dir mode = %v, want 0755", di.Mode())
+		}
+		return
+	}
+	if di.Mode().Perm() != 0o777 {
+		t.Fatalf("non-root: tools dir must be left alone, mode = %v", di.Mode())
+	}
+	if !strings.Contains(errOut.String(), "not running as root") {
+		t.Fatalf("want a line saying the tools directory stays world-writable, got %q", errOut.String())
+	}
+}

@@ -142,18 +142,18 @@ func TestExecuteRun_PooledPodClearFailureFailsRunAndDeletesPod(t *testing.T) {
 	}
 }
 
-// Item B-I2: a pooled pod outlives its run, and so would the run's step
-// directories (raw, unmasked output) under /.ucd/steps. They are removed in
-// the step container before the pod goes back to the idle pool; a pod whose
-// step directories could not be removed is deleted instead.
-func TestReleaseClaimPod_PooledRemovesStepDirsBeforeIdle(t *testing.T) {
+// A pooled pod outlives its run, and so would the run's step directories (raw,
+// unmasked output) under /.ucd/steps. That directory cannot be listed by a step
+// container (mode 01733), so a durable run's pooled pod is deleted instead of
+// returned to the idle pool; a non-durable run's pod, which has no step
+// directories, is pooled as before.
+func TestReleaseClaimPod_DurablePooledPodIsDeleted(t *testing.T) {
 	for name, tc := range map[string]struct {
-		ex       *clearExec
+		durable  bool
 		wantIdle bool
 	}{
-		"cleaned":     {ex: &clearExec{}, wantIdle: true},
-		"exit code":   {ex: &clearExec{exit: 1}, wantIdle: false},
-		"exec failed": {ex: &clearExec{err: errors.New("container gone")}, wantIdle: false},
+		"non-durable is pooled": {durable: false, wantIdle: true},
+		"durable is deleted":    {durable: true, wantIdle: false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			const ns = "ns"
@@ -164,30 +164,23 @@ func TestReleaseClaimPod_PooledRemovesStepDirsBeforeIdle(t *testing.T) {
 			}
 			pool := NewPodPool(kube, ns, NewPodManager(kube, ns, "img"))
 			pm := &fakePM{}
-			a := &K8sAgent{cfg: Config{Namespace: ns}, pm: pm, exec: tc.ex, pool: pool}
+			ex := &clearExec{}
+			a := &K8sAgent{cfg: Config{Namespace: ns}, pm: pm, exec: ex, pool: pool}
 
-			a.releaseClaimPod(context.Background(), "pool-1", &PooledPod{PodName: "pool-1", PoolKey: "k"}, "job", nil)
+			a.releaseClaimPod(context.Background(), "pool-1", &PooledPod{PodName: "pool-1", PoolKey: "k"}, tc.durable, nil)
 
-			if len(tc.ex.scripts) != 1 || tc.ex.scripts[0] != stepDirsCleanupScript {
-				t.Fatalf("want one step-directory cleanup exec, got %v", tc.ex.scripts)
+			if len(ex.scripts) != 0 {
+				t.Fatalf("nothing is exec'd in the pod on release, got %v", ex.scripts)
 			}
 			pool.mu.Lock()
 			idle := len(pool.pods["k"])
 			pool.mu.Unlock()
 			if tc.wantIdle && (idle != 1 || len(pm.deleted) != 0) {
-				t.Fatalf("a cleaned pod returns to the pool: idle=%d deleted=%v", idle, pm.deleted)
+				t.Fatalf("a pod without step output returns to the pool: idle=%d deleted=%v", idle, pm.deleted)
 			}
 			if !tc.wantIdle && (idle != 0 || len(pm.deleted) != 1) {
-				t.Fatalf("a pod with leftover step output is deleted, not pooled: idle=%d deleted=%v", idle, pm.deleted)
+				t.Fatalf("a pod that held step output is deleted, not pooled: idle=%d deleted=%v", idle, pm.deleted)
 			}
 		})
-	}
-}
-
-func TestStepDirsCleanupScript_RemovesEveryEntry(t *testing.T) {
-	for _, want := range []string{"rm -rf", "/.ucd/steps/*", "/.ucd/steps/.[!.]*", "/.ucd/steps/..?*"} {
-		if !strings.Contains(stepDirsCleanupScript, want) {
-			t.Fatalf("script %q lacks %q", stepDirsCleanupScript, want)
-		}
 	}
 }

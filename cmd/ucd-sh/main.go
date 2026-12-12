@@ -128,8 +128,23 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		// Create the steps directory next to the installed binary, owned by
 		// the installing (init container) user, so that no step's uid owns it.
 		// Best effort: a failure leaves the lazy creation by the first step.
-		if err := shim.PrepareStepsDir(filepath.Join(filepath.Dir(args[1]), "steps")); err != nil {
+		toolsDir := filepath.Dir(args[1])
+		if err := shim.PrepareStepsDir(filepath.Join(toolsDir, "steps")); err != nil {
 			fmt.Fprintf(stderr, "[ucd-sh] install: preparing the steps directory: %v\n", err)
+			// The steps directory is then created lazily by the first step,
+			// as an unprivileged user, which needs a writable /.ucd: leave it.
+			return 0
+		}
+		// With the shim and the steps directory in place nothing but root has a
+		// reason to write in the tools directory, so make it root-owned 0755:
+		// a job's code can then neither replace ucd-sh nor swap /.ucd/steps.
+		// Only root can; for another user (a pod-level runAsUser) or on a
+		// failure the directory stays world-writable, as before, and the pod
+		// still works. One line says so, once per pod.
+		if locked, err := shim.LockToolsDir(toolsDir); err != nil {
+			fmt.Fprintf(stderr, "[ucd-sh] install: could not make %s root-owned 0755; leaving it world-writable: %v\n", toolsDir, err)
+		} else if !locked {
+			fmt.Fprintf(stderr, "[ucd-sh] install: not running as root; leaving %s world-writable\n", toolsDir)
 		}
 		return 0
 
