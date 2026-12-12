@@ -72,6 +72,19 @@ func (c *claimedByCache) get(runID string) (string, bool) {
 	return el.Value.(*claimedByEntry).owner, true
 }
 
+// forget drops runID's entry, if any.
+func (c *claimedByCache) forget(runID string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.m[runID]; ok {
+		c.order.Remove(el)
+		delete(c.m, runID)
+	}
+}
+
 func (c *claimedByCache) put(runID, owner string) {
 	if c == nil || owner == "" {
 		return // nil cache disables caching; only immutable, non-empty values are cacheable

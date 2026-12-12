@@ -284,7 +284,10 @@ controller's accepted offsets. Sidecar log pumps resume from a journaled
   (volume-lock wait, pool claim, Pending, image pull), no step has run, so the
   takeover agent deletes any partial claim pod by its deterministic name and
   requeues the run (`claimed_by` cleared, as the existing requeue path does)
-  instead of failing it. Scope pods created later are journaled effects and
+  instead of failing it. The requeue route accepts durable runs only (a
+  non-durable run gets 409, because its owner is cached on the premise that it
+  never changes), and the requeue transaction also deletes the run's pod
+  bindings so the discarded Pods lose their access to the run. Scope pods created later are journaled effects and
   re-adopted by their labels.
 - **Which log lines are covered.** The no-loss/no-duplicate guarantee covers
   step output read from the pod (offset-based, §6). Lines the agent writes

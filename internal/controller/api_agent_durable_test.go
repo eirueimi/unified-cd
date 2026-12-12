@@ -610,3 +610,37 @@ func TestRequeue_RefusedAfterPodReady(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, api.RunRunning, got.Status)
 }
+
+// A non-durable run's owner is cached by the ownership guard on the premise
+// that it never changes, so the requeue route refuses such a run.
+func TestRequeue_RefusedForNonDurableRun(t *testing.T) {
+	s, pg := newTestServer(t)
+	resp := claimOver(t, s, pg, "plain-1", "pj", api.ClaimRequest{Capabilities: []string{"native", "container"}})
+	require.False(t, resp.Durable)
+	tok := issueAgentAccessForTest(t, pg, "plain-1", nil, nil)
+
+	rec := agentReq(t, s, tok, http.MethodPost, "/api/v1/agents/plain-1/runs/"+resp.RunID+"/requeue", nil)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	got, err := pg.GetRun(t.Context(), resp.RunID)
+	require.NoError(t, err)
+	assert.Equal(t, api.RunRunning, got.Status)
+	assert.Equal(t, "plain-1", got.ClaimedBy)
+}
+
+// A successful requeue drops the run's pod bindings and any cached owner.
+func TestRequeue_DurableDropsBindingsAndCachedOwner(t *testing.T) {
+	s, pg := newTestServer(t)
+	run := claimDurable(t, s, pg, "dj")
+	owner := issueAgentAccessForTest(t, pg, durableTestAgent, nil, nil)
+	require.NoError(t, pg.ReplaceRunPodBindings(t.Context(), run, []store.RunPodBinding{{PodName: "p", PodUID: "u"}}))
+	s.claimedBy.put(run, durableTestAgent)
+
+	rec := agentReq(t, s, owner, http.MethodPost, "/api/v1/agents/"+durableTestAgent+"/runs/"+run+"/requeue", nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.JSONEq(t, `{"requeued":true}`, rec.Body.String())
+	b, err := pg.ListRunPodBindings(t.Context(), run)
+	require.NoError(t, err)
+	assert.Empty(t, b)
+	_, cached := s.claimedBy.get(run)
+	assert.False(t, cached)
+}

@@ -1140,7 +1140,7 @@ func (p *Postgres) claimNextRun(ctx context.Context, agentID string, agentLabels
 // (status, claimed_by, claimed_at and the durable state: durable, takeover_group,
 // takeover_after; claim_epoch is advanced, never reset, so no driver of the
 // claim being undone can match a later claim's epoch) and deletes the run's
-// journal and keyed log offsets, so the run goes
+// journal, keyed log offsets and Pod bindings, so the run goes
 // back to the queue in the state it was picked from. Nothing else is written between the claim and
 // a caller's decision to requeue: the run's concurrency slot was taken at
 // Pending -> Queued and is untouched here, its planned steps were written at
@@ -1192,6 +1192,11 @@ func (p *Postgres) RequeueClaimedRun(ctx context.Context, runID, agentID string)
 	// The keyed log offsets go too: a re-run of a step after the requeue
 	// writes the same stream keys, and stale offsets would drop its lines.
 	if _, err := tx.Exec(ctx, `DELETE FROM run_log_offsets WHERE run_id = $1`, runID); err != nil {
+		return false, fmt.Errorf("requeue claimed run: %w", err)
+	}
+	// The Pods bound to the run belong to the claim that was just undone: a
+	// re-claim reports its own, so none of them may keep access to the run.
+	if _, err := tx.Exec(ctx, `DELETE FROM run_pod_bindings WHERE run_id = $1`, runID); err != nil {
 		return false, fmt.Errorf("requeue claimed run: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
