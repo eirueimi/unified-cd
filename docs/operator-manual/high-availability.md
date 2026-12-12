@@ -383,6 +383,14 @@ claimed since the sweep's snapshot is skipped (`INFO queued-run reaper: run left
 Queued state before it could be failed; skipping`), and nothing — not the terminal
 status, not the reason line, not its concurrency locks — is written for it.
 
+**Startup delay.** The reaper's first sweep runs no earlier than 90s (`staleAfter`) after the
+controller process starts; sweeps then continue every 30s. "No live agent" is judged from the
+agents' `last_seen_at`, which cannot advance while no controller is reachable. After a *full
+controller outage* a freshly started controller would otherwise see timestamps frozen at the
+moment the outage began and conclude that every agent is gone. Waiting one staleness window
+gives each live agent (heartbeat every 15s) time to reach the new process first. A replica that
+has been running throughout is unaffected.
+
 **Named volumes and replicas.** Replicas of one k8s-agent Deployment share a config and therefore
 share one set of volume PVCs (`<agentName>.<volume>`), so `agentName` must be identical across them
 and must never change while the volumes hold data. Exclusion on an `exclusive` volume does not rely
@@ -457,6 +465,17 @@ this way is flagged for takeover instead of failed; see below):
 excluding runs claimed within the last `grace` (**60s**), so a run isn't reaped moments after being
 claimed and before the new agent's first heartbeat lands.
 
+**Startup delay.** The first sweep (including the `takeoverTimeout` check below) runs no earlier
+than `staleAfter` (**90s**) after the controller process starts; sweeps then continue every 30s.
+`last_seen_at` only advances while a controller is reachable, so after a *full controller outage*
+(every replica down, agents still running and retrying their heartbeats every 15s) the restarted
+controller initially sees timestamps frozen at the start of the outage. Without the delay, a first
+sweep 30s after start would read a healthy agent whose first heartbeat had not yet landed as
+silent for longer than `staleAfter`, and fail its non-durable run. Waiting one staleness window
+guarantees every live agent had the chance to heartbeat first. A replica that has been running
+all along is unaffected (heartbeats kept landing on it), so in an HA deployment only a restarted
+process waits. The queued-run reaper has the same delay.
+
 `staleAfter` (90s) is intentionally well under `DeleteStaleAgents`'s 5-minute threshold, so in the
 common case the reaper acts on a still-present (but stale) agent row; the `LEFT JOIN` handles the
 rarer case where the agent row was already deleted first.
@@ -500,6 +519,25 @@ driving its runs meanwhile. Its first heartbeat after the outage reports those r
 which clears their *awaiting takeover* flag, so the run is neither taken over by another agent nor
 failed by `takeoverTimeout` under its live owner. A finish from a driver that a takeover has
 already replaced is refused by the controller (it carries the driver's claim epoch).
+
+**Controller outage tolerance.** A full controller outage does not by itself fail in-flight runs,
+provided the agents reach the restarted controller within `staleAfter` (90s) of its start (the
+startup delay above). Durable k8s runs are never failed by the reaper for agent silence: they are
+only flagged awaiting takeover, and the agent's first heartbeat clears the flag. What remains
+independent of how long the outage lasts:
+
+- A step that **ends during the outage** loses the part of its log it could not send. After the
+  step ends the agent retries the final flush for about 5s (3 retries, 1s apart) and then gives up.
+- Each step/stream buffers at most **1 MiB** of unsent log lines while the controller is
+  unreachable; beyond that the oldest lines are dropped, and a
+  `[N log line(s) dropped: controller unreachable]` marker is written once delivery resumes.
+- **Single-shot controller calls** that a non-durable run makes during the outage are not retried
+  and fail the step: for example creating the child run of a `call:` step, or the presign request
+  of an artifact transfer when the connection is refused.
+
+Very long outages are not a supported operating mode: size rollouts and maintenance so that all
+controller replicas are not down at once, and treat an outage longer than a few minutes as an
+incident (expect lost log tails and failed steps even though the reaper stays quiet).
 
 For every other stuck run, the reaper calls `store.MarkRunFinished(id, api.RunFailed)` — **not** a bulk
 `UPDATE runs` — because `MarkRunFinished` also releases the run's `mutex_holders` and
@@ -554,7 +592,7 @@ deleted, since deleting the Pod for a Run that's actually still live would spuri
 | Setting | Default | Purpose |
 |---|---|---|
 | Heartbeat interval | 15s | Keeps a busy agent's `last_seen_at` fresh independent of claim polling |
-| Stuck-run reaper interval | 30s | How often the leader sweeps for stuck runs |
+| Stuck-run reaper interval | 30s | How often the leader sweeps for stuck runs. The first sweep after a controller process starts is delayed by `staleAfter` |
 | `staleAfter` | 90s | How stale an agent's heartbeat must be before its `Running` runs are reaped (or, for durable runs, flagged awaiting takeover) |
 | `takeoverTimeout` | 10m | How long a durable run may wait for another agent of its group to take it over before it is failed (`--takeover-timeout`, `UNIFIED_TAKEOVER_TIMEOUT`) |
 | `orphanPollInterval` | 10s | How often a durable k8s-agent asks for orphaned runs of its group (not configurable) |
@@ -651,7 +689,7 @@ spec:
 | The **leader** controller goes down | Advisory lock is released, a follower becomes leader on the next tick. Scheduling pauses briefly. |
 | PostgreSQL primary fails → failover | All controllers get temporary DB errors. `/readyz` returns 503 and they are rotated out. Auto-reconnect and leader re-election after promotion. |
 | S3 failure | API continues. Log archive/retrieval temporarily fails (leader retries). In-progress Runs continue on agents. |
-| All controllers down | In-progress Runs continue on agents, but results cannot be reported and claiming stops. Resumes after controller recovery. |
+| All controllers down | In-progress Runs continue on agents, but results cannot be reported and claiming stops. Resumes after controller recovery. The reapers do not judge agent liveness until the restarted controller has been up for `staleAfter` (90s), so a healthy run is not failed because of the outage itself; see [Controller outage tolerance](#2-stuck-run-reaper) for what is still lost (log tails, single-shot calls). |
 | An agent dies mid-Run | Its `Running` run is failed (not re-queued) by the stuck-run reaper within `staleAfter` (90s) + reaper interval (30s) of its last heartbeat. See [Orphaned-Run Recovery](#orphaned-run-recovery). Exception: a durable k8s-agent run is taken over by another agent of its group instead (see the next row). |
 | A k8s-agent pod is killed (Spot preemption, OOM, node loss) while its job pod lives | Durable runs continue: after about 90s + 30s + 10s another agent of the same group (cluster + namespace + `agentName`) takes the run over and re-attaches to the running step. If no agent takes it over within `takeoverTimeout` (10m) the run fails with `agent lost and no agent took the run over`. A run lost before its job pod was ready is requeued. If the job pod is lost too, the run fails. See [Durable runs and Spot nodes](kubernetes-integration.md#durable-runs-and-spot-nodes). |
 | Deploy (rolling) | One replica at a time: drain → stop → start new version. Zero-downtime via `/readyz` 503 drain. |
