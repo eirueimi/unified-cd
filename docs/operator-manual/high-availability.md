@@ -481,7 +481,8 @@ listener and any load balancer or readiness probe are ready, so agents effective
 minus that start-up time (an agent's heartbeat request has a 10s timeout and retries every 15s).
 A replica that has been running
 all along is unaffected (heartbeats kept landing on it), so in an HA deployment only a restarted
-process waits. The queued-run reaper has the same delay.
+process waits. The queued-run reaper has the same delay. What this does and does not protect
+is summarised under [Controller outage tolerance](#controller-outage-tolerance).
 
 `staleAfter` (90s) is intentionally well under `DeleteStaleAgents`'s 5-minute threshold, so in the
 common case the reaper acts on a still-present (but stale) agent row; the `LEFT JOIN` handles the
@@ -526,30 +527,6 @@ driving its runs meanwhile. Its first heartbeat after the outage reports those r
 which clears their *awaiting takeover* flag, so the run is neither taken over by another agent nor
 failed by `takeoverTimeout` under its live owner. A finish from a driver that a takeover has
 already replaced is refused by the controller (it carries the driver's claim epoch).
-
-#### Controller outage tolerance
-
-A full controller outage does not make the reapers fail in-flight runs, provided the agents reach
-the restarted controller within `staleAfter` (90s) of its start (the startup delay above). That
-statement covers the reaper's liveness judgement only; it is not a guarantee that every run
-survives (see the list below). Durable k8s runs are never failed by the reaper for agent silence:
-they are only flagged awaiting takeover, and the agent's first heartbeat clears the flag. What
-remains independent of how long the outage lasts:
-
-- A step that **ends during the outage** loses the part of its log it could not send. After the
-  step ends the agent retries the final flush for about 5s (3 retries, 1s apart) and then gives up.
-- Each step/stream buffers at most **1 MiB** of unsent log lines while the controller is
-  unreachable; beyond that the oldest lines are dropped, and a
-  `[N log line(s) dropped: controller unreachable]` marker is written once delivery resumes.
-- **Single-shot controller calls** made during the outage are not retried and fail the step,
-  durable runs included: for example creating the child run of a `call:` step (a journaled
-  durable run records the step as Failed), or the presign request of an artifact transfer when the
-  connection is refused. Other one-shot calls, such as credential fetches, may fail the same way;
-  the final run report (`FinishRun`), by contrast, is retried until it lands.
-
-Very long outages are not a supported operating mode: size rollouts and maintenance so that all
-controller replicas are not down at once, and treat an outage longer than a few minutes as an
-incident (expect lost log tails and failed steps even though the reaper stays quiet).
 
 For every other stuck run, the reaper calls `store.MarkRunFinished(id, api.RunFailed)` — **not** a bulk
 `UPDATE runs` — because `MarkRunFinished` also releases the run's `mutex_holders` and
@@ -598,6 +575,30 @@ a Pod when its backing Run is terminal (`Succeeded` / `Failed` / `Cancelled`) or
 Failed. Pods still owned by the Pod-reuse pool are never touched. Any other error resolving the Run
 (a transient controller/network blip) causes that Pod to be skipped for the cycle rather than
 deleted, since deleting the Pod for a Run that's actually still live would spuriously kill it.
+
+### Controller outage tolerance
+
+A full controller outage does not make the reapers fail in-flight runs, provided the agents reach
+the restarted controller within `staleAfter` (90s) of its start (the startup delay described in [Stuck-run reaper](#2-stuck-run-reaper)). That
+statement covers the reaper's liveness judgement only; it is not a guarantee that every run
+survives (see the list below). Durable k8s runs are never failed by the reaper for agent silence:
+they are only flagged awaiting takeover, and the agent's first heartbeat clears the flag. What
+remains independent of how long the outage lasts:
+
+- A step that **ends during the outage** loses the part of its log it could not send. After the
+  step ends the agent retries the final flush for about 5s (3 retries, 1s apart) and then gives up.
+- Each step/stream buffers at most **1 MiB** of unsent log lines while the controller is
+  unreachable; beyond that the oldest lines are dropped, and a
+  `[N log line(s) dropped: controller unreachable]` marker is written once delivery resumes.
+- **Single-shot controller calls** made during the outage are not retried and fail the step,
+  durable runs included: for example creating the child run of a `call:` step (a journaled
+  durable run records the step as Failed), or the presign request of an artifact transfer when the
+  connection is refused. Other one-shot calls, such as credential fetches, may fail the same way;
+  the final run report (`FinishRun`), by contrast, is retried until it lands.
+
+Very long outages are not a supported operating mode: size rollouts and maintenance so that all
+controller replicas are not down at once, and treat an outage longer than a few minutes as an
+incident (expect lost log tails and failed steps even though the reaper stays quiet).
 
 ### Summary of default thresholds
 

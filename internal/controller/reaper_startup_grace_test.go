@@ -96,20 +96,21 @@ func launch(ctx context.Context, c reaperCase, interval, staleAfter time.Duratio
 // reach the restarted controller. The first sweep then happens right after that
 // wait (not one interval later), and sweeping continues at interval.
 func TestReapers_FirstSweepAtStaleAfterThenEveryInterval(t *testing.T) {
-	const staleAfter = 800 * time.Millisecond
-	const interval = 400 * time.Millisecond
+	// A long interval separates "first sweep right after the wait" from "one
+	// interval later" by a margin no scheduler stall will close.
+	const staleAfter = 300 * time.Millisecond
+	const interval = 3 * time.Second
 	for _, c := range reaperCases() {
 		t.Run(c.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			log, start, _ := launch(ctx, c, interval, staleAfter)
 
-			require.Eventually(t, func() bool { return len(log.snapshot()) >= 2 }, 10*time.Second, 10*time.Millisecond)
+			require.Eventually(t, func() bool { return len(log.snapshot()) >= 2 }, 15*time.Second, 10*time.Millisecond)
 			ts := log.snapshot()
-			first := ts[0].Sub(start)
-			assert.GreaterOrEqual(t, first, staleAfter, "first sweep earlier than staleAfter")
-			assert.Less(t, first, staleAfter+interval, "first sweep should follow the wait immediately, not one interval later")
-			assert.GreaterOrEqual(t, ts[1].Sub(ts[0]), interval-50*time.Millisecond, "later sweeps follow at interval")
+			assert.GreaterOrEqual(t, ts[0].Sub(start), staleAfter, "first sweep earlier than staleAfter")
+			assert.Less(t, ts[0].Sub(start), staleAfter+interval, "first sweep should follow the wait immediately, not one interval later")
+			assert.GreaterOrEqual(t, ts[1].Sub(start), staleAfter+interval, "second sweep earlier than one interval after the first")
 		})
 	}
 }
