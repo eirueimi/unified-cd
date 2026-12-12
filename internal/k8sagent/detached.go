@@ -174,9 +174,6 @@ func (e *Executor) podLost(ctx context.Context, podName, container string) (bool
 // unless se.Detach reports the agent itself is stopping, in which case the
 // step is left running and ctx.Err() is returned.
 func (e *Executor) RunDetached(ctx context.Context, podName, container string, se agentlib.StepExec, argv []string, stdout, stderr io.Writer) (int, error) {
-	if err := checkExecKey(podName, container, se); err != nil {
-		return -1, err
-	}
 	return runDetached(ctx, e, podName, container, se, argv, stdout, stderr, e.detachedTimings(podName, container))
 }
 
@@ -205,6 +202,9 @@ func runDetached(ctx context.Context, ex detachedExecer, podName, container stri
 	tm = tm.withDefaults()
 	if se.Key == "" {
 		return -1, errors.New("detached step has no exec key")
+	}
+	if err := checkExecKey(podName, container, se); err != nil {
+		return -1, err
 	}
 	r := &detachedRun{
 		ex: ex, pod: podName, container: container, se: se,

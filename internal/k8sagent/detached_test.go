@@ -103,7 +103,7 @@ func flagValue(argv []string, name string) string {
 
 func TestRunDetached_ResumeFollowsFromOffsets(t *testing.T) {
 	f := &detachedFake{}
-	se := agentlib.StepExec{Key: "r1.s0.a1", Offsets: agentlib.LogOffsets{Stdout: 10, Stderr: 3}}
+	se := agentlib.StepExec{Key: testExecKey, Offsets: agentlib.LogOffsets{Stdout: 10, Stderr: 3}}
 	code, err := runDetached(context.Background(), f, "pod", "job", se, []string{"echo", "x"}, io.Discard, io.Discard, fastTimings)
 	if err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v", code, err)
@@ -115,7 +115,7 @@ func TestRunDetached_ResumeFollowsFromOffsets(t *testing.T) {
 	if flagValue(fol[0], "--stdout-from") != "10" || flagValue(fol[0], "--stderr-from") != "3" {
 		t.Fatalf("follow argv = %v", fol[0])
 	}
-	if got := flagValue(fol[0], "--dir"); got != "/.ucd/steps/r1.s0.a1" {
+	if got := flagValue(fol[0], "--dir"); got != "/.ucd/steps/"+testExecKey {
 		t.Fatalf("dir = %q", got)
 	}
 	start := f.argvsOf("exec-detached")[0]
@@ -138,7 +138,7 @@ func TestRunDetached_FollowDropReconnectsFromCountedOffsets(t *testing.T) {
 		return 0, nil
 	}
 	var out strings.Builder
-	code, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, &out, io.Discard, fastTimings)
+	code, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, &out, io.Discard, fastTimings)
 	if err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
@@ -183,7 +183,7 @@ func TestRunDetached_CancelSignalsTermThenKill(t *testing.T) {
 	f, _ := cancelFake()
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(30 * time.Millisecond); cancel() }()
-	code, err := runDetached(ctx, f, "pod", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+	code, err := runDetached(ctx, f, "pod", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, fastTimings)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
@@ -217,7 +217,7 @@ func TestRunDetached_CancelTermExitsWithinGraceSkipsKill(t *testing.T) {
 	f.signal = func(_ int, sig string) int { termed.Store(true); return 0 }
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
-	code, err := runDetached(ctx, f, "pod", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+	code, err := runDetached(ctx, f, "pod", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, fastTimings)
 	if !errors.Is(err, context.Canceled) || code != 143 {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
@@ -231,7 +231,7 @@ func TestRunDetached_CancelTermExitsWithinGraceSkipsKill(t *testing.T) {
 func TestRunDetached_DetachedStopDoesNotSignal(t *testing.T) {
 	f, _ := cancelFake()
 	ctx, cancel := context.WithCancel(context.Background())
-	se := agentlib.StepExec{Key: "k", Detach: func() bool { return true }}
+	se := agentlib.StepExec{Key: testExecKey, Detach: func() bool { return true }}
 	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
 	_, err := runDetached(ctx, f, "pod", "job", se, []string{"x"}, io.Discard, io.Discard, fastTimings)
 	if !errors.Is(err, context.Canceled) {
@@ -248,7 +248,7 @@ func TestRunDetached_AttachOnlyMissingMapsError(t *testing.T) {
 		io.WriteString(stderr, "[ucd-sh] exec-detached: detached step directory is missing\n")
 		return 3, nil
 	}
-	se := agentlib.StepExec{Key: "k", AttachOnly: true}
+	se := agentlib.StepExec{Key: testExecKey, AttachOnly: true}
 	_, err := runDetached(context.Background(), f, "pod", "job", se, []string{"x"}, io.Discard, io.Discard, fastTimings)
 	if !errors.Is(err, agentlib.ErrStepDirMissing) {
 		t.Fatalf("err = %v", err)
@@ -260,7 +260,7 @@ func TestRunDetached_AttachOnlyMissingMapsError(t *testing.T) {
 
 func TestRunDetached_StartingTooLongFails(t *testing.T) {
 	f := &detachedFake{status: func(int) string { return "starting" }}
-	_, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: "k", AttachOnly: true}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+	_, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: testExecKey, AttachOnly: true}, []string{"x"}, io.Discard, io.Discard, fastTimings)
 	if !errors.Is(err, errDetachedStartLost) {
 		t.Fatalf("err = %v", err)
 	}
@@ -274,7 +274,7 @@ func TestRunDetached_DiedIsTerminalFailure(t *testing.T) {
 	f.follow = func(_ context.Context, _ int, _ []string, _, stderr io.Writer) (int, error) {
 		return 2, nil
 	}
-	code, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+	code, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, fastTimings)
 	if err == nil || !strings.Contains(err.Error(), "died") {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
@@ -298,7 +298,7 @@ func TestRunDetached_SignalRetriedWhileStarting(t *testing.T) {
 	tm.signalGrace = 300 * time.Millisecond
 	tm.startGrace = time.Second
 	// status stays "running" for the wait-started poll, so signal failures are retried.
-	code, err := runDetached(ctx, f, "pod", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, tm)
+	code, err := runDetached(ctx, f, "pod", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, tm)
 	if !errors.Is(err, context.Canceled) || code != 137 {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
@@ -344,14 +344,14 @@ func TestRunDetached_FollowErrorOutputIsNotCounted(t *testing.T) {
 		return 0, nil
 	}
 	c := &fakeClock{}
-	if code, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, stallTimings(c)); err != nil || code != 0 {
+	if code, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, stallTimings(c)); err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
 }
 
 func TestRunDetached_BadFollowInvocationIsTerminal(t *testing.T) {
 	f := &detachedFake{follow: func(context.Context, int, []string, io.Writer, io.Writer) (int, error) { return 64, nil }}
-	_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, stallTimings(&fakeClock{}))
+	_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, stallTimings(&fakeClock{}))
 	if err == nil || !strings.Contains(err.Error(), "bad ucd-sh follow invocation") {
 		t.Fatalf("err = %v", err)
 	}
@@ -368,7 +368,7 @@ func TestRunDetached_DiedAfterFollowExitsZero(t *testing.T) {
 		}
 		return "died"
 	}
-	_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, stallTimings(&fakeClock{}))
+	_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, stallTimings(&fakeClock{}))
 	if !errors.Is(err, errDetachedDied) {
 		t.Fatalf("err = %v", err)
 	}
@@ -381,7 +381,7 @@ func TestRunDetached_StallGivesUpAfterBudget(t *testing.T) {
 	c := &fakeClock{}
 	tm := stallTimings(c)
 	tm.podLost = func(context.Context) (bool, error) { return false, errors.New("api server down") }
-	_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, tm)
+	_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, tm)
 	if err == nil || !strings.Contains(err.Error(), "connection refused") {
 		t.Fatalf("err = %v", err)
 	}
@@ -406,7 +406,7 @@ func TestRunDetached_OutageShorterThanBudgetRecovers(t *testing.T) {
 	}
 	tm := stallTimings(c)
 	tm.podLost = func(context.Context) (bool, error) { return false, errors.New("api server down") }
-	code, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, tm)
+	code, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, tm)
 	if err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
@@ -419,7 +419,7 @@ func TestRunDetached_PodGoneReturnsAtOnce(t *testing.T) {
 	c := &fakeClock{}
 	tm := stallTimings(c)
 	tm.podLost = func(context.Context) (bool, error) { return true, nil }
-	_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, tm)
+	_, err := runDetached(context.Background(), f, "p", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, tm)
 	if err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("err = %v", err)
 	}
@@ -444,7 +444,7 @@ func startFlags(f *detachedFake) []string {
 // started again.
 func TestRunDetached_ResumeAttachesToExistingDir(t *testing.T) {
 	f := &detachedFake{}
-	se := agentlib.StepExec{Key: "k-0123", Resume: true}
+	se := agentlib.StepExec{Key: testExecKey, Resume: true}
 	if _, err := runDetached(context.Background(), f, "pod", "job", se, []string{"x"}, io.Discard, io.Discard, fastTimings); err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +464,7 @@ func TestRunDetached_ResumeStartsWhenDirAbsent(t *testing.T) {
 		}
 		return 0, nil
 	}
-	se := agentlib.StepExec{Key: "k-0123", Resume: true}
+	se := agentlib.StepExec{Key: testExecKey, Resume: true}
 	if _, err := runDetached(context.Background(), f, "pod", "job", se, []string{"x"}, io.Discard, io.Discard, fastTimings); err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +482,7 @@ func TestRunDetached_NewStartExit4IsAnError(t *testing.T) {
 		io.WriteString(stderr, "[ucd-sh] exec-detached: step directory already exists\n")
 		return 4, nil
 	}
-	_, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: "k-0123"}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+	_, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, fastTimings)
 	if err == nil || !strings.Contains(err.Error(), "already exists") {
 		t.Fatalf("err = %v", err)
 	}
@@ -499,7 +499,7 @@ func TestRunDetached_ForeignDirIsRefused(t *testing.T) {
 		io.WriteString(stderr, "[ucd-sh] exec-detached: step directory is not owned by the caller with mode 0700\n")
 		return 5, nil
 	}
-	for _, se := range []agentlib.StepExec{{Key: "k-0123"}, {Key: "k-0123", Resume: true}, {Key: "k-0123", AttachOnly: true}} {
+	for _, se := range []agentlib.StepExec{{Key: testExecKey}, {Key: testExecKey, Resume: true}, {Key: testExecKey, AttachOnly: true}} {
 		_, err := runDetached(context.Background(), f, "pod", "job", se, []string{"x"}, io.Discard, io.Discard, fastTimings)
 		if err == nil || !strings.Contains(err.Error(), "exited 5") {
 			t.Fatalf("%+v: err = %v", se, err)
@@ -517,7 +517,7 @@ func TestRunDetached_NewStartOtherFailureIsAnError(t *testing.T) {
 		io.WriteString(stderr, "[ucd-sh] exec-detached: step directory is not a real directory\n")
 		return 1, nil
 	}
-	_, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: "k-0123"}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+	_, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, fastTimings)
 	if err == nil || !strings.Contains(err.Error(), "not a real directory") {
 		t.Fatalf("err = %v", err)
 	}
@@ -565,7 +565,7 @@ func TestRunDetached_ResumeStartRaceAttaches(t *testing.T) {
 		}
 		return 4, nil
 	}
-	code, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: "k-0123", Resume: true}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+	code, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: testExecKey, Resume: true}, []string{"x"}, io.Discard, io.Discard, fastTimings)
 	if err != nil || code != 0 {
 		t.Fatalf("code=%d err=%v", code, err)
 	}
@@ -575,7 +575,7 @@ func TestRunDetached_ResumeStartRaceAttaches(t *testing.T) {
 func TestRunDetached_AttachOnlyWithResumeNeverStarts(t *testing.T) {
 	f := &detachedFake{}
 	f.start = func(_ []string, _, _ io.Writer) (int, error) { return 3, nil }
-	_, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: "k-0123", AttachOnly: true, Resume: true}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+	_, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: testExecKey, AttachOnly: true, Resume: true}, []string{"x"}, io.Discard, io.Discard, fastTimings)
 	if !errors.Is(err, agentlib.ErrStepDirMissing) {
 		t.Fatalf("err = %v", err)
 	}
@@ -599,7 +599,11 @@ func TestRunDetached_MalformedExecKeyFailsBeforeAnyExec(t *testing.T) {
 		"empty":       "",
 	} {
 		t.Run(name, func(t *testing.T) {
-			code, err := (&Executor{}).RunDetached(context.Background(), "pod", "job", agentlib.StepExec{Key: key, Resume: true}, []string{"x"}, io.Discard, io.Discard)
+			f := &detachedFake{}
+			code, err := runDetached(context.Background(), f, "pod", "job", agentlib.StepExec{Key: key, Resume: true}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+			if len(f.argvsOf("exec-detached")) != 0 {
+				t.Fatal("nothing may be exec'd for a malformed key")
+			}
 			if err == nil || code != -1 {
 				t.Fatalf("want an error and -1, got %d, %v", code, err)
 			}

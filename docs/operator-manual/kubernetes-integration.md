@@ -1042,7 +1042,7 @@ Every Pod this agent builds — job Pods, scope Pods (from a `uses:`-level
   bit so a step running as any user can create its own directory, which is mode `0700` (other
   users in the Pod cannot read it). The `ucd-shim` init container creates `/.ucd/steps` itself
   (owned by the init container's user, normally root), so no step's user owns it; if that fails the
-  first step creates it. After that, when the init container runs as root (the default), it makes
+  first step creates it, and `/.ucd` is left world-writable (the installer logs it). After that, when the init container runs as root (the default), it makes
   `/.ucd` itself root-owned and mode `0755`, so no other user can add, rename or remove anything
   directly in `/.ucd`: `/.ucd/ucd-sh` cannot be replaced and `/.ucd/steps` cannot be swapped for
   another directory. If the init container does not run as root (a pod-level `runAsUser`, for

@@ -180,7 +180,7 @@ func TestIsIdentityRevoked_PlainTextIsNotRevoked(t *testing.T) {
 // the step as agent loss, neither on the start nor while waiting for it.
 func TestRunDetached_SpoofedUnauthorizedTextIsNotRevoked(t *testing.T) {
 	t.Run("start", func(t *testing.T) {
-		_, err := runDetached(context.Background(), &spoofExecer{startFails: true}, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, fastTimings)
+		_, err := runDetached(context.Background(), &spoofExecer{startFails: true}, "p", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, fastTimings)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), spoofedPhrase, "the shim text is still reported")
 		assert.False(t, isIdentityRevoked(err), "err = %v", err)
@@ -188,7 +188,7 @@ func TestRunDetached_SpoofedUnauthorizedTextIsNotRevoked(t *testing.T) {
 	t.Run("status", func(t *testing.T) {
 		c := &fakeClock{}
 		ex := &spoofExecer{}
-		_, err := runDetached(context.Background(), ex, "p", "job", agentlib.StepExec{Key: "k"}, []string{"x"}, io.Discard, io.Discard, stallTimings(c))
+		_, err := runDetached(context.Background(), ex, "p", "job", agentlib.StepExec{Key: testExecKey}, []string{"x"}, io.Discard, io.Discard, stallTimings(c))
 		require.Error(t, err)
 		assert.False(t, isIdentityRevoked(err), "err = %v", err)
 		assert.NotEmpty(t, c.nap, "a status failure is retried for the stall budget, not ended at once")
