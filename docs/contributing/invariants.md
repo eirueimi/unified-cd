@@ -325,6 +325,17 @@ unknown. If the directory exists but the command was never launched, the attempt
 `step start was interrupted before the command was launched`; a new attempt gets a new key.
 Anything that runs a user command in a job or scope Pod must go through this path.
 
+### The run journal never holds a secret value
+
+`Journal.append` checks every payload against the run's secret masker (`Journal.SetMasker`, called as
+soon as the secrets are fetched) by walking the decoded JSON strings, not the marshalled bytes, so a
+secret with quotes, backslashes or non-ASCII text cannot hide behind JSON escaping. A payload that
+contains a secret is refused with `*JournalSecretError`: nothing is appended, `isJournalFault` fails the
+run, and the message names the journal key but never the value. Refuse, do not mask or hash: either
+would break replay. Only the fixed-shape kinds in `secretSafeKinds` (clock values and counters) are
+exempt, so a new record site is covered by default and a new fixed-shape kind must be added there
+deliberately. Rows written before `SetMasker` (`run/start`, an early `close/enter`) hold clock values only.
+
 ### Nothing is journaled after the agent's own lifecycle ends
 
 When the agent's drain timeout or shutdown cancels its run context, or its identity is revoked

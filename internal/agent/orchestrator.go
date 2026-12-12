@@ -695,6 +695,9 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 	// The masker is born here (after secrets are fetched), so it is installed
 	// via SetMasker rather than passed to the backend's constructor.
 	b.SetMasker(masker)
+	// From here the journal refuses any payload holding a secret value (see
+	// Journal.SetMasker); durable runs never store secrets in the journal.
+	j.SetMasker(masker)
 
 	// warnSkippedOutput surfaces a dropped output both to the agent log and
 	// into the run's own logs (stepIndex -1 renders as "System" in the UI).
@@ -1200,7 +1203,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 						return cacheRestore(ctx, step, sctx, b, scope)
 					})
 				if cerr != nil && !effectFailed(fresh, cerr) {
-					return journalFailure(cerr)
+					return journalFailure(withStepName(cerr, step.Name))
 				}
 				if cerr != nil {
 					slog.Error("cache step failed", "step", step.Name, "error", cerr)
@@ -2113,8 +2116,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 	if j.Stopped() {
 		return
 	}
-	var rejected *JournalRejectedError
-	if errors.As(dagErr, &rejected) {
+	if isJournalFault(dagErr) {
 		failForJournal(dagErr)
 	}
 
@@ -2197,8 +2199,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 				slog.Warn("finally: structural error", "runId", c.RunID, "error", err)
 			}
 			finallyFailed.Store(true)
-			var rejected *JournalRejectedError
-			if errors.As(err, &rejected) {
+			if isJournalFault(err) {
 				failForJournal(err)
 			}
 		}

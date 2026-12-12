@@ -217,7 +217,7 @@ func expandStepJ(ctx context.Context, j *Journal, phase string, step api.ClaimSt
 			variants[i] = matrixVariant{Key: s.MatrixKey, Values: s.MatrixValues}
 		}
 		if _, err := JournalRecord(ctx, j, key, "matrix", func() []matrixVariant { return variants }); err != nil {
-			return nil, err
+			return nil, withStepName(err, step.Name)
 		}
 		return expanded, nil
 	}

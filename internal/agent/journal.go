@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/eirueimi/unified-cd/internal/api"
+	"github.com/eirueimi/unified-cd/internal/secrets"
 )
 
 // JournalTransport appends entries to a durable run's journal. Errors are
@@ -87,6 +89,57 @@ func (e *JournalRejectedError) Error() string {
 	return fmt.Sprintf("journal append for key %q rejected by controller (http %d)", e.Key, e.Status)
 }
 
+// JournalSecretError is returned when a payload about to be journaled contains a
+// secret value of the run. Nothing was appended. It is a permanent fault of the
+// run (the job's templates put a secret into a journaled value), not an
+// ownership problem, so the run fails instead of being left for takeover. The
+// error text never contains the secret.
+type JournalSecretError struct {
+	Key  string
+	Kind string
+}
+
+func (e *JournalSecretError) Error() string {
+	what := "a journaled value contains"
+	fix := "remove the secret from it"
+	switch e.Kind {
+	case "cache-restore":
+		what = "cache key or path contains"
+		fix = "do not use {{ .Secrets.* }} or a secret-bearing step output in cache: key: or path:"
+	case "matrix":
+		what = "matrix values contain"
+		fix = "do not derive matrix values from secrets or secret-bearing step outputs"
+	}
+	return fmt.Sprintf("%s a secret value; durable runs cannot store secret values in the run journal (journal key %q; %s)",
+		what, e.Key, fix)
+}
+
+// secretSafeKinds are the journal kinds whose payload has a fixed shape of
+// timestamps, counters, booleans and generated identifiers, with no
+// user-influenced text. They are exempt from the secret check so that a short
+// numeric secret cannot match a timestamp and fail every run. Every other kind
+// is checked, so a new record site is covered by default.
+var secretSafeKinds = map[string]bool{
+	"run": true, "close": true, "drain": true, "reg": true, "backoff": true, "step": true,
+}
+
+// isJournalFault reports whether err is a permanent journal problem that must
+// fail the run: a controller rejection or a refused secret value.
+func isJournalFault(err error) bool {
+	var rejected *JournalRejectedError
+	var secret *JournalSecretError
+	return errors.As(err, &rejected) || errors.As(err, &secret)
+}
+
+// withStepName prefixes a refused-secret error with the step it came from.
+func withStepName(err error, name string) error {
+	var secret *JournalSecretError
+	if errors.As(err, &secret) {
+		return fmt.Errorf("step %q: %w", name, err)
+	}
+	return err
+}
+
 const (
 	kindResult   = "result"
 	kindReg      = "reg"
@@ -119,6 +172,12 @@ type Journal struct {
 	results    map[string]resultRow       // by journaled key (without the "#r" suffix)
 	claim      *api.ClaimResponse
 	logOffsets map[string]int64
+
+	// masker holds the run's secret masker once the secrets are fetched. Rows
+	// appended before that (run/start, the first close/enter on an early
+	// failure) are secretSafeKinds payloads built from clocks only, so they
+	// cannot contain a secret value; every row after SetMasker is checked.
+	masker atomic.Pointer[secrets.Masker]
 
 	disabled atomic.Bool
 	lost     atomic.Bool
@@ -171,6 +230,48 @@ func NewJournal(t JournalTransport, runID string, epoch int, entries []api.Journ
 	}
 	context.AfterFunc(lifecycle, j.fireStop)
 	return j
+}
+
+// SetMasker installs the run's secret masker; from then on an append whose
+// payload contains a secret value is refused with *JournalSecretError. It is
+// called as soon as the masker exists, before any step runs.
+func (j *Journal) SetMasker(m *secrets.Masker) {
+	if j == nil || m == nil {
+		return
+	}
+	j.masker.Store(m)
+}
+
+// containsSecret reports whether any decoded string (value or object key) in
+// the JSON payload contains a secret value. Decoded strings are checked, not the
+// marshalled bytes: a secret with quotes, backslashes, angle brackets,
+// ampersands, control characters or non-ASCII text is escaped in the bytes.
+func containsSecret(m *secrets.Masker, raw []byte) bool {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return m.Detects(string(raw))
+	}
+	var walk func(any) bool
+	walk = func(x any) bool {
+		switch t := x.(type) {
+		case string:
+			return m.Detects(t)
+		case []any:
+			for _, e := range t {
+				if walk(e) {
+					return true
+				}
+			}
+		case map[string]any:
+			for k, e := range t {
+				if m.Detects(k) || walk(e) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(v)
 }
 
 // Enabled reports whether this journal records (false for nil and once the
@@ -314,12 +415,29 @@ func (j *Journal) append(ctx context.Context, key, kind string, payload any, app
 	if err != nil {
 		return fmt.Errorf("journal key %q: marshal payload: %w", key, err)
 	}
+	if m := j.masker.Load(); m != nil && !secretSafeKinds[kind] && containsSecret(m, raw) {
+		return &JournalSecretError{Key: key, Kind: journalBaseKind(key, kind)}
+	}
 	err = j.appendSerialized(ctx, key, kind, raw, apply)
 	if errors.Is(err, ErrRunTakenOver) {
 		// Outside the mutex: OnStop callbacks may call back into the journal.
 		j.MarkLost()
 	}
 	return err
+}
+
+// journalBaseKind names the kind of a row for error text: a result row
+// ("<key>#r", kind "result") reports the kind of the key it belongs to, which
+// is the last path element of the key.
+func journalBaseKind(key, kind string) string {
+	if kind != kindResult {
+		return kind
+	}
+	base := strings.TrimSuffix(key, resultSuffix)
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		return base[i+1:]
+	}
+	return base
 }
 
 func (j *Journal) appendSerialized(ctx context.Context, key, kind string, raw json.RawMessage, apply func()) error {

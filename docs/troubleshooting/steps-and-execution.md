@@ -27,6 +27,36 @@ passing it through `or`, `and`, `with`, `range`, a pipeline, or a named
 template. Rewrite the job so the secret name is a literal `with:` value that
 feeds the exact `index .Secrets .Params.NAME` form.
 
+## A durable run fails because a secret would be stored in the run journal
+
+**Symptom**
+
+A run on a Kubernetes agent with durable runs fails, and the run's System log (step index -1) shows
+one of:
+
+```
+run journal failure: step "build": cache key or path contains a secret value; durable runs cannot store secret values in the run journal (journal key "main/s0/cache-restore#r"; ...)
+run journal failure: step "deploy": matrix values contain a secret value; durable runs cannot store secret values in the run journal (journal key "main/s1/matrix"; ...)
+```
+
+The message never contains the secret itself.
+
+**Cause**
+
+A durable run records the values its templates compute (a `cache:` `key:` and `path:`, the values of
+a `matrix` expansion) in the run's journal in the controller database, so that another agent can take
+the run over. The journal never stores a secret value. The `cache:` key or path used
+`{{ .Secrets.NAME }}`, or the cache key or matrix values came from a step output that holds a secret.
+Nothing was stored, and the run fails rather than being retried or handed to another agent. The same
+job on a host agent, which keeps no journal, is not affected.
+
+**Fix**
+
+Remove the secret from the `cache:` `key:` or `path:`, or from the `matrix` source. Key the cache on
+something that is not secret, such as a lock-file hash, a `vars` value or a `params` value. If a step
+output feeds the matrix, make that output a non-secret value. To keep the job as it is, run it on a
+host agent, or set `durableRuns: false` on the Kubernetes agent.
+
 ## Job isolation
 
 Jobs are isolated by default (see [Job Isolation: `native` and the claim
