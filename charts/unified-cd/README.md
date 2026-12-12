@@ -271,6 +271,12 @@ the agent reaches its own cluster with its ServiceAccount.
   value always wins, including `false`, `0` and `""`. A list you supply
   replaces the computed list entirely (for example
   `agentAuth.kubernetesEnrollmentPolicies`, or the agent `labels`).
+- **Agent name and durable runs.** The chart sets `agentName:
+  unified-cd-k8s-agent` in the computed agent config, which puts every replica
+  in one takeover group so a run survives the loss of the agent that runs it.
+  Set `agent.config.agentName` to use another name, or
+  `agent.config.durableRuns: false` to turn durable runs off. Keep the name
+  stable: it also prefixes the PVCs of named volumes.
 - **The artifact sidecar needs no Secret.** It asks the controller for presigned
   object URLs with a projected ServiceAccount token, so neither the chart nor
   `agent.config` sets any sidecar credentials. `sidecarS3SecretName` and
@@ -383,7 +389,7 @@ the agent reaches its own cluster with its ServiceAccount.
 | `agent.tolerations` | `[]` | Agent Pod tolerations. |
 | `agent.affinity` | `{}` | Agent Pod affinity. |
 | `agent.podAnnotations` | `{}` | Extra agent Pod annotations. |
-| `agent.terminationGracePeriodSeconds` | `3600` | Agent Pod grace period. On SIGTERM the agent drains in-flight runs, but Kubernetes SIGKILLs it when this ends, so it caps the agent's `drainTimeout`. Set it above your longest step plus cleanup. See "Upgrading without failing runs" in the Kubernetes integration guide. |
+| `agent.terminationGracePeriodSeconds` | `3600` | Agent Pod grace period. On SIGTERM the agent drains in-flight runs, but Kubernetes SIGKILLs it when this ends, so it caps the agent's `drainTimeout`. Durable runs (the default) are taken over by another agent instead of failing when the Pod is killed; the grace period still matters for non-durable runs and decides how many runs finish in place. Set it above your longest step plus cleanup. See "Upgrading without failing runs" in the Kubernetes integration guide. |
 | `jobNamespace.create` | `true` | Create the namespace where job Pods run. |
 | `jobNamespace.name` | `ci` | Job namespace name. |
 | `jobNamespace.podSecurity.enforce` | `baseline` | Pod Security Admission `enforce` level (`privileged`, `baseline` or `restricted`). |

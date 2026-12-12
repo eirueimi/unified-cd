@@ -1,0 +1,16 @@
+# Scenario (h): the claim pod stays Pending (no node has the label) when the agent pod is killed.
+# The script labels the node afterwards; the run is requeued and must run its steps once.
+apiVersion: unified-cd/v1
+kind: Job
+metadata:
+  name: e2e-pending-pod
+spec:
+  agentSelector:
+    - kind:kubernetes
+  podTemplate:
+    spec:
+      nodeSelector:
+        ucd-e2e/release: "yes"
+  steps:
+    - name: hello
+      run: echo scheduled-after-release

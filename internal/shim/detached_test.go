@@ -1,0 +1,346 @@
+//go:build linux
+
+package shim
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func waitState(t *testing.T, dir, want string, within time.Duration) DetachedState {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		st, err := Status(dir)
+		if err != nil {
+			t.Fatalf("Status: %v", err)
+		}
+		if st.State == want {
+			return st
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("state = %q, want %q after %v", st.State, want, within)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func readFile(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestExecDetached_StartsOnceAndRecordsExit(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "steps", "k1")
+	counter := filepath.Join(root, "counter")
+	script := "echo x >> " + counter + "; echo out; echo err >&2; exit 7"
+
+	if err := ExecDetached(dir, false, []string{"sh", "-c", script}); err != nil {
+		t.Fatalf("ExecDetached: %v", err)
+	}
+	st := waitState(t, dir, "exited", 10*time.Second)
+	if st.ExitCode != 7 {
+		t.Fatalf("exit code = %d, want 7", st.ExitCode)
+	}
+	if got := readFile(t, filepath.Join(dir, "stdout")); got != "out\n" {
+		t.Fatalf("stdout = %q", got)
+	}
+	if got := readFile(t, filepath.Join(dir, "stderr")); got != "err\n" {
+		t.Fatalf("stderr = %q", got)
+	}
+
+	if err := ExecDetached(dir, false, []string{"sh", "-c", script}); err != nil {
+		t.Fatalf("second ExecDetached: %v", err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := strings.Count(readFile(t, counter), "\n"); n != 1 {
+		t.Fatalf("command ran %d times, want 1", n)
+	}
+}
+
+func TestExecDetached_StepDirMode0700(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "steps", "k1")
+	if err := ExecDetached(dir, false, []string{"true"}); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o700 {
+		t.Fatalf("step dir perm = %o, want 700", fi.Mode().Perm())
+	}
+	pi, err := os.Stat(filepath.Dir(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pi.Mode()&os.ModeSticky == 0 || pi.Mode().Perm() != 0o777 {
+		t.Fatalf("parent mode = %v, want sticky 0777", pi.Mode())
+	}
+	waitState(t, dir, "exited", 10*time.Second)
+	for _, f := range []string{"stdout", "stderr"} {
+		fi, err := os.Stat(filepath.Join(dir, f))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s perm = %o, want 600", f, fi.Mode().Perm())
+		}
+	}
+}
+
+func TestExecDetached_AttachOnlyMissing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "steps", "absent")
+	err := ExecDetached(dir, true, []string{"true"})
+	if !errors.Is(err, ErrStepDirMissing) {
+		t.Fatalf("err = %v, want ErrStepDirMissing", err)
+	}
+	if _, serr := os.Stat(dir); !os.IsNotExist(serr) {
+		t.Fatalf("attach-only must not create the directory (stat err: %v)", serr)
+	}
+}
+
+func TestExecDetached_AttachOnlyPresent(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "steps", "k1")
+	if err := ExecDetached(dir, false, []string{"true"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecDetached(dir, true, []string{"true"}); err != nil {
+		t.Fatalf("attach-only on existing dir: %v", err)
+	}
+}
+
+// TestExecDetached_SurvivesCallerExit runs ExecDetached in a helper process
+// that exits immediately; the supervisor must still record the exit.
+func TestExecDetached_SurvivesCallerExit(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "steps", "k1")
+	cmd := exec.Command(self(t))
+	cmd.Env = append(os.Environ(), "UCD_DETACHED_HELPER=caller", "UCD_DETACHED_DIR="+dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("caller helper: %v\n%s", err, out)
+	}
+	st := waitState(t, dir, "exited", 10*time.Second)
+	if st.ExitCode != 0 {
+		t.Fatalf("exit code = %d, want 0", st.ExitCode)
+	}
+	if got := readFile(t, filepath.Join(dir, "stdout")); got != "done\n" {
+		t.Fatalf("stdout = %q", got)
+	}
+}
+
+func TestFollow_FromOffsetsStreamsRemainder(t *testing.T) {
+	dir := t.TempDir()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(os.WriteFile(filepath.Join(dir, "stdout"), []byte("abc\ndef\n"), 0o600))
+	must(os.WriteFile(filepath.Join(dir, "stderr"), []byte(""), 0o600))
+	must(os.WriteFile(filepath.Join(dir, "exit"), []byte("0"), 0o600))
+
+	var out, errOut bytes.Buffer
+	if err := Follow(context.Background(), dir, 4, 0, &out, &errOut, 10*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "def\n" || errOut.Len() != 0 {
+		t.Fatalf("stdout=%q stderr=%q, want %q and empty", out.String(), errOut.String(), "def\n")
+	}
+}
+
+func TestFollow_StreamsLiveUntilExit(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "steps", "k1")
+	if err := ExecDetached(dir, false, []string{"sh", "-c", "echo a; sleep 0.5; echo b >&2; sleep 0.3; echo c"}); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := Follow(ctx, dir, 0, 0, &out, &errOut, 20*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "a\nc\n" || errOut.String() != "b\n" {
+		t.Fatalf("stdout=%q stderr=%q", out.String(), errOut.String())
+	}
+}
+
+func TestFollow_MissingDir(t *testing.T) {
+	err := Follow(context.Background(), filepath.Join(t.TempDir(), "nope"), 0, 0, &bytes.Buffer{}, &bytes.Buffer{}, 10*time.Millisecond)
+	if !errors.Is(err, ErrStepDirMissing) {
+		t.Fatalf("err = %v, want ErrStepDirMissing", err)
+	}
+}
+
+func TestFollow_ContextCancel(t *testing.T) {
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	err := Follow(ctx, dir, 0, 0, &bytes.Buffer{}, &bytes.Buffer{}, 10*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want deadline exceeded", err)
+	}
+}
+
+func TestSignal_TermKillsProcessGroup(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "steps", "k1")
+	// A sleep with an unusual duration so the leftover check cannot match other processes.
+	const marker = "60.0173"
+	if err := ExecDetached(dir, false, []string{"sh", "-c", "sleep 60.0173 & wait"}); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, dir, "running", 10*time.Second)
+	time.Sleep(300 * time.Millisecond)
+	if err := Signal(dir, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	st := waitState(t, dir, "exited", 10*time.Second)
+	if st.ExitCode != 143 {
+		t.Fatalf("exit = %d, want 143", st.ExitCode)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if pids := procsWithArg(t, marker); len(pids) != 0 {
+		t.Fatalf("sleeper survived the group signal: pids %v", pids)
+	}
+	// Signalling an already exited step is a no-op.
+	if err := Signal(dir, syscall.SIGKILL); err != nil {
+		t.Fatalf("Signal after exit: %v", err)
+	}
+}
+
+func TestStatus_Missing(t *testing.T) {
+	st, err := Status(filepath.Join(t.TempDir(), "nope"))
+	if err != nil || st.State != "missing" {
+		t.Fatalf("st=%+v err=%v", st, err)
+	}
+}
+
+func TestStatus_StartingWhenNoPid(t *testing.T) {
+	st, err := Status(t.TempDir())
+	if err != nil || st.State != "starting" {
+		t.Fatalf("st=%+v err=%v", st, err)
+	}
+}
+
+func TestSupervise_StartFailureRecords127(t *testing.T) {
+	dir := t.TempDir()
+	if code := Supervise(dir, []string{"/nonexistent/ucd-binary"}); code != 0 {
+		t.Fatalf("Supervise returned %d, want 0", code)
+	}
+	st, _ := Status(dir)
+	if st.State != "exited" || st.ExitCode != 127 {
+		t.Fatalf("st = %+v, want exited 127", st)
+	}
+}
+
+// procsWithArg returns the PIDs of "sleep" processes (argv[0] is sleep) that
+// have arg among their arguments. Matching on argv[0] matters: the supervisor
+// (the test binary itself) carries the same arg in its own command line and,
+// in a -race binary, lingers for a while after writing the exit file.
+func procsWithArg(t *testing.T, arg string) []string {
+	t.Helper()
+	cmdlines, err := filepath.Glob("/proc/[0-9]*/cmdline")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pids []string
+	for _, p := range cmdlines {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		argv := bytes.Split(bytes.TrimRight(b, "\x00"), []byte{0})
+		if len(argv) < 2 || filepath.Base(string(argv[0])) != "sleep" {
+			continue
+		}
+		for _, a := range argv[1:] {
+			if string(a) == arg {
+				pids = append(pids, filepath.Base(filepath.Dir(p)))
+				break
+			}
+		}
+	}
+	return pids
+}
+
+func TestSupervise_SetupFailureRecordsExitAndError(t *testing.T) {
+	dir := t.TempDir()
+	// A directory where the stdout file should be makes the open fail.
+	if err := os.Mkdir(filepath.Join(dir, "stdout"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code := Supervise(dir, []string{"true"}); code != 1 {
+		t.Fatalf("Supervise returned %d, want 1", code)
+	}
+	st, _ := Status(dir)
+	if st.State != "exited" || st.ExitCode != 1 {
+		t.Fatalf("st = %+v, want exited 1", st)
+	}
+	if got := readFile(t, filepath.Join(dir, "error")); !strings.Contains(got, "supervise:") {
+		t.Fatalf("error file = %q", got)
+	}
+}
+
+func TestExecDetached_SupervisorStartFailureRemovesDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "steps", "k1")
+	err := execDetached("/nonexistent/ucd-sh", dir, false, []string{"true"})
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if _, serr := os.Stat(dir); !os.IsNotExist(serr) {
+		t.Fatalf("step dir must be removed so a retry can start (stat err: %v)", serr)
+	}
+	// A retry with a working supervisor starts normally.
+	if err := ExecDetached(dir, false, []string{"true"}); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	waitState(t, dir, "exited", 10*time.Second)
+}
+
+func TestSupervisorKilled_StatusAndFollowReportDied(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "steps", "k1")
+	if err := ExecDetached(dir, false, []string{"sh", "-c", "sleep 60.0291 & wait"}); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, dir, "running", 10*time.Second)
+	pidStr := strings.TrimSpace(readFile(t, filepath.Join(dir, "supervisor")))
+	var pid int
+	if _, err := fmt.Sscanf(pidStr, "%d", &pid); err != nil {
+		t.Fatalf("supervisor file %q: %v", pidStr, err)
+	}
+	t.Cleanup(func() { _ = Signal(dir, syscall.SIGKILL) })
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, dir, "died", 10*time.Second)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := Follow(ctx, dir, 0, 0, &bytes.Buffer{}, &bytes.Buffer{}, 10*time.Millisecond)
+	if !errors.Is(err, ErrSupervisorDied) {
+		t.Fatalf("Follow err = %v, want ErrSupervisorDied", err)
+	}
+	// The orphaned command is still killable through its recorded group.
+	if err := Signal(dir, syscall.SIGKILL); err != nil {
+		t.Fatalf("Signal on died step: %v", err)
+	}
+}

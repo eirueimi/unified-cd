@@ -120,6 +120,27 @@ func TestCache_SaveAndRestore_RoundTrip(t *testing.T) {
 	assert.Equal(t, "hello", string(got))
 }
 
+// A durable run re-executes a cache save cut off by an agent loss, so saving
+// the same key twice must succeed and a restore must return the second save.
+func TestCacheSave_SameKeyTwiceOverwrites(t *testing.T) {
+	ctx := context.Background()
+	store := newStore(t)
+	remote := &cache.StoreRemote{Store: store, JobName: "test-job"}
+
+	first := makeDir(t, map[string]string{"a.txt": "first"})
+	second := makeDir(t, map[string]string{"a.txt": "second"})
+	require.NoError(t, cache.Save(ctx, remote, first, "mykey", 7))
+	require.NoError(t, cache.Save(ctx, remote, second, "mykey", 7))
+
+	dest := t.TempDir()
+	hit, err := cache.Restore(ctx, remote, dest, "mykey", nil)
+	require.NoError(t, err)
+	assert.True(t, hit)
+	got, err := os.ReadFile(filepath.Join(dest, "a.txt"))
+	require.NoError(t, err)
+	assert.Equal(t, "second", string(got), "the second save replaces the first")
+}
+
 func TestCache_RestoreKeys_FallbackOnMiss(t *testing.T) {
 	ctx := context.Background()
 	store := newStore(t)

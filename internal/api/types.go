@@ -90,6 +90,10 @@ type CreateChildRunRequest struct {
 	StepIndex  int    `json:"stepIndex,omitempty"`
 	Variant    string `json:"variant,omitempty"`
 	StepName   string `json:"stepName,omitempty"`
+	// IdempotencyKey makes the create idempotent per (parent run, key): a
+	// retried call after an agent takeover gets the existing child back
+	// instead of a second one. Empty disables the check.
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
 }
 
 type Run struct {
@@ -115,6 +119,12 @@ type Run struct {
 	// JobLabels and JobAnnotations snapshot the job's metadata at run creation.
 	JobLabels      map[string]string `json:"jobLabels,omitempty"`
 	JobAnnotations map[string]string `json:"jobAnnotations,omitempty"`
+	// Durable marks a run journaled for takeover by another agent of the same
+	// group; ClaimEpoch grows with every claim, takeover and requeue; TakeoverAfter is set while the run
+	// awaits a takeover.
+	Durable       bool       `json:"durable,omitempty"`
+	ClaimEpoch    int        `json:"claimEpoch,omitempty"`
+	TakeoverAfter *time.Time `json:"takeoverAfter,omitempty"`
 }
 
 // ClaimRunMeta is the run-level metadata an agent receives with a claim.
@@ -239,6 +249,10 @@ type AgentRegisterRequest struct {
 	// received its controller-declared set). When false, an empty Volumes keeps
 	// the stored list.
 	VolumesKnown bool `json:"volumesKnown,omitempty"`
+	// AgentName is the stable name of a Kubernetes agent Deployment. Together
+	// with the agent ID it forms the takeover group durable runs are handed
+	// over within. Empty means the agent is not eligible for takeover.
+	AgentName string `json:"agentName,omitempty"`
 }
 
 // ClaimRequest is the optional JSON body of a normal (non-detached) claim.
@@ -275,6 +289,9 @@ type ClaimRequest struct {
 	// on the next poll. Empty (or absent) means "not supplied", which is what an
 	// older agent sends, and never clears the recorded capabilities.
 	Capabilities []string `json:"capabilities,omitempty"`
+	// AgentName restores the takeover group on a claim, like Capabilities: a
+	// heartbeat can recreate an agents row without it.
+	AgentName string `json:"agentName,omitempty"`
 }
 
 type ClaimResponse struct {
@@ -309,6 +326,48 @@ type ClaimResponse struct {
 	// entry may still list several candidate names; the agent picks one it can
 	// hold.
 	Volumes []dsl.VolumeMount `json:"volumes,omitempty"`
+	// Durable is true when the controller journals this run so another agent of
+	// the same takeover group can resume it. ClaimEpoch is the claim's epoch
+	// (it grows with every claim, takeover and requeue of the run, and is never
+	// reset); journal appends and the run's finish must echo it.
+	Durable    bool `json:"durable,omitempty"`
+	ClaimEpoch int  `json:"claimEpoch,omitempty"`
+}
+
+// JournalEntry is one entry of a durable run's journal.
+type JournalEntry struct {
+	Seq     int64           `json:"seq"`
+	Key     string          `json:"key"`
+	Kind    string          `json:"kind"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+// JournalAppendRequest appends entries to a durable run's journal.
+type JournalAppendRequest struct {
+	ClaimEpoch int            `json:"claimEpoch"`
+	Entries    []JournalEntry `json:"entries"`
+}
+
+// OrphanedRun is a durable run awaiting takeover by an agent of its group.
+type OrphanedRun struct {
+	RunID         string    `json:"runId"`
+	Detached      bool      `json:"detached"`
+	TakeoverAfter time.Time `json:"takeoverAfter"`
+}
+
+// TakeoverResponse is the answer to a successful run takeover.
+type TakeoverResponse struct {
+	RunID      string `json:"runId"`
+	ClaimEpoch int    `json:"claimEpoch"`
+}
+
+// JournalResponse is the journal read by a durable run's owner.
+type JournalResponse struct {
+	ClaimEpoch       int               `json:"claimEpoch"`
+	Entries          []JournalEntry    `json:"entries"`
+	LogOffsets       map[string]int64  `json:"logOffsets,omitempty"`
+	SidecarLogSince  map[int]time.Time `json:"sidecarLogSince,omitempty"`
+	AlreadyFinalized bool              `json:"alreadyFinalized,omitempty"`
 }
 
 // ClaimStage is either a single step (Step set) or an explicit parallel group (Parallel set).
@@ -430,6 +489,12 @@ type LogAppendRequest struct {
 	Stream    string    `json:"stream"`
 	Timestamp time.Time `json:"timestamp"`
 	Line      string    `json:"line"`
+	// StreamKey and EndOffset make the line idempotent across resends: the
+	// controller drops it when EndOffset (the raw byte offset in the source
+	// file just past this line) is not above the offset already stored for
+	// (run, StreamKey). Empty StreamKey disables the check.
+	StreamKey string `json:"streamKey,omitempty"`
+	EndOffset int64  `json:"endOffset,omitempty"`
 }
 
 // SidecarStatusRequest reports one user sidecar container's phase/exit to the

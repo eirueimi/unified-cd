@@ -85,6 +85,8 @@ var schemaSentinels = []sentinel{
 	{version: 41, migration: "041_account_email_verified", table: "accounts", column: "email_verified"},
 	// Named pod templates stored as a controller resource.
 	{version: 42, migration: "042_pod_templates", table: "pod_templates"},
+	// Durable runs: per-run journal, claim epoch and takeover state.
+	{version: 43, migration: "043_durable_runs", table: "run_journal"},
 }
 
 // verifySchema cross-checks schema_migrations.version against the sentinel

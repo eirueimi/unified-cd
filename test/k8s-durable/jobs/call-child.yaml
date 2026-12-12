@@ -1,0 +1,14 @@
+# Scenario (f): the 90 s child of call-parent.yaml. Exactly one run of it may exist.
+apiVersion: unified-cd/v1
+kind: Job
+metadata:
+  name: e2e-call-child
+spec:
+  agentSelector:
+    - kind:kubernetes
+  steps:
+    - name: child
+      run: |
+        echo child-start
+        sleep 90
+        echo child-done

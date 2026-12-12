@@ -1,0 +1,18 @@
+# Scenario (a): a long step that is still running when the agent pod is killed.
+# Its stdout must be exactly 1..600 afterwards, and the mutex must be released once.
+apiVersion: unified-cd/v1
+kind: Job
+metadata:
+  name: e2e-long-step
+spec:
+  agentSelector:
+    - kind:kubernetes
+  concurrency:
+    mutex: e2e
+  steps:
+    - name: long
+      run: |
+        for i in $(seq 1 600); do
+          echo "$i"
+          sleep 1
+        done

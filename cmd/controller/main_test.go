@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"io"
 	"net"
 	"net/http"
@@ -289,4 +290,38 @@ func TestServeUntilShutdown_ForcesCloseAfterTimeout(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("serveUntilShutdown hung past the shutdown timeout")
 	}
+}
+
+func TestTakeoverTimeoutFlagDefault(t *testing.T) {
+	parse := func(args ...string) time.Duration {
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		sf := registerServerFlags(fs, &config.ControllerConfig{}, "")
+		require.NoError(t, fs.Parse(args))
+		return *sf.takeoverTimeout
+	}
+	t.Setenv("UNIFIED_TAKEOVER_TIMEOUT", "")
+	assert.Equal(t, 10*time.Minute, parse())
+	assert.Equal(t, 2*time.Minute, parse("--takeover-timeout=2m"))
+
+	t.Setenv("UNIFIED_TAKEOVER_TIMEOUT", "3m")
+	assert.Equal(t, 3*time.Minute, parse())
+
+	t.Setenv("UNIFIED_TAKEOVER_TIMEOUT", "bogus")
+	assert.Equal(t, 10*time.Minute, parse())
+}
+
+func TestEnvDurationOr(t *testing.T) {
+	t.Setenv("UNIFIED_TEST_ENVDUR", "")
+	var warning string
+	assert.Equal(t, time.Minute, envDurationOr("UNIFIED_TEST_ENVDUR", time.Minute, &warning))
+	assert.Empty(t, warning)
+
+	t.Setenv("UNIFIED_TEST_ENVDUR", "90s")
+	assert.Equal(t, 90*time.Second, envDurationOr("UNIFIED_TEST_ENVDUR", time.Minute, &warning))
+	assert.Empty(t, warning)
+
+	t.Setenv("UNIFIED_TEST_ENVDUR", "nope")
+	assert.Equal(t, time.Minute, envDurationOr("UNIFIED_TEST_ENVDUR", time.Minute, &warning))
+	assert.Contains(t, warning, "UNIFIED_TEST_ENVDUR")
+	assert.Equal(t, time.Minute, envDurationOr("UNIFIED_TEST_ENVDUR", time.Minute, nil))
 }

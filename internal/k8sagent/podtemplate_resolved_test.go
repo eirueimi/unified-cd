@@ -137,7 +137,7 @@ func TestLoadConfig_PodTemplatesKeyRemoved(t *testing.T) {
 }
 
 func TestK8sAgentCapabilities_PodTemplate(t *testing.T) {
-	assert.ElementsMatch(t, []string{dsl.CapPod, dsl.CapContainer, dsl.CapPodTemplate}, k8sAgentCapabilities())
+	assert.ElementsMatch(t, []string{dsl.CapPod, dsl.CapContainer, dsl.CapPodTemplate}, k8sAgentCapabilities(false))
 	assert.Equal(t, "podtemplate", dsl.CapPodTemplate)
 }
 

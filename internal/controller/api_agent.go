@@ -89,6 +89,11 @@ func (s *Server) handleAgentRegister(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	group, _ := takeoverGroup(req.AgentID, req.AgentName) // "" clears it when not eligible
+	if err := s.store.SetAgentTakeoverGroup(r.Context(), req.AgentID, group); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -172,13 +177,25 @@ func (s *Server) handleAgentHeartbeat(w http.ResponseWriter, r *http.Request) {
 			for _, id := range req.ActiveRunIDs {
 				reported[id] = struct{}{}
 			}
+			// A run the agent reports active and still owns is being driven:
+			// if it was flagged awaiting takeover while the agent's heartbeat
+			// was late (a controller outage, a partition), un-flag it so no
+			// other agent takes it over and the takeover timeout does not
+			// fail it under its live owner.
+			if cleared, err := s.store.ClearTakeoverForOwner(r.Context(), agentID, req.ActiveRunIDs); err != nil {
+				slog.Warn("heartbeat: failed to clear takeover flags of the agent's active runs", "agentId", agentID, "error", err)
+			} else {
+				for _, id := range cleared {
+					slog.Info("heartbeat: durable run's owner is alive again; takeover cancelled", "runId", id, "agentId", agentID)
+				}
+			}
 			ids, err := s.store.ListReconcilableRunIDsByAgent(r.Context(), agentID, heartbeatReconcileGrace)
 			if err == nil {
 				for _, id := range ids {
 					if _, ok := reported[id]; ok {
 						continue
 					}
-					if ferr := failOrphanedRun(r.Context(), s.store, id); ferr != nil {
+					if _, ferr := orphanRun(r.Context(), s.store, id); ferr != nil {
 						slog.Warn("heartbeat reconcile: fail orphaned run", "runID", id, "error", ferr)
 					}
 				}
@@ -349,6 +366,16 @@ func (s *Server) handleAgentClaim(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("agent claim: failed to upsert agent registration", "agentId", agentID, "error", err)
 	}
 
+	// Restore the takeover group like the capabilities above: a heartbeat can
+	// recreate the row without it, and a durable claim needs it.
+	if claimReq.AgentName != "" {
+		group, _ := takeoverGroup(agentID, claimReq.AgentName)
+		if err := s.store.SetAgentTakeoverGroup(r.Context(), agentID, group); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+
 	// Routing follows what the agent reports ready, never the stored list. A
 	// claim that has not received its controller-declared set (VolumesKnown
 	// false) and lists no volumes — a new agent before its first applied
@@ -410,36 +437,7 @@ func (s *Server) handleAgentClaim(w http.ResponseWriter, r *http.Request) {
 				// the run gets claimed again (it loses nothing by going back; see
 				// RequeueClaimedRun). Only if the requeue ITSELF fails is failing
 				// the run the lesser evil, because then nothing else will move it.
-				slog.Error("agent claim: load global vars failed; requeueing run", "runId", claimed.ID, "error", verr)
-				requeued, rqErr := s.store.RequeueClaimedRun(r.Context(), claimed.ID, agentID)
-				if rqErr != nil {
-					slog.Error("agent claim: requeue after vars load failure", "runId", claimed.ID, "error", rqErr)
-					if _, logErr := s.store.AppendLog(r.Context(), claimed.ID, -1, "stderr", time.Now().UTC(), verr.Error()); logErr != nil {
-						slog.Error("agent claim: append vars-load failure reason", "runId", claimed.ID, "error", logErr)
-					}
-					if failErr := failOrphanedRun(r.Context(), s.store, claimed.ID); failErr != nil {
-						slog.Error("agent claim: mark failed after failed requeue", "runId", claimed.ID, "error", failErr)
-					}
-				} else if !requeued {
-					// The CAS matched no row. The BENIGN reading is that the
-					// run left Running in the interim — a cancel is the only
-					// writer that does that here — and then there is nothing
-					// to requeue and nothing to fix.
-					//
-					// Any other reading leaves the run sitting Running with
-					// this agent's id on it and nobody coming back for it:
-					// the agent has been handed an empty claim and will not
-					// execute it, and ListStuckRuns' last_seen_at predicate
-					// never selects a run whose claiming agent is alive and
-					// heartbeating. Discarding this bool made those two cases
-					// indistinguishable AND invisible. Failing the run here
-					// would terminalize the benign case, so this logs rather
-					// than acts — but it logs, so a stranded run has a record
-					// naming it.
-					slog.Warn("agent claim: requeue after vars load failure matched no row; "+
-						"the run either left Running in the interim (e.g. cancelled) or is now stranded Running with no agent executing it",
-						"runId", claimed.ID, "agentId", agentID)
-				}
+				s.requeueAfterClaimFailure(r.Context(), claimed.ID, agentID, "load global vars", verr)
 				writeJSON(w, http.StatusOK, api.ClaimResponse{})
 				return
 			}
@@ -475,6 +473,17 @@ func (s *Server) handleAgentClaim(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			resp.MatrixMaxCombinations = s.cfg.MatrixMaxCombinations
+			if claimed.Durable {
+				// claimed.Durable shadows the embedded Run.Durable; only the
+				// outer field is set by the store.
+				resp.Durable = true
+				resp.ClaimEpoch = claimed.ClaimEpoch
+				if err := s.writeClaimSnapshot(r.Context(), claimed.ID, resp); err != nil {
+					s.requeueAfterClaimFailure(r.Context(), claimed.ID, agentID, "write claim snapshot", err)
+					writeJSON(w, http.StatusOK, api.ClaimResponse{})
+					return
+				}
+			}
 			s.customRunClaimed(r.Context(), claimed)
 			writeJSON(w, http.StatusOK, resp)
 			return
@@ -493,6 +502,44 @@ func (s *Server) handleAgentClaim(w http.ResponseWriter, r *http.Request) {
 			return
 		case <-time.After(claimPollInterval):
 		}
+	}
+}
+
+// requeueAfterClaimFailure undoes a claim whose follow-up work failed
+// transiently (what names that work, cause is its error): ClaimNextRun already
+// flipped the run to Running, so it is requeued rather than stranded, and
+// failed outright only when even the requeue fails. See the vars-load case in
+// handleAgentClaim for the reasoning behind each branch.
+func (s *Server) requeueAfterClaimFailure(ctx context.Context, runID, agentID, what string, cause error) {
+	slog.Error("agent claim: "+what+" failed; requeueing run", "runId", runID, "error", cause)
+	requeued, rqErr := s.store.RequeueClaimedRun(ctx, runID, agentID)
+	if rqErr != nil {
+		slog.Error("agent claim: requeue after "+what+" failure", "runId", runID, "error", rqErr)
+		if _, logErr := s.store.AppendLog(ctx, runID, -1, "stderr", time.Now().UTC(), cause.Error()); logErr != nil {
+			slog.Error("agent claim: append "+what+" failure reason", "runId", runID, "error", logErr)
+		}
+		if failErr := failOrphanedRun(ctx, s.store, runID); failErr != nil {
+			slog.Error("agent claim: mark failed after failed requeue", "runId", runID, "error", failErr)
+		}
+	} else if !requeued {
+		// The CAS matched no row. The BENIGN reading is that the
+		// run left Running in the interim — a cancel is the only
+		// writer that does that here — and then there is nothing
+		// to requeue and nothing to fix.
+		//
+		// Any other reading leaves the run sitting Running with
+		// this agent's id on it and nobody coming back for it:
+		// the agent has been handed an empty claim and will not
+		// execute it, and ListStuckRuns' last_seen_at predicate
+		// never selects a run whose claiming agent is alive and
+		// heartbeating. Discarding this bool made those two cases
+		// indistinguishable AND invisible. Failing the run here
+		// would terminalize the benign case, so this logs rather
+		// than acts — but it logs, so a stranded run has a record
+		// naming it.
+		slog.Warn("agent claim: requeue after "+what+" failure matched no row; "+
+			"the run either left Running in the interim (e.g. cancelled) or is now stranded Running with no agent executing it",
+			"runId", runID, "agentId", agentID)
 	}
 }
 
@@ -1107,6 +1154,10 @@ func (s *Server) handleAgentFinishRun(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "runId")
 	var body struct {
 		Status string `json:"status"`
+		// ClaimEpoch is sent by a durable run's driver: the finish lands only
+		// while the caller still owns the run at that epoch, so a driver that
+		// a takeover or a requeue superseded cannot finalize the run.
+		ClaimEpoch *int `json:"claimEpoch,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1128,7 +1179,17 @@ func (s *Server) handleAgentFinishRun(w http.ResponseWriter, r *http.Request) {
 	if respondRunWriteVerdict(w, v, id) {
 		return
 	}
-	updated, err := s.store.FinishRun(r.Context(), id, st)
+	var updated bool
+	var err error
+	if body.ClaimEpoch != nil {
+		updated, err = s.store.FinishRunFenced(r.Context(), id, agentID, *body.ClaimEpoch, st)
+	} else {
+		updated, err = s.store.FinishRun(r.Context(), id, st)
+	}
+	if errors.Is(err, store.ErrJournalEpoch) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1290,6 +1351,8 @@ func (s *Server) handleAgentLogBulk(w http.ResponseWriter, r *http.Request) {
 			Stream:    req.Stream,
 			Timestamp: req.Timestamp,
 			Line:      line,
+			StreamKey: req.StreamKey,
+			EndOffset: req.EndOffset,
 		}
 	}
 	if sanitizedCount > 0 {
@@ -1301,14 +1364,22 @@ func (s *Server) handleAgentLogBulk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A zero seq means the line was dropped because its run is sealed. Count
-	// them and warn once, as the per-line loop this replaced did.
-	dropped := 0
+	// them and warn once, as the per-line loop this replaced did. A
+	// LogSeqDuplicate seq is a resend below the accepted offset: it is neither
+	// ingested nor a sealed drop, so it is counted separately.
+	dropped, duplicates := 0, 0
 	var droppedRun string
 	for i, seq := range seqs {
-		if seq == 0 {
+		switch seq {
+		case 0:
 			dropped++
 			droppedRun = batch[i].RunID
+		case store.LogSeqDuplicate:
+			duplicates++
 		}
+	}
+	if duplicates > 0 {
+		slog.Debug("dropping duplicate log lines below accepted offset", "agent", agentID, "duplicates", duplicates)
 	}
 	if dropped > 0 {
 		slog.Warn("dropping log lines for sealed run", "run", droppedRun, "dropped", dropped)
@@ -1323,7 +1394,7 @@ func (s *Server) handleAgentLogBulk(w http.ResponseWriter, r *http.Request) {
 		for i := range batch {
 			bytes += len(batch[i].Line)
 		}
-		s.metrics.LogsIngested(len(seqs)-dropped, dropped, bytes)
+		s.metrics.LogsIngested(len(seqs)-dropped-duplicates, dropped, bytes)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1387,7 +1458,8 @@ func (s *Server) handleAgentCreateChildRun(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "jobName is required", http.StatusBadRequest)
 		return
 	}
-	run, status, msg := s.createRunFromJob(r.Context(), req.JobName, req.Params, "agent:"+agentID, api.TriggerCall)
+	run, status, msg := s.createRunFromJobOrigin(r.Context(), req.JobName, req.Params, "agent:"+agentID, api.TriggerCall,
+		store.CallIdempotency{ParentRunID: parentRunID, Key: req.IdempotencyKey})
 	if status != 0 {
 		http.Error(w, msg, status)
 		return
@@ -1414,8 +1486,9 @@ func (s *Server) handleAgentCreateChildRun(w http.ResponseWriter, r *http.Reques
 // restarted process no longer executes runs its previous incarnation claimed
 // — the stuck-run reaper cannot catch this case because the same agent ID
 // immediately resumes heartbeating) and best-effort on force shutdown.
-// Semantics match the stuck-run reaper via failOrphanedRun: Failed (never
-// re-queued), locks released, call: descendants cascade-cancelled.
+// Semantics match the stuck-run reaper via orphanRun: Failed (never
+// re-queued; a durable run instead awaits takeover), locks released,
+// call: descendants cascade-cancelled.
 func (s *Server) handleAgentReconcileRuns(w http.ResponseWriter, r *http.Request) {
 	agentID := chi.URLParam(r, "agentId")
 	ids, err := s.store.ListRunningRunIDsByAgent(r.Context(), agentID)
@@ -1425,8 +1498,13 @@ func (s *Server) handleAgentReconcileRuns(w http.ResponseWriter, r *http.Request
 	}
 	failed := 0
 	for _, id := range ids {
-		if err := failOrphanedRun(r.Context(), s.store, id); err != nil {
+		awaiting, err := orphanRun(r.Context(), s.store, id)
+		if err != nil {
 			slog.Error("agent reconcile: mark failed", "runId", id, "agentId", agentID, "error", err)
+			continue
+		}
+		if awaiting {
+			slog.Warn("agent reconcile: durable run awaits takeover (agent process replaced)", "runId", id, "agentId", agentID)
 			continue
 		}
 		slog.Warn("agent reconcile: failed orphaned run (agent process replaced)", "runId", id, "agentId", agentID)

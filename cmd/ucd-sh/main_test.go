@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -290,5 +291,119 @@ func TestRun_EnvModeMissingCommand127(t *testing.T) {
 	code := run([]string{"env", "A=1", "--", "definitely-not-a-command-xyz"}, strings.NewReader(""), &out, &errOut)
 	if code != 127 {
 		t.Fatalf("exit code = %d, want 127 (stderr: %s)", code, errOut.String())
+	}
+}
+
+func TestRun_ExecDetachedUsage(t *testing.T) {
+	for _, args := range [][]string{
+		{"exec-detached"},
+		{"exec-detached", "--dir", "/x"},        // no command
+		{"exec-detached", "--dir", "/x", "--"},  // empty command
+		{"exec-detached", "--", "echo"},         // no --dir
+		{"exec-detached", "--bogus", "--", "x"}, // unknown flag
+	} {
+		var out, errOut bytes.Buffer
+		if code := run(args, strings.NewReader(""), &out, &errOut); code != 2 {
+			t.Errorf("run(%v) = %d, want 2 (stderr: %s)", args, code, errOut.String())
+		}
+	}
+}
+
+func TestRun_FollowSignalStatusUsage(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"follow"}, 64},
+		{[]string{"follow", "--dir", "/x", "--stdout-from", "nope"}, 64},
+		{[]string{"follow", "--dir", "/x", "--stderr-from", "-1"}, 64},
+		{[]string{"follow", "--dir", "/x", "--bogus", "1"}, 64},
+		{[]string{"signal", "--dir", "/x"}, 2},
+		{[]string{"signal", "--dir", "/x", "HUP"}, 2},
+		{[]string{"signal", "TERM"}, 2},
+		{[]string{"status"}, 2},
+		{[]string{"__supervise", "--dir", "/x"}, 2},
+	} {
+		var out, errOut bytes.Buffer
+		if code := run(tc.args, strings.NewReader(""), &out, &errOut); code != tc.want {
+			t.Errorf("run(%v) = %d, want %d (stderr: %s)", tc.args, code, tc.want, errOut.String())
+		}
+		if tc.args[0] == "follow" && (out.Len() != 0 || errOut.Len() != 0) {
+			t.Errorf("follow wrote to its streams on a usage error: out=%q err=%q", out.String(), errOut.String())
+		}
+	}
+}
+
+func TestRun_StatusMissingAndExited(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "nope")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"status", "--dir", dir}, strings.NewReader(""), &out, &errOut); code != 0 || out.String() != "missing\n" {
+		t.Fatalf("missing: code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+	d2 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(d2, "exit"), []byte("9"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := run([]string{"status", "--dir", d2}, strings.NewReader(""), &out, &errOut); code != 0 || out.String() != "exited 9\n" {
+		t.Fatalf("exited: code=%d out=%q", code, out.String())
+	}
+}
+
+func TestRun_FollowDrainsFromOffsets(t *testing.T) {
+	d := t.TempDir()
+	for name, content := range map[string]string{"stdout": "abc\ndef\n", "stderr": "e1\ne2\n", "exit": "0"} {
+		if err := os.WriteFile(filepath.Join(d, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errOut bytes.Buffer
+	code := run([]string{"follow", "--dir", d, "--stdout-from", "4", "--stderr-from", "3"}, strings.NewReader(""), &out, &errOut)
+	if code != 0 || out.String() != "def\n" || errOut.String() != "e2\n" {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+}
+
+func TestRun_FollowMissingDirExitsOne(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := run([]string{"follow", "--dir", filepath.Join(t.TempDir(), "nope")}, strings.NewReader(""), &out, &errOut)
+	if code != 1 {
+		t.Fatalf("code = %d, want 1", code)
+	}
+	if out.Len() != 0 || errOut.Len() != 0 {
+		t.Fatalf("follow wrote to its streams on an I/O error: out=%q err=%q", out.String(), errOut.String())
+	}
+}
+
+// An I/O error mid-follow leaves the streams holding exactly the step's bytes
+// (the agent counts them as the resume offsets).
+func TestRun_FollowIOErrorLeavesStreamsByteIdentical(t *testing.T) {
+	d := t.TempDir()
+	for name, content := range map[string]string{"stdout": "abc", "stderr": "xyz"} {
+		if err := os.WriteFile(filepath.Join(d, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A non-numeric exit record makes follow fail with an I/O error after it
+	// has already started.
+	if err := os.WriteFile(filepath.Join(d, "exit"), []byte("garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := run([]string{"follow", "--dir", d}, strings.NewReader(""), &out, &errOut)
+	if code != 1 || out.String() != "" || errOut.String() != "" {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
+	}
+}
+
+func TestRun_ExecDetachedAttachOnlyMissingExitsThree(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("detached steps are unix-only")
+	}
+	var out, errOut bytes.Buffer
+	dir := filepath.Join(t.TempDir(), "steps", "k")
+	code := run([]string{"exec-detached", "--dir", dir, "--attach-only", "--", "true"}, strings.NewReader(""), &out, &errOut)
+	if code != 3 {
+		t.Fatalf("code = %d, want 3 (stderr: %s)", code, errOut.String())
 	}
 }

@@ -1,0 +1,193 @@
+package shim
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// StepsDir is the parent of every detached step directory in a job pod. It is
+// created world-writable with the sticky bit so each step (which may run as a
+// different user) can create its own 0700 directory.
+const StepsDir = "/.ucd/steps"
+
+// ErrStepDirMissing reports that a step directory does not exist where it was
+// required to (attach-only start, follow).
+var ErrStepDirMissing = errors.New("step directory missing")
+
+// ErrSupervisorDied reports that the supervisor process is gone without having
+// recorded an exit (for example it was OOM-killed).
+var ErrSupervisorDied = errors.New("supervisor died without recording an exit")
+
+// Files in a detached step directory.
+const (
+	fileStdout = "stdout"
+	fileStderr = "stderr"
+	filePid    = "pid"
+	fileExit   = "exit"
+	// fileSupervisor holds the supervisor process pid, to detect a supervisor
+	// killed before it recorded an exit.
+	fileSupervisor = "supervisor"
+	// fileError holds a message when the supervisor failed to set up.
+	fileError = "error"
+)
+
+// DetachedState is the lifecycle state of a detached step.
+type DetachedState struct {
+	// State is "starting" (directory but no pid yet), "running", "exited" or
+	// "missing", or "died" (the supervisor process is gone and no exit was recorded).
+	State string
+	// ExitCode is set when State is "exited". A death by signal is 128+signo.
+	ExitCode int
+}
+
+// Status reports the state of the detached step in dir. An exit record wins
+// over a pid file, so a supervisor that failed to start the command (exit 127)
+// reads as exited, not starting.
+func Status(dir string) (DetachedState, error) {
+	if _, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return DetachedState{State: "missing"}, nil
+		}
+		return DetachedState{}, err
+	}
+	code, ok, err := readIntFile(filepath.Join(dir, fileExit))
+	if err != nil {
+		return DetachedState{}, err
+	}
+	if ok {
+		return DetachedState{State: "exited", ExitCode: code}, nil
+	}
+	died, err := supervisorDied(dir)
+	if err != nil {
+		return DetachedState{}, err
+	}
+	if died {
+		return DetachedState{State: "died"}, nil
+	}
+	_, ok, err = readIntFile(filepath.Join(dir, filePid))
+	if err != nil {
+		return DetachedState{}, err
+	}
+	if ok {
+		return DetachedState{State: "running"}, nil
+	}
+	return DetachedState{State: "starting"}, nil
+}
+
+// supervisorDied reports whether the supervisor pid is recorded, no longer
+// alive, and still no exit record exists after a final re-check (the
+// supervisor may have written it just before exiting).
+func supervisorDied(dir string) (bool, error) {
+	pid, ok, err := readIntFile(filepath.Join(dir, fileSupervisor))
+	if err != nil || !ok || pidAlive(pid) {
+		return false, err
+	}
+	_, exited, err := readIntFile(filepath.Join(dir, fileExit))
+	return !exited, err
+}
+
+// readIntFile reads a decimal integer file; ok is false when it is absent.
+func readIntFile(path string) (n int, ok bool, err error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, false, nil
+		}
+		return 0, false, err
+	}
+	n, err = strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		return 0, false, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return n, true, nil
+}
+
+// writeFileAtomic writes content to path through path+".tmp" and a rename, so
+// a reader never sees a partial file.
+func writeFileAtomic(path, content string) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// Follow streams the bytes of the step's stdout and stderr files that lie past
+// fromStdout and fromStderr to the given writers, polling every poll. It
+// returns nil once the exit record exists and both files are drained,
+// ErrStepDirMissing when dir does not exist, ErrSupervisorDied when the
+// supervisor is gone without an exit record, and ctx.Err() on cancellation.
+func Follow(ctx context.Context, dir string, fromStdout, fromStderr int64, stdout, stderr io.Writer, poll time.Duration) error {
+	if _, err := os.Stat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return ErrStepDirMissing
+		}
+		return err
+	}
+	outOff, errOff := fromStdout, fromStderr
+	for {
+		// Check for exit BEFORE draining: everything written before the exit
+		// record is visible to the drain that follows, so one more pass after
+		// seeing it is complete.
+		_, exited, err := readIntFile(filepath.Join(dir, fileExit))
+		if err != nil {
+			return err
+		}
+		if outOff, err = drain(filepath.Join(dir, fileStdout), outOff, stdout); err != nil {
+			return err
+		}
+		if errOff, err = drain(filepath.Join(dir, fileStderr), errOff, stderr); err != nil {
+			return err
+		}
+		if exited {
+			return nil
+		}
+		if died, err := supervisorDied(dir); err != nil {
+			return err
+		} else if died {
+			return ErrSupervisorDied
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(poll):
+		}
+	}
+}
+
+// drain copies bytes of path from off to EOF into w and returns the new offset.
+// A missing file counts as empty.
+func drain(path string, off int64, w io.Writer) (int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return off, nil
+		}
+		return off, err
+	}
+	defer f.Close()
+	if _, err := f.Seek(off, io.SeekStart); err != nil {
+		return off, err
+	}
+	n, err := io.Copy(w, f)
+	return off + n, err
+}
+
+// SuperviseArgs runs the hidden `__supervise --dir D -- argv...` subcommand
+// (args excludes "__supervise") and returns the process exit code. It returns
+// 2 on malformed arguments and 0 otherwise: the command's own result is
+// recorded in the exit file, not in the supervisor's exit status.
+func SuperviseArgs(args []string) int {
+	if len(args) < 4 || args[0] != "--dir" || args[2] != "--" {
+		fmt.Fprintln(os.Stderr, "[ucd-sh] __supervise: usage: __supervise --dir <dir> -- <argv>...")
+		return 2
+	}
+	return Supervise(args[1], args[3:])
+}

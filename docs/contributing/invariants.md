@@ -304,6 +304,68 @@ would also kill running steps and follow-mode log reads.
 **Bound at the call sites instead.** This reasoning is recorded at the code so
 nobody "fixes" it.
 
+### Durable-run ownership is never cached
+
+The controller's `claimed_by` cache (`agentRunGuard`) assumes a run's owner never changes. A
+takeover changes it, so a durable run is never put in the cache.
+
+*What would break:* a stale entry keeps answering "owned" for the previous agent, so a zombie
+agent (paused, then resumed after a takeover) would pass the owner guard and could write to the
+run next to the agent that now drives it. Never cache anything derived from `claimed_by` of a
+run whose `durable` flag is set; read it from the database.
+
+### A durable step command starts once per exec key
+
+`ucd-sh exec-detached` creates `/.ucd/steps/<execKey>` and launches the command only if that
+directory did not exist. The exec key is derived from the journaled run, step, variant and
+attempt, so a retry of the start (after a lost stream, or by a takeover agent) is a no-op.
+
+*What this rules out:* starting the command a second time to "recover" a start whose outcome is
+unknown. If the directory exists but the command was never launched, the attempt fails with
+`step start was interrupted before the command was launched`; a new attempt gets a new key.
+Anything that runs a user command in a job or scope Pod must go through this path.
+
+### The run journal never holds a secret value
+
+A value that a job template or a step output computes and the journal replays as data (a `cache:` key and
+path, `matrix` variant keys and values) must not hold a secret. `Journal.append` refuses such a payload with
+`*JournalSecretError`: nothing is appended, `isJournalFault` fails the run once, and the message names the
+journal key but never the value. Refuse, do not mask or hash: either would break replay.
+
+The rule is per payload type, not per row. Every payload type implements `JournalPayload`
+(`JournalSecretStrings()`, `internal/agent/journal_payloads.go`) and lists exactly the strings that derive
+from templates or step outputs. Agent-generated fields (clocks, deadlines, exec keys, pod names and UIDs,
+ids, counters) and static job-definition text (step and output names, which the claim row already stores)
+are never listed: a short or numeric secret would match a timestamp or a hash and fail runs at random. A new
+payload type whose value comes from a template must list it; a type that does not implement the interface is
+checked in full (every decoded string and object key, so JSON escaping cannot hide a value), so forgetting
+the method fails closed. The check uses the run's secret masker (`Journal.SetMasker`, called as soon as the
+secrets are fetched).
+
+Free-text diagnostics (an attempt's or hook's error text, an `if:` error and warnings, a result row's error)
+are display-only. They are masked with the run masker where they are produced, and `JournalDo` masks every
+result row's error, but they are never refused: a retry, a `continueOnError` step and a `post:` hook must
+behave as on a host agent.
+
+Rows written before the masker exists (`run/start`, `run/pod-ready`, `run/workspace-cleared`, an early
+`close/enter`) are secret-free by construction: they come from the claim, which the controller stores
+without secret values, and from agent-generated values. The Kubernetes agent's `scope/...` rows hold only a
+generated pod name and list nothing, so they are never refused.
+
+### Nothing is journaled after the agent's own lifecycle ends
+
+When the agent's drain timeout or shutdown cancels its run context, or its identity is revoked
+(`Unauthorized`), the run's journal handle is stopped (`Journal.Stopped()`): the agent writes no
+failure, no step result and no cleanup for its durable runs, and the teardown that would delete
+the job Pod, release the pool slot or release volume locks is skipped. An `Unauthorized` reply is
+turned into the stop inside the journaled call that saw it (`leaveIfRevokedJ`), before `JournalDo`
+writes the call's result, so the 401 is never recorded as that effect's outcome for a successor to
+replay. A revoked agent also stops claiming and `Run` returns `ErrIdentityRevoked`.
+
+*What would break:* a dying agent that reports "step failed" or deletes the Pod turns a run that
+a successor could have continued into a failed run. Every new code path that reports a result
+or tears something down for a durable run must check `j.Stopped()` first.
+
 ### `envFrom.secretRef` cannot cross namespaces, and is snapshotted
 
 A Secret consumed through `envFrom` is read once at container creation and

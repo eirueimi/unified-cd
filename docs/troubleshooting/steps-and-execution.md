@@ -27,6 +27,44 @@ passing it through `or`, `and`, `with`, `range`, a pipeline, or a named
 template. Rewrite the job so the secret name is a literal `with:` value that
 feeds the exact `index .Secrets .Params.NAME` form.
 
+## A durable run fails because a secret would be stored in the run journal
+
+**Symptom**
+
+A run on a Kubernetes agent with durable runs fails, and the run's System log (step index -1) shows
+one of:
+
+```
+run journal failure: step "build": cache key or path contains a secret value; durable runs cannot store secret values in the run journal (journal key "main/s0/cache-restore#r"; ...)
+run journal failure: step "deploy": matrix values contain a secret value; durable runs cannot store secret values in the run journal (journal key "main/s1/matrix"; ...)
+```
+
+Any other journaled value that came from a template and holds a secret produces the same sentence
+with a generic start, for example:
+
+```
+run journal failure: a journaled value contains a secret value; durable runs cannot store secret values in the run journal (journal key "<key>"; remove the secret from it)
+```
+
+The message never contains the secret itself. Error text of a failed step is not refused: it is
+stored with the secret masked as `***`.
+
+**Cause**
+
+A durable run records the values its templates compute (a `cache:` `key:` and `path:`, the values of
+a `matrix` expansion) in the run's journal in the controller database, so that another agent can take
+the run over. The journal never stores a secret value. The `cache:` key or path used
+`{{ .Secrets.NAME }}`, or the cache key or matrix values came from a step output that holds a secret.
+Nothing was stored, and the run fails rather than being retried or handed to another agent. The same
+job on a host agent, which keeps no journal, is not affected.
+
+**Fix**
+
+Remove the secret from the `cache:` `key:` or `path:`, or from the `matrix` source. Key the cache on
+something that is not secret, such as a lock-file hash, a `vars` value or a `params` value. If a step
+output feeds the matrix, make that output a non-secret value. To keep the job as it is, run it on a
+host agent, or set `durableRuns: false` on the Kubernetes agent.
+
 ## Job isolation
 
 Jobs are isolated by default (see [Job Isolation: `native` and the claim
@@ -962,3 +1000,51 @@ A run receives the credential's job token with 50 to 60 minutes left and does no
 **Fix**
 
 Split the work so that each run (or each child run started with `call:`) stays under 50 minutes after it fetches its secrets, or do the long work with a token that does not expire. Do not extend the run by retrying the same step: the same expired token is read from the run's environment.
+
+## Step failed: `its outputs cannot be re-evaluated after an agent takeover`
+
+**Symptom**
+
+A step that declares `outputs:` fails and the run log has a line like:
+
+```
+unified-cd: step "build": its outputs cannot be re-evaluated after an agent takeover because the step's output file in the pod is gone
+```
+
+or `... after an agent takeover: <error>`.
+
+**Cause**
+
+The agent that ran the step was lost before it had recorded the step's outputs,
+and the agent that took the run over has to read them again. For a
+[durable run](../operator-manual/kubernetes-integration.md#durable-runs-and-spot-nodes)
+it re-evaluates them from the step's stdout file in the job Pod
+(`/.ucd/steps/<execKey>/stdout`), using the secrets it fetches again, because no
+secret value is stored in the controller. The first message means that file is
+gone (the container's `/.ucd` volume was recreated, or the directory was removed
+by the step itself); the second means reading it failed.
+
+**Fix**
+
+Re-trigger the run. A step must not delete or move `/.ucd`. If the step's output
+reads a secret that was rotated during the takeover, later steps see the new
+value.
+
+## Step failed: `step start was interrupted before the command was launched`
+
+**Symptom**
+
+A step fails with `step start was interrupted before the command was launched`.
+
+**Cause**
+
+On a durable Kubernetes run, a step command starts once per attempt: the agent
+creates the step's directory in the job Pod and launches the command through the
+`ucd-sh` supervisor. The agent was lost between creating the directory and
+launching the command, so the taking agent cannot prove whether the command ran,
+and does not start it a second time (it could repeat a side effect).
+
+**Fix**
+
+Re-trigger the run, or add `retry:` to a step that is safe to repeat; a retry is
+a new attempt with its own directory.

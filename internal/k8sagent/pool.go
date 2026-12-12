@@ -274,7 +274,9 @@ func (p *PodPool) createPoolPod(ctx context.Context, runID, key string, jobTmpl 
 		pod.Annotations = map[string]string{}
 	}
 	pod.Annotations[annoPoolKey] = key
-	created, err := p.pm.CreatePod(ctx, pod)
+	// A requeued run's earlier pod (same deterministic name) may still be
+	// terminating; it is replaced like the non-pooled claim pod's.
+	created, err := createReplacingOwnPod(ctx, p.pm, runID, pod)
 	if err != nil {
 		return nil, err
 	}
@@ -317,6 +319,11 @@ func (p *PodPool) ReleasePod(ctx context.Context, pp *PooledPod, reuse bool) err
 		PodUID:          pp.PodUID,
 	})
 	return nil
+}
+
+// runTerminal reports whether a run has reached a final status.
+func runTerminal(st api.RunStatus) bool {
+	return st == api.RunSucceeded || st == api.RunFailed || st == api.RunCancelled
 }
 
 // masterRunGetter is an interface for fetching Run state from the master on agent restart.
@@ -385,7 +392,15 @@ func (p *PodPool) Restore(ctx context.Context, masterClient masterRunGetter) err
 			runID := pod.Annotations[annoPoolRunID]
 			if masterClient != nil && runID != "" {
 				run, getErr := masterClient.GetRun(ctx, runID)
-				if getErr == nil && (run.Status == api.RunSucceeded || run.Status == api.RunFailed || run.Status == api.RunCancelled) {
+				if getErr == nil && run.Durable && !runTerminal(run.Status) {
+					// A durable run still in progress is left for takeover: its
+					// pod holds the run's state, and the agent that takes the
+					// run over re-binds to it. Only a non-durable run's pod is
+					// orphaned by this restart.
+					slog.Info("pool: leaving in-use pod of a running durable run for takeover", "pod", pod.Name, "run", runID)
+					continue
+				}
+				if getErr == nil && runTerminal(run.Status) {
 					if pod.Annotations == nil {
 						pod.Annotations = map[string]string{}
 					}

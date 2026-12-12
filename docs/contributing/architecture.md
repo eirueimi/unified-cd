@@ -78,7 +78,11 @@ a real value of `api.RunStatus` (`internal/api/types.go`).
 
 4. **Running** — the agent executes the step DAG and streams logs back, while
    heartbeating. If it stops heartbeating, `RunStuckRunReaper` fails the
-   orphaned run.
+   orphaned run, except a durable Kubernetes run: that one is flagged awaiting
+   takeover and another agent of its group resumes it from the run journal
+   (`runs.takeover_after`, `runs.claim_epoch`); it is failed only if nobody
+   takes it over within `takeoverTimeout`. See
+   [Durable runs](../operator-manual/kubernetes-integration.md#durable-runs-and-spot-nodes).
 
 5. **Terminal** — after the main DAG the agent runs the `finally:` pipeline,
    drains `post:` and `cache:` hooks (once after the main steps, again after

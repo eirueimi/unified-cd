@@ -188,6 +188,83 @@ func RunPipeline(
 	mode ConcurrencyMode,
 	run func(ctx context.Context, step api.ClaimStep) error,
 ) error {
+	return runPipelineJ(ctx, nil, "", stages, getData, maxCombos, mode, run)
+}
+
+// matrixVariant is one recorded combination of an expanded matrix step.
+type matrixVariant struct {
+	Key    string            `json:"key"`
+	Values map[string]string `json:"values"`
+}
+
+// matrixVariants is the journal payload of "<phase>/s<n>/matrix".
+type matrixVariants []matrixVariant
+
+// JournalSecretStrings: the variant keys and values are expanded from step
+// outputs and templates, so they are replayed as data and must not hold a secret.
+func (m matrixVariants) JournalSecretStrings() []string {
+	var out []string
+	for _, v := range m {
+		out = append(out, v.Key)
+		for _, val := range v.Values {
+			out = append(out, val)
+		}
+	}
+	return out
+}
+
+// expandStepJ expands step's matrix. With a journal the ordered variant list
+// is recorded under "<phase>/s<Index>/matrix" and a replay builds the variants
+// from the record, not from the template data (which a takeover may rebuild
+// differently). A failed expansion is not recorded.
+func expandStepJ(ctx context.Context, j *Journal, phase string, step api.ClaimStep,
+	getData func() dsl.TemplateData, maxCombos int) ([]api.ClaimStep, error) {
+	if step.Matrix == nil || !j.Enabled() {
+		return ExpandMatrixStep(step, getData(), maxCombos)
+	}
+	key := fmt.Sprintf("%s/s%d/matrix", phase, step.Index)
+	if _, recorded := j.Lookup(key); !recorded {
+		expanded, err := ExpandMatrixStep(step, getData(), maxCombos)
+		if err != nil {
+			return nil, err
+		}
+		variants := make(matrixVariants, len(expanded))
+		for i, s := range expanded {
+			variants[i] = matrixVariant{Key: s.MatrixKey, Values: s.MatrixValues}
+		}
+		if _, err := JournalRecord(ctx, j, key, "matrix", func() matrixVariants { return variants }); err != nil {
+			return nil, withStepName(err, step.Name)
+		}
+		return expanded, nil
+	}
+	variants, err := JournalRecord(ctx, j, key, "matrix", func() matrixVariants { return nil })
+	if err != nil {
+		return nil, err
+	}
+	out := make([]api.ClaimStep, len(variants))
+	for i, v := range variants {
+		s := step
+		s.Matrix = nil
+		s.MatrixValues = v.Values
+		s.MatrixKey = v.Key
+		out[i] = s
+	}
+	return out, nil
+}
+
+// runPipelineJ is RunPipeline with a run journal: matrix expansions are
+// recorded and replayed (see expandStepJ). A nil journal makes it identical to
+// RunPipeline. phase is the journal phase (PhaseMain, PhaseFinally, ...).
+func runPipelineJ(
+	ctx context.Context,
+	j *Journal,
+	phase string,
+	stages []api.ClaimStage,
+	getData func() dsl.TemplateData,
+	maxCombos int,
+	mode ConcurrencyMode,
+	run func(ctx context.Context, step api.ClaimStep) error,
+) error {
 	for _, stage := range stages {
 		members := stage.Parallel
 		if stage.Step != nil {
@@ -195,7 +272,7 @@ func RunPipeline(
 		}
 		var expanded []api.ClaimStep
 		for _, st := range members {
-			ex, err := ExpandMatrixStep(st, getData(), maxCombos)
+			ex, err := expandStepJ(ctx, j, phase, st, getData, maxCombos)
 			if err != nil {
 				return err
 			}

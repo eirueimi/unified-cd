@@ -66,6 +66,9 @@ func TestRun_EveryClaimPollCarriesTheCapabilitySet(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	for i, c := range claims {
-		assert.ElementsMatch(t, []string{"pod", "container", "podtemplate"}, c.Capabilities, "claim poll %d", i)
+		// agentName is set, so the agent is durable: the poll restores the
+		// durable capability and the takeover group along with the rest.
+		assert.ElementsMatch(t, []string{"pod", "container", "podtemplate", "durable"}, c.Capabilities, "claim poll %d", i)
+		assert.Equal(t, "agent1", c.AgentName, "claim poll %d", i)
 	}
 }

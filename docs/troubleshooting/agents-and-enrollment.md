@@ -326,10 +326,12 @@ still sets `agent.config.podTemplates` fails `helm template` / `helm install` wi
 ### An agent exits after an upgrade with `status=400` and `unknown capability: podtemplate`
 
 **Symptom:** a new host agent or Kubernetes agent exits shortly after start and claims no jobs. A host
-agent's log ends with `permanent error, giving up retry`, `status=400` and
-`error=unknown capability: podtemplate` (the controller's response body). A Kubernetes agent has no retry
-wrapper: it reports the registration error itself and exits, with the same
-`unknown capability: podtemplate` text.
+agent's log ends with `permanent error, giving up retry` with `status=400` and
+`error="response omitted"`: the agent discards the response body, so the capability name is
+never in the agent log. A Kubernetes agent has no retry wrapper: it logs `k8s agent run` with
+`error="http 400: response omitted"` and exits. The controller does not log the rejection
+either; `unknown capability: podtemplate` appears only in the HTTP response of the
+registration request.
 
 **Cause:** the controller is older than the agent. The new agent advertises the `podtemplate`
 capability, and a controller that predates the PodTemplate resource rejects the registration. A 4xx
@@ -339,12 +341,29 @@ cannot send the agent the template content, so the agent must not run.
 **Fix:** upgrade the controller first, apply your `PodTemplate` resources, then restart the agents.
 See the [migration guide](../operator-manual/migrations/2026-12-09-controller-declared-pod-templates.md#upgrade-order).
 
+### An agent exits after an upgrade with `status=400` and `unknown capability: durable`
+
+**Symptom:** a new Kubernetes agent exits shortly after start and keeps restarting (a restart loop).
+Its log shows `k8s agent run` with `error="http 400: response omitted"`: the agent discards the
+response body, and the controller does not log the rejection, so `unknown capability: durable`
+appears only in the HTTP response of the registration request.
+
+**Cause:** the controller is older than the agent. A Kubernetes agent with an `agentName` and
+`durableRuns` not `false` advertises the `durable` capability, and a controller that predates durable
+runs rejects the registration. The agent registers with a single call, so the 400 is not retried and
+the agent exits; Kubernetes restarts it.
+
+**Fix:** upgrade the controller first, then the agents. As an interim, set
+`agent.config.durableRuns: false` (the agent then does not advertise `durable`). See
+[Upgrading without failing runs](../operator-manual/kubernetes-integration.md#upgrading-without-failing-runs).
+
 ### An agent exits after an upgrade with `status=400` and `unknown capability: hostcompat`
 
 **Symptom:** a new host agent that has a container runtime exits shortly after start and claims no
-jobs. Its log ends with `permanent error, giving up retry`, `status=400` and
-`error=unknown capability: hostcompat` (the controller's response body). Kubernetes agents are not
-affected: they do not advertise `hostcompat`.
+jobs. Its log ends with `permanent error, giving up retry` with `status=400` and
+`error="response omitted"` (the agent discards the response body and the controller does not log
+the rejection, so `unknown capability: hostcompat` appears only in the HTTP response).
+Kubernetes agents are not affected: they do not advertise `hostcompat`.
 
 **Cause:** the controller is older than the agent. Every host agent with a container runtime
 advertises the `hostcompat` capability (whether or not any job sets `podTemplate.hostCompatible`),

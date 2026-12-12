@@ -395,6 +395,14 @@ same volume `path` or workspace directory. Two agents that declare the same volu
 independent copies, not one shared one. See [Named volumes on
 Kubernetes](kubernetes-integration.md#named-volumes) and [Named volumes](agents.md#named-volumes).
 
+**Replicas take over each other's runs.** Replicas that share one `agentName` (and cluster and
+namespace) form a *takeover group*. When a replica is lost (Spot preemption, OOM kill, node
+loss), another replica of the group takes over the runs it was driving, provided the job Pods are
+still alive, and the runs continue instead of failing. A takeover needs a free `maxConcurrent`
+slot on the taking replica, so keep at least two replicas. See
+[Durable runs and Spot nodes](kubernetes-integration.md#durable-runs-and-spot-nodes) and
+[Orphaned-Run Recovery](#orphaned-run-recovery).
+
 ---
 
 ## Orphaned-Run Recovery
@@ -402,7 +410,11 @@ Kubernetes](kubernetes-integration.md#named-volumes) and [Named volumes](agents.
 Horizontal scaling of agents (above) prevents *new* Runs from being starved when an agent dies,
 but it does not by itself resolve a Run that an agent had already claimed at the moment it died.
 Without the mechanisms below, such a Run would stay `Running` forever (and, on k8s, its pod-per-run
-Pod would leak). Four independent pieces close this gap:
+Pod would leak). Four independent pieces close this gap. For a **durable run** (a run on a k8s-agent
+that has an `agentName`; see [Durable runs and Spot nodes](kubernetes-integration.md#durable-runs-and-spot-nodes))
+the first three do not fail the run: they hand it to another agent of the same group, and fail it
+only when none takes it over within `takeoverTimeout`. A run on a host agent, or a run claimed by an
+agent without `agentName` or with `durableRuns: false`, is failed as described below.
 
 ### 1. Agent heartbeat
 
@@ -436,7 +448,8 @@ which is worth investigating: it means something deleted a live agent's row.
 `internal/controller/stuckrun_reaper.go` runs `RunStuckRunReaper`, leader-elected the same way as
 the other background jobs (a dedicated PG advisory lock, `stuckRunReaperLockKey`, distinct from
 the scheduler/approval/cache/log-archiver/AppSource/run-retention/log-trim keys). Every **30s**, the leader calls
-`ListStuckRuns(staleAfter=90s, grace=60s)`, which finds `Running` runs where:
+`ListStuckRuns(staleAfter=90s, grace=60s)`, which finds `Running` runs where (a durable run found
+this way is flagged for takeover instead of failed; see below):
 
 - the claiming agent's `last_seen_at` is older than `staleAfter` (**90s**), **or**
 - the agent row is gone entirely (`LEFT JOIN` — covers `DeleteStaleAgents` having already removed it),
@@ -465,14 +478,44 @@ The stale-heartbeat branch is unaffected and still acts on the first sweep, so o
 recovery keeps its existing latency. The confirmation state is leader-local and in-memory: a leader
 change only delays such a reap by one confirmation window.
 
-For each stuck run, the reaper calls `store.MarkRunFinished(id, api.RunFailed)` — **not** a bulk
+For a **durable** run the reaper does not fail anything at this point. It marks the run *awaiting
+takeover* (the run stays `Running`, its steps and locks untouched) and logs
+
+```
+WARN stuck-run reaper: durable run awaits takeover (agent lost) runId=...
+```
+
+Agents of the run's group that could have claimed the run (the same label and capability check as a
+claim) poll for such runs every 10s (`orphanPollInterval`) and take one over
+when they have a free slot (`409` for the agents that lose the race). So a takeover starts about
+`staleAfter` (90s) + reaper interval (30s) + poll interval (10s) after the last heartbeat. If no
+agent takes the run over within **`takeoverTimeout`** (controller flag `--takeover-timeout`, env
+`UNIFIED_TAKEOVER_TIMEOUT`, default `10m`), the leader fails it with the run-log line
+`agent lost and no agent took the run over` and the log line `stuck-run reaper: failed durable run
+nobody took over`; its in-flight steps are marked interrupted, its locks released and its `call:`
+descendants cancelled, exactly as for a non-durable run.
+
+An agent that was only out of touch (a controller or database outage, a network partition) keeps
+driving its runs meanwhile. Its first heartbeat after the outage reports those runs as active,
+which clears their *awaiting takeover* flag, so the run is neither taken over by another agent nor
+failed by `takeoverTimeout` under its live owner. A finish from a driver that a takeover has
+already replaced is refused by the controller (it carries the driver's claim epoch).
+
+For every other stuck run, the reaper calls `store.MarkRunFinished(id, api.RunFailed)` — **not** a bulk
 `UPDATE runs` — because `MarkRunFinished` also releases the run's `mutex_holders` and
 `named_lock_slots` rows; a bulk update would leak those locks and block unrelated runs indefinitely.
 
-**The reaper fails the run; it does not re-queue it.** Re-running a partially-executed Run risks
-duplicating side effects that already happened on the dead agent (e.g. a deploy step that already
-ran) — the same trade-off GitHub Actions and similar systems make when a runner is lost. Recovery
-is a human decision (inspect the run, then manually re-trigger the job if it's safe to repeat).
+**For a non-durable run the reaper fails the run; it does not re-queue it.** Re-running a
+partially-executed Run risks duplicating side effects that already happened on the dead agent (e.g.
+a deploy step that already ran) — the same trade-off GitHub Actions and similar systems make when
+a runner is lost. Recovery is a human decision (inspect the run, then manually re-trigger the job
+if it's safe to repeat). A durable run avoids the problem differently: the takeover agent replays
+a journal, so a step that already finished is never executed again and a step that was running is
+re-attached, not restarted.
+
+The one exception to "never re-queued" is a durable run whose agent was lost **before its job Pod
+was ready** (volume-lock wait, Pod pending, image pull). No step has run, so the taking agent
+deletes any partial claim Pod, waits (up to the Pod's termination grace period plus 10 s) until it is gone, requeues the run, and it is claimed again from scratch. If the controller refuses the requeue, the run is failed with `k8s: the run's agent was lost before its pod was ready, and the run could not be put back in the queue`.
 
 ### 3. Agent-restart reconcile & force-shutdown report
 
@@ -484,7 +527,9 @@ heartbeat resumes immediately, so runs claimed by the previous process incarnati
 Both agents therefore call `POST /api/v1/agents/{id}/runs/reconcile` on startup, after registering
 and **before the first claim**: the controller fails every `Running` run still claimed by that agent
 ID, with the same semantics as the reaper (`Failed`, never re-queued, locks released, `call:`
-descendants cascade-cancelled). The call is retried until it succeeds — claiming with unreconciled
+descendants cascade-cancelled; a durable run is instead flagged awaiting takeover). A restarted
+k8s-agent has a new agent ID (it contains the Pod UID), so for it this call finds nothing: its
+predecessor's durable runs are taken over through the reaper path above. The call is retried until it succeeds — claiming with unreconciled
 orphans would leave the hole open.
 
 The standard agent also calls the same endpoint best-effort (3s budget) on **force shutdown**
@@ -496,7 +541,8 @@ handler — that case is covered by the startup reconcile (if the agent returns)
 ### 4. k8s orphan-pod GC
 
 The k8s-agent additionally leaks `ucd-run-*` Pods if not cleaned up, since pod-per-run does not
-reuse Pods across Runs. `internal/k8sagent/podgc.go` sweeps run Pods every **~1 minute** and deletes
+reuse Pods across Runs. (A durable run's Pod outlives its agent on purpose: the taking agent
+re-binds to it.) `internal/k8sagent/podgc.go` sweeps run Pods every **~1 minute** and deletes
 a Pod when its backing Run is terminal (`Succeeded` / `Failed` / `Cancelled`) or definitively gone
 (`GetRun` returns HTTP 404) — so it naturally cleans up Pods for runs the stuck-run reaper just
 Failed. Pods still owned by the Pod-reuse pool are never touched. Any other error resolving the Run
@@ -509,7 +555,9 @@ deleted, since deleting the Pod for a Run that's actually still live would spuri
 |---|---|---|
 | Heartbeat interval | 15s | Keeps a busy agent's `last_seen_at` fresh independent of claim polling |
 | Stuck-run reaper interval | 30s | How often the leader sweeps for stuck runs |
-| `staleAfter` | 90s | How stale an agent's heartbeat must be before its `Running` runs are reaped |
+| `staleAfter` | 90s | How stale an agent's heartbeat must be before its `Running` runs are reaped (or, for durable runs, flagged awaiting takeover) |
+| `takeoverTimeout` | 10m | How long a durable run may wait for another agent of its group to take it over before it is failed (`--takeover-timeout`, `UNIFIED_TAKEOVER_TIMEOUT`) |
+| `orphanPollInterval` | 10s | How often a durable k8s-agent asks for orphaned runs of its group (not configurable) |
 | Grace window | 60s | Runs claimed more recently than this are never reaped |
 | `DeleteStaleAgents` threshold | 5m | When an agent row itself is deleted; kept well above `staleAfter` |
 | k8s pod GC sweep interval | ~1m | How often orphaned `ucd-run-*` Pods are cleaned up |
@@ -604,7 +652,8 @@ spec:
 | PostgreSQL primary fails → failover | All controllers get temporary DB errors. `/readyz` returns 503 and they are rotated out. Auto-reconnect and leader re-election after promotion. |
 | S3 failure | API continues. Log archive/retrieval temporarily fails (leader retries). In-progress Runs continue on agents. |
 | All controllers down | In-progress Runs continue on agents, but results cannot be reported and claiming stops. Resumes after controller recovery. |
-| An agent dies mid-Run | Its `Running` run is failed (not re-queued) by the stuck-run reaper within `staleAfter` (90s) + reaper interval (30s) of its last heartbeat. See [Orphaned-Run Recovery](#orphaned-run-recovery). |
+| An agent dies mid-Run | Its `Running` run is failed (not re-queued) by the stuck-run reaper within `staleAfter` (90s) + reaper interval (30s) of its last heartbeat. See [Orphaned-Run Recovery](#orphaned-run-recovery). Exception: a durable k8s-agent run is taken over by another agent of its group instead (see the next row). |
+| A k8s-agent pod is killed (Spot preemption, OOM, node loss) while its job pod lives | Durable runs continue: after about 90s + 30s + 10s another agent of the same group (cluster + namespace + `agentName`) takes the run over and re-attaches to the running step. If no agent takes it over within `takeoverTimeout` (10m) the run fails with `agent lost and no agent took the run over`. A run lost before its job pod was ready is requeued. If the job pod is lost too, the run fails. See [Durable runs and Spot nodes](kubernetes-integration.md#durable-runs-and-spot-nodes). |
 | Deploy (rolling) | One replica at a time: drain → stop → start new version. Zero-downtime via `/readyz` 503 drain. |
 
 ---

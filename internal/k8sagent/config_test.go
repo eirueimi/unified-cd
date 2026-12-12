@@ -539,3 +539,40 @@ func TestConfig_UnknownKeysBehaviourUnchanged(t *testing.T) {
 	_, err := LoadConfig(p)
 	assert.NoError(t, err)
 }
+
+func TestConfig_DurableEnabled(t *testing.T) {
+	f := false
+	tr := true
+	cases := []struct {
+		name string
+		cfg  Config
+		env  string
+		want bool
+	}{
+		{name: "unset with agentName", cfg: Config{AgentName: "agent-a"}, want: true},
+		{name: "unset without agentName", cfg: Config{}, want: false},
+		{name: "explicit false", cfg: Config{AgentName: "agent-a", DurableRuns: &f}, want: false},
+		{name: "explicit true without agentName", cfg: Config{DurableRuns: &tr}, want: false},
+		{name: "env false", cfg: Config{AgentName: "agent-a"}, env: "false", want: false},
+		{name: "env true overrides file false", cfg: Config{AgentName: "agent-a", DurableRuns: &f}, env: "true", want: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.cfg
+			cfg.Server, cfg.EnrollmentPolicy = "https://cd.example.com", "p"
+			if tc.env != "" {
+				t.Setenv("UNIFIED_K8S_DURABLE_RUNS", tc.env)
+			}
+			require.NoError(t, cfg.Validate())
+			assert.Equal(t, tc.want, cfg.DurableEnabled())
+		})
+	}
+}
+
+func TestConfig_DurableRunsEnvInvalid(t *testing.T) {
+	t.Setenv("UNIFIED_K8S_DURABLE_RUNS", "maybe")
+	cfg := Config{Server: "https://cd.example.com", EnrollmentPolicy: "p"}
+	err := cfg.Validate()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "UNIFIED_K8S_DURABLE_RUNS")
+}

@@ -24,6 +24,10 @@ const (
 	// whose hostCompatible pod has something to drop requires it; an older host
 	// agent would not know the flag and would not log the drop. pod implies it.
 	CapHostCompat = "hostcompat"
+	// CapDurable: the Kubernetes agent journals its run state with the
+	// controller so another agent of the same takeover group can resume the
+	// run. Advertised by the agent, never required by a job.
+	CapDurable = "durable"
 )
 
 // NormalizeCapabilities returns caps with the implied capabilities added:
@@ -65,7 +69,7 @@ func LegacyAgentCapabilities() []string {
 
 // ValidCapability reports whether s is a known capability string.
 func ValidCapability(s string) bool {
-	return s == CapNative || s == CapContainer || s == CapPod || s == CapSecurityContext || s == CapPodTemplate || s == CapHostCompat
+	return s == CapNative || s == CapContainer || s == CapPod || s == CapSecurityContext || s == CapPodTemplate || s == CapHostCompat || s == CapDurable
 }
 
 // RequiredCaps infers the capabilities a run of spec needs from an agent:

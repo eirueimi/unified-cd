@@ -131,6 +131,15 @@ func claimTemplateName(pt *dsl.JobPodTemplate) string {
 // podLossLookupTimeout bounds the one GetPod explainPodLoss makes.
 var podLossLookupTimeout = 5 * time.Second
 
+// leaveIfRevoked reports whether err says the API server no longer accepts this
+// agent's credentials on a durable run. That means the agent's own pod was
+// deleted, not that the step failed: the journal is stopped so the
+// orchestrator ends the step without a verdict (the attempt stays open for the
+// agent that takes the run over, and nothing more is reported or torn down).
+func (b *k8sBackend) leaveIfRevoked(err error) bool {
+	return b.a.leaveIfRevokedJ(b.journal, b.runID, err)
+}
+
 // explainPodLoss turns an exec infrastructure error into one that says why the
 // pod went away, when the kubelet recorded a reason. It does one bounded GetPod
 // and, if the pod is Failed with a status reason or message (an eviction for
@@ -141,6 +150,10 @@ var podLossLookupTimeout = 5 * time.Second
 // run context done, lookup failed or timed out, NotFound, pod not terminal)
 // err is returned unchanged.
 func (b *k8sBackend) explainPodLoss(ctx context.Context, podName string, err error) error {
+	// Every step exec of a durable run passes through here.
+	if b.leaveIfRevoked(err) {
+		return err
+	}
 	if err == nil || ctx.Err() != nil {
 		return err
 	}

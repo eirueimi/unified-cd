@@ -434,6 +434,13 @@ agent has gone away by either route and fails the run rather than leaving it
 stuck forever. It fails (never re-queues) the run, since re-running
 partially-executed steps risks duplicating side effects like deploys.
 
+This applies to runs that are **not durable**: runs on a host agent, and runs on
+a Kubernetes agent that has no `agentName` or has `durableRuns: false`. A
+durable Kubernetes run is not failed here; it is handed to another agent of
+its group (see [the next entry](#run-failed-with-agent-lost-and-no-agent-took-the-run-over)).
+The reaper then logs `stuck-run reaper: durable run awaits takeover (agent lost)`
+instead of `failed orphaned run`.
+
 **Fix**
 
 This is expected recovery behavior, not a bug to work around — the run
@@ -447,6 +454,88 @@ fixed:
   no manual pod cleanup is required.
 - See [High Availability Guide: Orphaned-Run Recovery](../operator-manual/high-availability.md#orphaned-run-recovery)
   for the full heartbeat/reaper timing and design.
+
+## Run failed with `agent lost and no agent took the run over`
+
+**Symptom**
+
+A Kubernetes run that was `Running` ends `Failed` and its run log (step `-1`,
+stderr) ends with:
+
+```
+agent lost and no agent took the run over
+```
+
+The controller log shows `stuck-run reaper: failed durable run nobody took over`.
+
+**Cause**
+
+The run was [durable](../operator-manual/kubernetes-integration.md#durable-runs-and-spot-nodes):
+its agent was lost (Spot preemption, OOM kill, node loss), the reaper flagged
+the run as awaiting takeover, and no agent of the same takeover group (cluster +
+namespace + `agentName`) took it over within `--takeover-timeout` (env
+`UNIFIED_TAKEOVER_TIMEOUT`, default `10m`). Typical reasons:
+
+- Every agent of the group was gone for longer than the timeout (a node pool
+  that could not scale up in time, the whole Deployment scaled to zero).
+- The remaining agents had no free `maxConcurrent` slot for the whole window.
+- The remaining agents belong to another group: a different `agentName`,
+  namespace or cluster. Check `agentName` in each agent's config (the chart
+  default is `unified-cd-k8s-agent`).
+- The agents have `durableRuns: false`, or no `agentName`, so they do not poll
+  for orphaned runs.
+
+**Fix**
+
+Re-trigger the run once an agent of the group is running. To avoid a repeat:
+keep at least two replicas of the agent on different nodes, raise
+`--takeover-timeout` above your worst-case replacement time, and check that
+`maxConcurrent` leaves a free slot. If the job Pod was lost with the agent
+(Spot node hosting both), the run could not have been taken over anyway; put job
+Pods on on-demand nodes. See [Durable runs and Spot nodes](../operator-manual/kubernetes-integration.md#durable-runs-and-spot-nodes).
+
+## Run failed with `k8s: the run's agent was lost before its pod was ready, and the run could not be put back in the queue`
+
+**Symptom**
+
+A Kubernetes run fails with this line in its run log shortly after an agent was lost.
+
+**Cause**
+
+The agent was lost before the run's job Pod was `Running`, so no step had run and
+the run should have been requeued. The agent that took it over deleted the partial
+claim Pod and asked the controller to requeue the run, and the controller refused
+because the run is no longer `Running` and owned by this agent (for example it
+was cancelled or finished in the meantime). The run is then failed rather than
+left `Running`. (If the requeue call itself errors, for example a `403`, the agent
+only logs `k8s: could not requeue a taken-over run whose pod was never ready` and
+does not fail the run.)
+
+**Fix**
+
+Re-trigger the run. If it recurs while the run was not cancelled, check the
+controller log around the failure time.
+
+## Run failed with `k8s: the run's pod was lost while no agent was driving it`
+
+**Symptom**
+
+A Kubernetes run fails with this line in its run log right after a takeover.
+
+**Cause**
+
+The agent that drove the run was lost, and when another agent took the run
+over the run's job Pod was gone, not `Running`, or a different Pod (new UID)
+than the one the run started in. A durable run survives the loss of the
+**agent**, not of the **job Pod**: the step's output and process lived in
+that Pod. Common causes are a node drain, a Spot or node loss that also took the
+job Pod, an eviction (disk pressure), or someone deleting the Pod.
+
+**Fix**
+
+Re-trigger the run. Keep job Pods on nodes that are not preempted (on-demand
+nodes, or `podTemplate` affinity away from Spot nodes) when jobs are long, and
+drain nodes that run job Pods when no long runs are active.
 
 ## Run marked `Failed` by heartbeat reconcile after a lost claim
 
@@ -475,7 +564,10 @@ heartbeat simply hasn't landed yet isn't reaped prematurely) is failed as
 orphaned right there — instead of waiting for that agent to look dead via
 the much slower stale-heartbeat path. The run is failed, never re-queued,
 for the same reason the stuck-run reaper doesn't re-queue: re-running
-partially-executed steps can duplicate side effects.
+partially-executed steps can duplicate side effects. A *durable* Kubernetes
+run is the exception: instead of failing it, the controller flags it for
+takeover and another agent of the group resumes it (see
+[Durable runs and Spot nodes](../operator-manual/kubernetes-integration.md#durable-runs-and-spot-nodes)).
 
 **Fix**
 

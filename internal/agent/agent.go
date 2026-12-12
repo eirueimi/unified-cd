@@ -72,6 +72,10 @@ var heartbeatInterval = DefaultHeartbeatInterval
 type deferredHook struct {
 	label string
 	fn    func(context.Context)
+	// regSeq is the registration sequence number (journaled when the run is
+	// durable): drains run saves in ascending order, so a replaying agent
+	// repeats the order of the original.
+	regSeq int64
 }
 
 type postHookEntry struct {
@@ -81,6 +85,9 @@ type postHookEntry struct {
 	container string
 	stepIndex int
 	shell     []string
+	// regSeq is the registration sequence number: post hooks drain in
+	// descending order (last registered, first run).
+	regSeq int64
 }
 
 // Agent represents an agent that communicates with the master server to execute jobs.

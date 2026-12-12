@@ -33,6 +33,15 @@ poolIdleTimeout: ""
 # letters, digits and "-"); any other value is refused at startup, even with no volumes.
 # agentName: ci-main
 #
+# agentName is also the takeover group of durable runs: replicas that share it (and the cluster
+# and namespace) can take over each other's runs when an agent Pod is lost (Spot preemption, OOM
+# kill, node loss), so a run continues instead of failing as long as its job Pod is alive. Durable
+# runs are on by default once agentName is set (the Helm chart sets one); turn them off with
+# durableRuns: false (env UNIFIED_K8S_DURABLE_RUNS). The controller's --takeover-timeout
+# (UNIFIED_TAKEOVER_TIMEOUT, default 10m) bounds how long a lost run waits for a taker. See
+# docs/operator-manual/kubernetes-integration.md, "Durable runs and Spot nodes".
+# durableRuns: true
+#
 # The agent's Role needs get, list, create, update, patch and delete on persistentvolumeclaims
 # (see charts/unified-cd/templates/agent/rbac.yaml); delete is used only to reclaim a
 # reclaimPolicy: Delete volume. A freshly provisioned PVC is usually root-owned: a job

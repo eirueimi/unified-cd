@@ -99,6 +99,22 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		return 0
 
+	case "exec-detached":
+		return runExecDetached(args[1:], stderr)
+
+	case "follow":
+		return runFollow(args[1:], stdout, stderr)
+
+	case "status":
+		return runStatus(args[1:], stdout, stderr)
+
+	case "signal":
+		return runSignal(args[1:], stderr)
+
+	case "__supervise":
+		// Hidden: re-exec'd by exec-detached; not part of the usage text.
+		return shim.SuperviseArgs(args[1:])
+
 	case "--install":
 		if len(args) != 2 {
 			usage(stderr)
@@ -117,7 +133,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: ucd-sh -c <script> | ucd-sh env [NAME=VALUE]... -- <command> [args]... | ucd-sh pause | ucd-sh statfs <path> | ucd-sh fsgroup [--policy=Always|OnRootMismatch] [--exclude=<path>]... <gid> <dir>... | ucd-sh chown-as <uid>:<gid> <path>... | ucd-sh secctx-probe <dir> | ucd-sh --install <path>")
+	fmt.Fprintln(w, "usage: ucd-sh -c <script> | ucd-sh env [NAME=VALUE]... -- <command> [args]... | ucd-sh pause | ucd-sh statfs <path> | ucd-sh fsgroup [--policy=Always|OnRootMismatch] [--exclude=<path>]... <gid> <dir>... | ucd-sh chown-as <uid>:<gid> <path>... | ucd-sh secctx-probe <dir> | ucd-sh exec-detached --dir <dir> [--attach-only] -- <command> [args]... | ucd-sh follow --dir <dir> [--stdout-from <n>] [--stderr-from <n>] | ucd-sh status --dir <dir> | ucd-sh signal --dir <dir> TERM|KILL | ucd-sh --install <path>")
 }
 
 // runFsGroup parses `fsgroup [--policy=Always|OnRootMismatch] [--exclude=<path>]... <gid> <dir>...`.

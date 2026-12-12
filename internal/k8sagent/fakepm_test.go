@@ -28,6 +28,8 @@ type fakePM struct {
 	getBlock bool
 	getCalls int
 	createCount int
+	// createErr, when set, makes CreatePod fail (nothing is created).
+	createErr error
 
 	created   *corev1.Pod
 	createdNm string
@@ -102,6 +104,9 @@ type fakePM struct {
 }
 
 func (f *fakePM) CreatePod(_ context.Context, pod *corev1.Pod) (*corev1.Pod, error) {
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
 	f.mu.Lock()
 	f.created = pod
 	f.createCount++

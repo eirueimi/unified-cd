@@ -176,8 +176,11 @@ agent:
   # start with https://.
   server: ""
   # Deep-merged over the chart-computed agent config (enrollment policy,
-  # labels, job namespace, maxConcurrent, podImage). The artifact sidecar needs
-  # no store credentials or Secret: it uses URLs issued by the controller.
+  # labels, job namespace, maxConcurrent, podImage, agentName). The computed
+  # agentName (unified-cd-k8s-agent) names the takeover group of every replica,
+  # which is what makes their runs durable; set agent.config.agentName to use
+  # another name, or agent.config.durableRuns: false to turn durable runs off.
+  # The artifact sidecar needs no store credentials or Secret: it uses URLs issued by the controller.
   # Maps are merged key by key, but a list you supply (for example labels)
   # replaces the computed list entirely.
   config: {}
@@ -198,7 +201,10 @@ agent:
   # rollout) the agent stops claiming and lets in-flight runs finish, but
   # Kubernetes SIGKILLs the Pod when this period ends, so it is the effective
   # cap on the agent's drainTimeout (0 = wait forever). Without it Kubernetes
-  # would use its 30s default and fail any step running longer. Set it above
+  # would use its 30s default and fail any non-durable step running longer. A
+  # durable run (the default: agentName is set) is not failed when the Pod is
+  # killed; another agent takes it over, so the grace period only decides how
+  # many runs finish in place instead of being taken over. Set it above
   # your longest step plus cleanup (5 x finallyTimeout, 50m by default). The
   # old Pod lingers up to this long after a rollout; the RollingUpdate default
   # starts the new Pod first, so new runs are not delayed. Does not protect job

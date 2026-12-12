@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -429,20 +430,28 @@ func (p *Postgres) CreateRun(ctx context.Context, jobName string, params map[str
 	}
 	const q = `
 		INSERT INTO runs(job_name, params, spec, agent_selector, required_caps, triggered_by, detached, display_name,
-		                 trigger, job_labels, job_annotations, scheduled_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9, $10, $11, $12)
+		                 trigger, job_labels, job_annotations, scheduled_at, call_parent_run_id, call_idempotency_key)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9, $10, $11, $12, NULLIF($13, '')::uuid, NULLIF($14, ''))
 		RETURNING id, job_name, status, params, created_at, updated_at, triggered_by, display_name,
 		          trigger, job_labels, job_annotations, scheduled_at;
 	`
+	// The parent column is only meaningful together with a key.
+	callParent := ""
+	if origin.Call.Key != "" {
+		callParent = origin.Call.ParentRunID
+	}
 	var r api.Run
 	var paramsOut, labelsOut, annotationsOut []byte
 	var status string
 	var displayNameOut *string
 	err = p.pool.QueryRow(ctx, q, jobName, paramsJSON, spec, agentSelector, requiredCaps, triggeredBy, detached, displayName,
-		origin.Trigger, jobLabels, jobAnnotations, origin.ScheduledAt).
+		origin.Trigger, jobLabels, jobAnnotations, origin.ScheduledAt, callParent, origin.Call.Key).
 		Scan(&r.ID, &r.JobName, &status, &paramsOut, &r.CreatedAt, &r.UpdatedAt, &r.TriggeredBy, &displayNameOut,
 			&r.Trigger, &labelsOut, &annotationsOut, &r.ScheduledAt)
 	if err != nil {
+		if origin.Call.Key != "" && isUniqueViolation(err) {
+			return nil, ErrDuplicateChildRun
+		}
 		return nil, fmt.Errorf("create run: %w", err)
 	}
 	r.JobLabels = stringMapFromJSON(labelsOut)
@@ -556,7 +565,7 @@ func JobNotFoundError() error {
 var ErrArchiveIncomplete = errors.New("archive does not cover all of the run's logs")
 
 func (p *Postgres) GetRun(ctx context.Context, id string) (*api.Run, error) {
-	const q = `SELECT id, job_name, status, params, created_at, updated_at, triggered_by, claimed_by, display_name, COALESCE(trigger, ''), job_labels, job_annotations, scheduled_at FROM runs WHERE id = $1`
+	const q = `SELECT id, job_name, status, params, created_at, updated_at, triggered_by, claimed_by, display_name, COALESCE(trigger, ''), job_labels, job_annotations, scheduled_at, durable, claim_epoch, takeover_after FROM runs WHERE id = $1`
 	var r api.Run
 	var paramsOut, labelsOut, annotationsOut []byte
 	var status string
@@ -564,7 +573,7 @@ func (p *Postgres) GetRun(ctx context.Context, id string) (*api.Run, error) {
 	var displayName *string
 	err := p.pool.QueryRow(ctx, q, id).
 		Scan(&r.ID, &r.JobName, &status, &paramsOut, &r.CreatedAt, &r.UpdatedAt, &r.TriggeredBy, &claimedBy, &displayName,
-			&r.Trigger, &labelsOut, &annotationsOut, &r.ScheduledAt)
+			&r.Trigger, &labelsOut, &annotationsOut, &r.ScheduledAt, &r.Durable, &r.ClaimEpoch, &r.TakeoverAfter)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, RunNotFoundError(id)
 	}
@@ -1085,10 +1094,21 @@ func (p *Postgres) claimNextRun(ctx context.Context, agentID string, agentLabels
 		    LIMIT 1
 		    FOR UPDATE OF r SKIP LOCKED
 		)
-		UPDATE runs r SET claimed_by = $1, claimed_at = NOW(), updated_at = NOW(), status = 'Running'
-		FROM picked WHERE r.id = picked.id
+		UPDATE runs r SET claimed_by = $1, claimed_at = NOW(), updated_at = NOW(), status = 'Running',
+		       -- A run is durable only when the claiming agent advertises the
+		       -- capability AND has a takeover group; the group is stamped on
+		       -- the run because the agent row can be deleted before takeover.
+		       durable = (a.takeover_group IS NOT NULL AND 'durable' = ANY(COALESCE(a.capabilities, '{}'))),
+		       takeover_group = a.takeover_group,
+		       -- The epoch only ever grows (claim, takeover and requeue each
+		       -- add one), so a driver of an earlier claim of this run never
+		       -- matches the current epoch again, even under the same agent ID.
+		       claim_epoch = r.claim_epoch + 1,
+		       takeover_after = NULL
+		FROM picked LEFT JOIN agents a ON a.id = $1
+		WHERE r.id = picked.id
 		RETURNING r.id, r.job_name, r.status, r.params, r.spec, r.created_at, r.updated_at,
-		          r.triggered_by, r.display_name, COALESCE(r.trigger, ''), r.job_labels, r.job_annotations, r.scheduled_at;
+		          r.triggered_by, r.display_name, COALESCE(r.trigger, ''), r.job_labels, r.job_annotations, r.scheduled_at, r.durable, r.claim_epoch;
 	`
 	var cr ClaimedRun
 	var status string
@@ -1096,7 +1116,7 @@ func (p *Postgres) claimNextRun(ctx context.Context, agentID string, agentLabels
 	var displayName *string
 	err := p.pool.QueryRow(ctx, q, agentID, agentLabels, detached, busyVolumes, dsl.LegacyAgentCapabilities()).
 		Scan(&cr.ID, &cr.JobName, &status, &paramsOut, &cr.Spec, &cr.CreatedAt, &cr.UpdatedAt,
-			&cr.TriggeredBy, &displayName, &cr.Trigger, &labelsOut, &annotationsOut, &cr.ScheduledAt)
+			&cr.TriggeredBy, &displayName, &cr.Trigger, &labelsOut, &annotationsOut, &cr.ScheduledAt, &cr.Durable, &cr.ClaimEpoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -1116,24 +1136,68 @@ func (p *Postgres) claimNextRun(ctx context.Context, agentID string, agentLabels
 	return &cr, nil
 }
 
-// RequeueClaimedRun reverses exactly the three columns claimNextRun's UPDATE
-// wrote (status, claimed_by, claimed_at), so the run goes back to the queue in
-// the state it was picked from. Nothing else is written between the claim and
+// RequeueClaimedRun reverses exactly the columns claimNextRun's UPDATE wrote
+// (status, claimed_by, claimed_at and the durable state: durable, takeover_group,
+// takeover_after; claim_epoch is advanced, never reset, so no driver of the
+// claim being undone can match a later claim's epoch) and deletes the run's
+// journal and keyed log offsets, so the run goes
+// back to the queue in the state it was picked from. Nothing else is written between the claim and
 // a caller's decision to requeue: the run's concurrency slot was taken at
 // Pending -> Queued and is untouched here, its planned steps were written at
 // creation, and no step has reported, so the run loses nothing by going back.
 //
 // The CAS on status = 'Running' AND claimed_by = the same agent means this can
 // never take a run away from an agent that is already executing it, and never
-// resurrects a run that was cancelled in the interim.
+// resurrects a run that was cancelled in the interim. A run whose journal
+// records run/pod-ready is refused with ErrRequeueAfterPodReady.
 func (p *Postgres) RequeueClaimedRun(ctx context.Context, runID, agentID string) (bool, error) {
-	ct, err := p.pool.Exec(ctx, `
-		UPDATE runs SET status = 'Queued', claimed_by = NULL, claimed_at = NULL, updated_at = NOW()
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("requeue claimed run: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	// Ruling T4c: a run whose journal records its pod as ready may have run
+	// steps and produced output, so it is never put back in the queue. The
+	// run row is locked first so the check is ordered against a concurrent
+	// journal append (AppendRunJournal locks the same row).
+	var locked string
+	err = tx.QueryRow(ctx, `SELECT id FROM runs WHERE id = $1 FOR UPDATE`, runID).Scan(&locked)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("requeue claimed run: %w", err)
+	}
+	var ready bool
+	if err := tx.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM run_journal WHERE run_id = $1 AND key = 'run/pod-ready')`, runID).Scan(&ready); err != nil {
+		return false, fmt.Errorf("requeue claimed run: %w", err)
+	}
+	if ready {
+		return false, ErrRequeueAfterPodReady
+	}
+	ct, err := tx.Exec(ctx, `
+		UPDATE runs SET status = 'Queued', claimed_by = NULL, claimed_at = NULL, updated_at = NOW(),
+		       durable = false, claim_epoch = claim_epoch + 1, takeover_after = NULL, takeover_group = NULL
 		WHERE id = $1 AND status = 'Running' AND claimed_by = $2`, runID, agentID)
 	if err != nil {
 		return false, fmt.Errorf("requeue claimed run: %w", err)
 	}
-	return ct.RowsAffected() > 0, nil
+	if ct.RowsAffected() == 0 {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM run_journal WHERE run_id = $1`, runID); err != nil {
+		return false, fmt.Errorf("requeue claimed run: %w", err)
+	}
+	// The keyed log offsets go too: a re-run of a step after the requeue
+	// writes the same stream keys, and stale offsets would drop its lines.
+	if _, err := tx.Exec(ctx, `DELETE FROM run_log_offsets WHERE run_id = $1`, runID); err != nil {
+		return false, fmt.Errorf("requeue claimed run: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("requeue claimed run: %w", err)
+	}
+	return true, nil
 }
 
 func (p *Postgres) MarkRunRunning(ctx context.Context, runID string) error {
@@ -1157,7 +1221,23 @@ func (p *Postgres) MarkRunFinished(ctx context.Context, runID string, status api
 // so the caller can signal that the finish report was a late/no-op rather than a
 // fresh success. The CAS guard (WHERE status NOT IN terminal set) is unchanged.
 func (p *Postgres) FinishRun(ctx context.Context, runID string, status api.RunStatus) (updated bool, err error) {
-	return p.finishRunFrom(ctx, runID, "", status)
+	return p.finishRunFrom(ctx, runID, "", status, nil)
+}
+
+// FinishRunFenced is FinishRun for a durable run's driver: the write lands only
+// while agentID still owns the run at claim epoch epoch. A run that is not
+// terminal but is now owned by another agent or epoch (a takeover or a
+// requeue and re-claim superseded the caller) returns ErrJournalEpoch and is
+// left untouched; an already-terminal run returns updated=false as FinishRun
+// does.
+func (p *Postgres) FinishRunFenced(ctx context.Context, runID, agentID string, epoch int, status api.RunStatus) (updated bool, err error) {
+	return p.finishRunFrom(ctx, runID, "", status, &finishFence{agentID: agentID, epoch: epoch})
+}
+
+// finishFence is the owner and claim epoch a fenced finish must still match.
+type finishFence struct {
+	agentID string
+	epoch   int
 }
 
 // FinishRunIfStatus is FinishRun with an additional CAS on the run's CURRENT
@@ -1175,7 +1255,7 @@ func (p *Postgres) FinishRunIfStatus(ctx context.Context, runID string, expected
 	if expected == "" {
 		return false, fmt.Errorf("expected status must not be empty")
 	}
-	return p.finishRunFrom(ctx, runID, expected, status)
+	return p.finishRunFrom(ctx, runID, expected, status, nil)
 }
 
 // finishRunFrom terminalizes a run and releases its concurrency locks in one
@@ -1189,7 +1269,10 @@ func (p *Postgres) FinishRunIfStatus(ctx context.Context, runID string, expected
 // mutex and named-lock slot out from under its live holder, letting a successor
 // acquire a mutex the original holder is still executing inside. A caller that did
 // not terminalize the run does not own the run's locks and must not release them.
-func (p *Postgres) finishRunFrom(ctx context.Context, runID string, expected, status api.RunStatus) (updated bool, err error) {
+//
+// fence, when non-nil, additionally requires the run to be claimed by
+// fence.agentID at claim epoch fence.epoch (see FinishRunFenced).
+func (p *Postgres) finishRunFrom(ctx context.Context, runID string, expected, status api.RunStatus, fence *finishFence) (updated bool, err error) {
 	switch status {
 	case api.RunSucceeded, api.RunFailed, api.RunCancelled:
 	default:
@@ -1201,6 +1284,25 @@ func (p *Postgres) finishRunFrom(ctx context.Context, runID string, expected, st
 		return false, err
 	}
 	defer tx.Rollback(ctx)
+
+	if fence != nil {
+		// Lock the row so a takeover cannot slip in between this check and
+		// the UPDATE below.
+		var cur string
+		var claimedBy *string
+		var epoch int
+		err := tx.QueryRow(ctx, `SELECT status, claimed_by, claim_epoch FROM runs WHERE id = $1 FOR UPDATE`, runID).Scan(&cur, &claimedBy, &epoch)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, RunNotFoundError(runID)
+		}
+		if err != nil {
+			return false, err
+		}
+		terminal := cur == string(api.RunSucceeded) || cur == string(api.RunFailed) || cur == string(api.RunCancelled)
+		if !terminal && (claimedBy == nil || *claimedBy != fence.agentID || epoch != fence.epoch) {
+			return false, ErrJournalEpoch
+		}
+	}
 
 	tag, err := tx.Exec(ctx,
 		`UPDATE runs SET status = $1, updated_at = NOW()
@@ -1229,6 +1331,13 @@ WHERE id = $2 AND status NOT IN ('Succeeded', 'Failed', 'Cancelled')
 	if _, err := tx.Exec(ctx,
 		`UPDATE named_lock_slots SET run_id = NULL, acquired_at = NULL WHERE run_id = $1`,
 		runID); err != nil {
+		return false, err
+	}
+	// The journal is working state for takeover, not history.
+	if _, err := tx.Exec(ctx, `DELETE FROM run_journal WHERE run_id = $1`, runID); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM run_log_offsets WHERE run_id = $1`, runID); err != nil {
 		return false, err
 	}
 
@@ -1676,6 +1785,19 @@ func (p *Postgres) AppendLogs(ctx context.Context, lines []LogAppend) ([]int64, 
 	out := make([]int64, len(lines))
 	for _, runID := range order {
 		idx := byRun[runID]
+		keyed := false
+		for _, i := range idx {
+			if lines[i].StreamKey != "" {
+				keyed = true
+				break
+			}
+		}
+		if keyed {
+			if err := p.appendKeyedLogs(ctx, runID, lines, idx, out); err != nil {
+				return nil, fmt.Errorf("append logs for run %s: %w", runID, err)
+			}
+			continue
+		}
 		steps := make([]int32, len(idx))
 		streams := make([]string, len(idx))
 		stamps := make([]time.Time, len(idx))
@@ -1729,6 +1851,136 @@ func (p *Postgres) AppendLogs(ctx context.Context, lines []LogAppend) ([]int64, 
 		p.notifyLogAppended(ctx, runID, seqs[len(seqs)-1])
 	}
 	return out, nil
+}
+
+// appendKeyedLogs is AppendLogs' path for a run group containing lines with a
+// StreamKey. In one transaction it locks the run's offset rows for the keys
+// involved, drops lines whose EndOffset is already covered (out[i] =
+// LogSeqDuplicate), inserts the rest in input order and advances each key's
+// offset to the greatest EndOffset written. A sealed run drops everything
+// (out[i] stays 0), as on the plain path.
+func (p *Postgres) appendKeyedLogs(ctx context.Context, runID string, lines []LogAppend, idx []int, out []int64) error {
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var sealed bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM run_log_archives WHERE run_id = $1::uuid)`, runID).Scan(&sealed); err != nil {
+		return err
+	}
+	if sealed {
+		return nil
+	}
+
+	var keys []string
+	seen := map[string]bool{}
+	for _, i := range idx {
+		if k := lines[i].StreamKey; k != "" && !seen[k] {
+			seen[k] = true
+			keys = append(keys, k)
+		}
+	}
+	// Create missing rows (-1 = nothing written yet) so FOR UPDATE has
+	// something to lock; ordered locking keeps concurrent writers deadlock-free.
+	sort.Strings(keys)
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO run_log_offsets(run_id, stream_key, end_offset)
+		 SELECT $1::uuid, k, -1 FROM unnest($2::text[]) AS k ON CONFLICT DO NOTHING`, runID, keys); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx,
+		`SELECT stream_key, end_offset FROM run_log_offsets
+		 WHERE run_id = $1::uuid AND stream_key = ANY($2::text[]) ORDER BY stream_key FOR UPDATE`, runID, keys)
+	if err != nil {
+		return err
+	}
+	stored := make(map[string]int64, len(keys))
+	for rows.Next() {
+		var k string
+		var o int64
+		if err := rows.Scan(&k, &o); err != nil {
+			rows.Close()
+			return err
+		}
+		stored[k] = o
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	var keep []int
+	maxEnd := map[string]int64{}
+	for _, i := range idx {
+		l := lines[i]
+		if l.StreamKey != "" {
+			if l.EndOffset <= stored[l.StreamKey] {
+				out[i] = LogSeqDuplicate
+				continue
+			}
+			if l.EndOffset > maxEnd[l.StreamKey] {
+				maxEnd[l.StreamKey] = l.EndOffset
+			}
+		}
+		keep = append(keep, i)
+	}
+	if len(keep) == 0 {
+		return tx.Commit(ctx)
+	}
+
+	steps := make([]int32, len(keep))
+	streams := make([]string, len(keep))
+	stamps := make([]time.Time, len(keep))
+	texts := make([]string, len(keep))
+	for j, i := range keep {
+		steps[j] = int32(lines[i].StepIndex)
+		streams[j] = lines[i].Stream
+		stamps[j] = lines[i].Timestamp
+		texts[j] = lines[i].Line
+	}
+	irows, err := tx.Query(ctx, `
+		INSERT INTO logs(run_id, step_index, stream, ts, line)
+		SELECT $1::uuid, s.step_index, s.stream, s.ts, s.line
+		FROM unnest($2::int[], $3::text[], $4::timestamptz[], $5::text[])
+			WITH ORDINALITY AS s(step_index, stream, ts, line, ord)
+		ORDER BY s.ord
+		RETURNING seq`, runID, steps, streams, stamps, texts)
+	if err != nil {
+		return err
+	}
+	seqs := make([]int64, 0, len(keep))
+	for irows.Next() {
+		var seq int64
+		if err := irows.Scan(&seq); err != nil {
+			irows.Close()
+			return err
+		}
+		seqs = append(seqs, seq)
+	}
+	irows.Close()
+	if err := irows.Err(); err != nil {
+		return err
+	}
+	if len(seqs) != len(keep) {
+		return fmt.Errorf("inserted %d of %d lines", len(seqs), len(keep))
+	}
+	for j, i := range keep {
+		out[i] = seqs[j]
+	}
+	for k, end := range maxEnd {
+		if _, err := tx.Exec(ctx,
+			`UPDATE run_log_offsets SET end_offset = GREATEST(end_offset, $3) WHERE run_id = $1::uuid AND stream_key = $2`,
+			runID, k, end); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	p.notifyLogAppended(ctx, runID, seqs[len(seqs)-1])
+	return nil
 }
 
 func (p *Postgres) TailLogs(ctx context.Context, runID string, afterSeq int64, limit int) ([]api.LogLine, error) {
@@ -2221,6 +2473,7 @@ func (p *Postgres) ListStuckRuns(ctx context.Context, staleAfter, grace time.Dur
 		  AND r.claimed_at IS NOT NULL
 		  AND r.claimed_at < NOW() - make_interval(secs => $2)
 		  AND (a.id IS NULL OR a.last_seen_at < NOW() - make_interval(secs => $1))
+		  AND r.takeover_after IS NULL
 	`
 	rows, err := p.pool.Query(ctx, q, staleAfter.Seconds(), grace.Seconds())
 	if err != nil {

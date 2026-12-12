@@ -23,6 +23,9 @@ import (
 type HTTPError struct {
 	StatusCode int
 	Body       string
+	// RetryAfter is the answer's Retry-After header as a duration (0 when
+	// absent or unparsable).
+	RetryAfter time.Duration
 }
 
 func (e *HTTPError) Error() string {
@@ -146,12 +149,32 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
-		return resp.StatusCode, &HTTPError{StatusCode: resp.StatusCode, Body: "response omitted"}
+		return resp.StatusCode, &HTTPError{StatusCode: resp.StatusCode, Body: "response omitted", RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
 	if out != nil && resp.StatusCode != http.StatusNoContent {
 		return resp.StatusCode, json.NewDecoder(resp.Body).Decode(out)
 	}
 	return resp.StatusCode, nil
+}
+
+// parseRetryAfter reads a Retry-After header: delay seconds or an HTTP date.
+// It returns 0 when the header is absent, unparsable or in the past.
+func parseRetryAfter(v string) time.Duration {
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 func (c *Client) doAuthorized(ctx context.Context, method, path string, payload []byte, hasBody bool) (*http.Response, error) {
@@ -285,6 +308,26 @@ func (c *Client) FinishRun(ctx context.Context, agentID, runID string, status ap
 	return err
 }
 
+// FinishRunAtEpoch is FinishRun for a durable run's driver: the controller
+// applies it only while agentID still owns the run at claim epoch epoch, and
+// answers 409 to a driver that a takeover or a requeue superseded.
+func (c *Client) FinishRunAtEpoch(ctx context.Context, agentID, runID string, status api.RunStatus, epoch int) error {
+	body := map[string]any{"status": string(status), "claimEpoch": epoch}
+	_, err := c.do(ctx, http.MethodPost,
+		fmt.Sprintf("/api/v1/agents/%s/runs/%s/finish", agentID, runID),
+		body, nil)
+	return err
+}
+
+// FinishRunFenced finishes the run, fenced by j's claim epoch when j journals
+// a durable run, or unfenced (FinishRun) otherwise.
+func FinishRunFenced(ctx context.Context, c *Client, agentID, runID string, status api.RunStatus, j *Journal) error {
+	if j.Enabled() {
+		return c.FinishRunAtEpoch(ctx, agentID, runID, status, j.Epoch())
+	}
+	return c.FinishRun(ctx, agentID, runID, status)
+}
+
 // ErrParentRunAlreadyTerminal is returned by CreateChildRun when the parent run
 // finalized (e.g. reaper-failed or cancelled) between the agent claiming the
 // call: step and spawning the child. The controller declines to create a child
@@ -304,12 +347,20 @@ var ErrParentRunAlreadyTerminal = errors.New("parent run already terminal; child
 // controller records the parent link before replying so the child never runs
 // without it.
 func (c *Client) CreateChildRun(ctx context.Context, agentID, parentRunID, jobName string, params map[string]string, step api.ClaimStep) (api.Run, error) {
+	return c.CreateChildRunIdempotent(ctx, agentID, parentRunID, jobName, params, step, "")
+}
+
+// CreateChildRunIdempotent is CreateChildRun with an idempotency key: the
+// controller returns the already-created child for a repeated (parent, key)
+// instead of creating a second one. An empty key disables the guarantee.
+func (c *Client) CreateChildRunIdempotent(ctx context.Context, agentID, parentRunID, jobName string, params map[string]string, step api.ClaimStep, idempotencyKey string) (api.Run, error) {
 	body := api.CreateChildRunRequest{
 		TriggerRunRequest: api.TriggerRunRequest{JobName: jobName, Params: params},
 		StageIndex:        step.StageIndex,
 		StepIndex:         step.Index,
 		Variant:           step.MatrixKey,
 		StepName:          step.DisplayName(),
+		IdempotencyKey:    idempotencyKey,
 	}
 	// The success response is a full api.Run; the terminal-parent response is
 	// respondRunWriteVerdict's {"runId":…, "alreadyFinalized":true} (which
@@ -540,4 +591,91 @@ func (c *Client) downloadArtifact(ctx context.Context, claimRunID, runID, name, 
 	}
 	// Link entries are refused, exactly as the k8s sidecar's download does.
 	return extract(resp.Body, destDir)
+}
+
+// ErrRunAlreadyFinalized is returned by AppendJournal when the controller
+// reports the run already finalized (200 {"alreadyFinalized":true}); there is
+// nothing left to journal.
+var ErrRunAlreadyFinalized = errors.New("run already finalized at the controller")
+
+// ErrTakeoverLost is returned by TakeoverRun when another agent won the run
+// (409).
+var ErrTakeoverLost = errors.New("takeover lost to another agent")
+
+// AppendJournal appends entries to a durable run's journal. Failures are an
+// *HTTPError; callers can tell ownership loss (403, e.g. after a takeover)
+// from other 4xx (409 wrong epoch, 422 seq/key conflict, 400 malformed) by
+// StatusCode. Retry policy is the caller's.
+func (c *Client) AppendJournal(ctx context.Context, agentID, runID string, req api.JournalAppendRequest) error {
+	var resp struct {
+		AlreadyFinalized bool `json:"alreadyFinalized"`
+	}
+	path := fmt.Sprintf("/api/v1/agents/%s/runs/%s/journal", agentID, runID)
+	_, err := c.do(ctx, http.MethodPost, path, req, &resp)
+	// An append is idempotent (a row whose key exists with the same payload
+	// is skipped), so a 401 is safe to answer by discarding the credential and
+	// sending once more, unlike other POSTs (see do).
+	var he *HTTPError
+	if errors.As(err, &he) && he.StatusCode == http.StatusUnauthorized {
+		c.invalidateToken()
+		_, err = c.do(ctx, http.MethodPost, path, req, &resp)
+	}
+	if err != nil {
+		return err
+	}
+	if resp.AlreadyFinalized {
+		return ErrRunAlreadyFinalized
+	}
+	return nil
+}
+
+// GetJournal reads a durable run's journal and log offsets.
+func (c *Client) GetJournal(ctx context.Context, agentID, runID string) (api.JournalResponse, error) {
+	var out api.JournalResponse
+	_, err := c.do(ctx, http.MethodGet,
+		fmt.Sprintf("/api/v1/agents/%s/runs/%s/journal", agentID, runID), nil, &out)
+	return out, err
+}
+
+// ListOrphanedRuns lists durable runs of the agent's takeover group awaiting
+// takeover. detached selects detached runs rather than attached ones.
+func (c *Client) ListOrphanedRuns(ctx context.Context, agentID string, detached bool, limit int) ([]api.OrphanedRun, error) {
+	q := url.Values{}
+	if detached {
+		q.Set("kind", "detached")
+	}
+	if limit > 0 {
+		q.Set("limit", strconv.Itoa(limit))
+	}
+	path := fmt.Sprintf("/api/v1/agents/%s/runs/orphaned", agentID)
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	var out []api.OrphanedRun
+	_, err := c.do(ctx, http.MethodGet, path, nil, &out)
+	return out, err
+}
+
+// TakeoverRun claims an orphaned durable run. A 409 (another agent won) is
+// reported as ErrTakeoverLost.
+func (c *Client) TakeoverRun(ctx context.Context, agentID, runID string) (api.TakeoverResponse, error) {
+	var out api.TakeoverResponse
+	_, err := c.do(ctx, http.MethodPost,
+		fmt.Sprintf("/api/v1/agents/%s/runs/%s/takeover", agentID, runID), nil, &out)
+	var he *HTTPError
+	if errors.As(err, &he) && he.StatusCode == http.StatusConflict {
+		return api.TakeoverResponse{}, ErrTakeoverLost
+	}
+	return out, err
+}
+
+// RequeueRun returns an orphaned durable run to the queue and reports whether
+// the controller requeued it.
+func (c *Client) RequeueRun(ctx context.Context, agentID, runID string) (bool, error) {
+	var out struct {
+		Requeued bool `json:"requeued"`
+	}
+	_, err := c.do(ctx, http.MethodPost,
+		fmt.Sprintf("/api/v1/agents/%s/runs/%s/requeue", agentID, runID), nil, &out)
+	return out.Requeued, err
 }

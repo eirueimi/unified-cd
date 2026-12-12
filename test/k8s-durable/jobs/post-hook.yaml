@@ -1,0 +1,16 @@
+# Scenario (d): the run is inside a 120 s post: hook when the agent pod is killed.
+apiVersion: unified-cd/v1
+kind: Job
+metadata:
+  name: e2e-post-hook
+spec:
+  agentSelector:
+    - kind:kubernetes
+  steps:
+    - name: main
+      run: echo main-done
+      post:
+        run: |
+          echo post-start
+          sleep 120
+          echo post-done

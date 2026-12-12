@@ -93,7 +93,8 @@ func (c *claimedByCache) put(runID, owner string) {
 
 // agentRunGuard validates an agent write against the target run. With
 // rejectTerminal=false a cached ownership match answers without touching the
-// DB (claimed_by never changes once set); rejectTerminal=true always fetches
+// DB (claimed_by never changes once set on a non-durable run; a durable
+// run is never cached because a takeover reassigns it); rejectTerminal=true always fetches
 // the run because status is only sticky once terminal.
 func (s *Server) agentRunGuard(ctx context.Context, agentID, runID string, rejectTerminal bool) (runWriteVerdict, error) {
 	if !rejectTerminal {
@@ -117,7 +118,11 @@ func (s *Server) agentRunGuard(ctx context.Context, agentID, runID string, rejec
 	if err != nil {
 		return runWriteOK, err
 	}
-	s.claimedBy.put(runID, run.ClaimedBy)
+	// A durable run's owner changes on takeover, so its ownership is never
+	// cached: a stale entry would keep serving the previous owner.
+	if !run.Durable {
+		s.claimedBy.put(runID, run.ClaimedBy)
+	}
 	if run.ClaimedBy == "" || run.ClaimedBy != agentID {
 		// Same as above: the metric must reflect every denied write, not just
 		// the ones from bearer-authenticated principals.

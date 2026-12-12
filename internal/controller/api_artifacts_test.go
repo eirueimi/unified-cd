@@ -136,6 +136,42 @@ func TestArtifact_UploadDownload_RoundTrip(t *testing.T) {
 	assert.True(t, bytes.Equal(payload, got), "downloaded body does not match uploaded payload")
 }
 
+// A durable run re-executes an upload cut off by an agent loss, so uploading
+// the same artifact name twice must succeed and leave the second body.
+func TestArtifactUpload_SameNameTwiceOverwrites(t *testing.T) {
+	s, st := newTestServer(t)
+	s.SetObjectStore(objectstore.NewLocalObjectStore(t.TempDir()))
+
+	_, err := st.UpsertJob(t.Context(), "artifact-twice-job", "unified-cd/v1", []byte(`{}`), store.JobMeta{})
+	require.NoError(t, err)
+	run, err := st.CreateRun(t.Context(), "artifact-twice-job", nil, []byte(`{}`), nil, nil, "", "", store.RunOrigin{})
+	require.NoError(t, err)
+	ownerToken := issueAgentAccessForTest(t, st, "artifact-twice-owner", nil, nil)
+	_, err = st.TransitionPendingToQueued(t.Context(), 1)
+	require.NoError(t, err)
+	claimed, err := st.ClaimNextRun(t.Context(), "artifact-twice-owner", nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, run.ID, claimed.ID)
+
+	upload := func(body string) {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/runs/"+run.ID+"/artifacts/out", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+ownerToken)
+		req.Header.Set("Content-Type", "application/octet-stream")
+		rec := httptest.NewRecorder()
+		s.Router().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	}
+	upload("first body")
+	upload("second body")
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/runs/"+run.ID+"/artifacts/out", nil)
+	req.Header.Set("Authorization", "Bearer "+ownerToken)
+	rec := httptest.NewRecorder()
+	s.Router().ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "second body", rec.Body.String(), "the second upload replaces the first")
+}
+
 const artifactDownloadPolicy = `
 folders:
   team-a:

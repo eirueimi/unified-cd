@@ -19,12 +19,27 @@ import (
 // controller-side run_approvals row stays Pending; the caller fails the step,
 // which fails the run and runs finally.
 func WaitForApproval(ctx context.Context, c *Client, agentID, runID string, step api.ClaimStep, poll time.Duration) bool {
+	return WaitForApprovalUntil(ctx, c, agentID, runID, step, poll, now().Add(ApprovalTimeout(step)))
+}
+
+// ApprovalTimeout is how long an approval step waits for a decision: its
+// timeoutMinutes, or 60 minutes when unset.
+func ApprovalTimeout(step api.ClaimStep) time.Duration {
 	timeoutMin := 60.0
+	if step.Approval != nil && step.Approval.TimeoutMinutes > 0 {
+		timeoutMin = step.Approval.TimeoutMinutes
+	}
+	return time.Duration(timeoutMin*60) * time.Second
+}
+
+// WaitForApprovalUntil is WaitForApproval with an absolute deadline, so a
+// durable run can record the deadline once and a successor agent keeps waiting
+// against the same one. Creating the pending approval again is harmless (the
+// controller ignores a repeat).
+func WaitForApprovalUntil(ctx context.Context, c *Client, agentID, runID string, step api.ClaimStep, poll time.Duration, deadline time.Time) bool {
+	timeoutMin := ApprovalTimeout(step).Minutes()
 	msg := ""
 	if step.Approval != nil {
-		if step.Approval.TimeoutMinutes > 0 {
-			timeoutMin = step.Approval.TimeoutMinutes
-		}
 		msg = step.Approval.Message
 	}
 
@@ -42,10 +57,9 @@ func WaitForApproval(ctx context.Context, c *Client, agentID, runID string, step
 		StageIndex: step.StageIndex,
 		StepName:   step.Name,
 		Status:     "WaitingApproval",
-		StartedAt:  time.Now().UTC(),
+		StartedAt:  now().UTC(),
 	})
 
-	deadline := time.Now().Add(time.Duration(timeoutMin*60) * time.Second)
 	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 	for {
@@ -61,7 +75,7 @@ func WaitForApproval(ctx context.Context, c *Client, agentID, runID string, step
 			// poll errors are transient; log and keep waiting
 			slog.Warn("approval poll failed", "runID", runID, "step", step.Name, "error", err)
 		}
-		if time.Now().After(deadline) {
+		if now().After(deadline) {
 			slog.Warn("approval timed out", "runID", runID, "step", step.Name)
 			return false
 		}

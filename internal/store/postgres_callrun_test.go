@@ -114,3 +114,36 @@ func TestStepReport_MissingChildRunFallsBackToStoredStatus(t *testing.T) {
 	assert.Equal(t, missingChildID, steps[0].ChildRunID)
 	assert.Equal(t, "Running", steps[0].Status)
 }
+
+func TestCreateRun_ChildIdempotencyKeyUnique(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires postgres")
+	}
+	p := NewTestPostgres(t)
+	ctx := t.Context()
+	parent := mustCreateRun(t, p, "parent-job")
+	_, err := p.UpsertJob(ctx, "child-job", "unified-cd/v1", []byte(`{}`), JobMeta{})
+	require.NoError(t, err)
+
+	origin := RunOrigin{Call: CallIdempotency{ParentRunID: parent, Key: "step-3"}}
+	first, err := p.CreateRun(ctx, "child-job", nil, []byte(`{}`), nil, nil, "", "", origin)
+	require.NoError(t, err)
+
+	_, err = p.CreateRun(ctx, "child-job", nil, []byte(`{}`), nil, nil, "", "", origin)
+	require.ErrorIs(t, err, ErrDuplicateChildRun)
+
+	got, err := p.GetChildRunByIdempotencyKey(ctx, parent, "step-3")
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, first.ID, got.ID)
+
+	none, err := p.GetChildRunByIdempotencyKey(ctx, parent, "other")
+	require.NoError(t, err)
+	assert.Nil(t, none)
+
+	// Runs without a key are unaffected.
+	_, err = p.CreateRun(ctx, "child-job", nil, []byte(`{}`), nil, nil, "", "", RunOrigin{})
+	require.NoError(t, err)
+	_, err = p.CreateRun(ctx, "child-job", nil, []byte(`{}`), nil, nil, "", "", RunOrigin{})
+	require.NoError(t, err)
+}
