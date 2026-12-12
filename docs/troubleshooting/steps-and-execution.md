@@ -39,7 +39,15 @@ run journal failure: step "build": cache key or path contains a secret value; du
 run journal failure: step "deploy": matrix values contain a secret value; durable runs cannot store secret values in the run journal (journal key "main/s1/matrix"; ...)
 ```
 
-The message never contains the secret itself.
+Any other journaled value that came from a template and holds a secret produces the same sentence
+with a generic start, for example:
+
+```
+run journal failure: a journaled value contains a secret value; durable runs cannot store secret values in the run journal (journal key "<key>"; remove the secret from it)
+```
+
+The message never contains the secret itself. Error text of a failed step is not refused: it is
+stored with the secret masked as `***`.
 
 **Cause**
 

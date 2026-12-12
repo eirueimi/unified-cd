@@ -197,6 +197,22 @@ type matrixVariant struct {
 	Values map[string]string `json:"values"`
 }
 
+// matrixVariants is the journal payload of "<phase>/s<n>/matrix".
+type matrixVariants []matrixVariant
+
+// JournalSecretStrings: the variant keys and values are expanded from step
+// outputs and templates, so they are replayed as data and must not hold a secret.
+func (m matrixVariants) JournalSecretStrings() []string {
+	var out []string
+	for _, v := range m {
+		out = append(out, v.Key)
+		for _, val := range v.Values {
+			out = append(out, val)
+		}
+	}
+	return out
+}
+
 // expandStepJ expands step's matrix. With a journal the ordered variant list
 // is recorded under "<phase>/s<Index>/matrix" and a replay builds the variants
 // from the record, not from the template data (which a takeover may rebuild
@@ -212,16 +228,16 @@ func expandStepJ(ctx context.Context, j *Journal, phase string, step api.ClaimSt
 		if err != nil {
 			return nil, err
 		}
-		variants := make([]matrixVariant, len(expanded))
+		variants := make(matrixVariants, len(expanded))
 		for i, s := range expanded {
 			variants[i] = matrixVariant{Key: s.MatrixKey, Values: s.MatrixValues}
 		}
-		if _, err := JournalRecord(ctx, j, key, "matrix", func() []matrixVariant { return variants }); err != nil {
+		if _, err := JournalRecord(ctx, j, key, "matrix", func() matrixVariants { return variants }); err != nil {
 			return nil, withStepName(err, step.Name)
 		}
 		return expanded, nil
 	}
-	variants, err := JournalRecord(ctx, j, key, "matrix", func() []matrixVariant { return nil })
+	variants, err := JournalRecord(ctx, j, key, "matrix", func() matrixVariants { return nil })
 	if err != nil {
 		return nil, err
 	}

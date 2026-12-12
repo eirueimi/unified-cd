@@ -263,16 +263,22 @@ controller's accepted offsets. Sidecar log pumps resume from a journaled
   stdout file in the pod (`/.ucd/steps/<execKey>/stdout`) with the re-fetched
   secrets, exactly as the original agent evaluated them. If the file is gone,
   the run fails with an explicit message. Values a template computes are
-  journaled as computed (a `cache:` key/path, `matrix` variant values), so
-  the journal refuses them when they hold a secret: once the run's secrets
-  are fetched, every payload is checked against the run's secret masker
-  (decoded string values, so JSON escaping cannot hide a secret) before it
-  is appended. A payload that contains a secret value is not stored, and the
-  run fails with `<what> contains a secret value; durable runs cannot store
-  secret values in the run journal`, naming the step and the journal key but
-  never the value. Masking or hashing the value instead is rejected: it
-  would break replay. Rows written before the secrets are fetched hold only
-  clock values and counters.
+  journaled as computed (a `cache:` key/path, `matrix` variant keys and
+  values), so the journal refuses them when they hold a secret: each payload
+  type lists the strings that derive from templates or step outputs, and
+  `Journal.append` checks those against the run's secret masker (decoded
+  strings, so JSON escaping cannot hide a secret) before appending. Agent
+  generated fields (clocks, exec keys, pod names, ids) are never checked, so a
+  short or numeric secret cannot fail a run by matching a timestamp. A payload
+  that contains a secret value is not stored, and the run fails with `<what>
+  contains a secret value; durable runs cannot store secret values in the run
+  journal`, naming the step and the journal key but never the value. Masking
+  or hashing the value is rejected: it would break replay. Free-text
+  diagnostics (error text of an attempt or a hook, `if:` errors) are display
+  only: they are masked with the run masker where produced and never refused.
+  Rows written before the secrets are fetched are secret-free by construction:
+  they come from the claim (stored without secret values) and from agent
+  generated values.
 - **Before the pod is ready.** Durability starts when the claim pod is Running
   and the journal entry "pod ready" exists. If the agent is lost earlier
   (volume-lock wait, pool claim, Pending, image pull), no step has run, so the

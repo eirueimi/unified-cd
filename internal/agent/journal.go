@@ -114,13 +114,47 @@ func (e *JournalSecretError) Error() string {
 		what, e.Key, fix)
 }
 
-// secretSafeKinds are the journal kinds whose payload has a fixed shape of
-// timestamps, counters, booleans and generated identifiers, with no
-// user-influenced text. They are exempt from the secret check so that a short
-// numeric secret cannot match a timestamp and fail every run. Every other kind
-// is checked, so a new record site is covered by default.
-var secretSafeKinds = map[string]bool{
-	"run": true, "close": true, "drain": true, "reg": true, "backoff": true, "step": true,
+// JournalPayload is implemented by every journal payload type the agent
+// writes. JournalSecretStrings returns the strings of the value that are
+// replayed as data AND derive from job templates or step outputs (a cache key,
+// matrix values): only those can carry a secret, so only those are checked
+// against the run's secret masker. Agent-generated fields (timestamps,
+// deadlines, exec keys, pod names and UIDs, ids, counters) and static
+// job-definition text (step and output names, which the claim row already
+// stores) are never returned: a short or numeric secret would otherwise match a
+// timestamp or a hash and fail runs at random. Free-text diagnostics (error
+// messages) are not returned either; they are masked with the run masker where
+// they are produced and in JournalDo, never refused.
+//
+// A new payload type whose value comes from a template MUST return it here. A
+// payload type that does not implement the interface (including a type from a
+// test) is checked in full, so forgetting the method fails closed.
+type JournalPayload interface {
+	JournalSecretStrings() []string
+}
+
+// secretScope says which strings of a payload the secret check covers.
+type secretScope struct {
+	strs []string
+	full bool
+}
+
+func scopeOf(v any) secretScope {
+	if v == nil {
+		return secretScope{}
+	}
+	if p, ok := v.(JournalPayload); ok {
+		return secretScope{strs: p.JournalSecretStrings()}
+	}
+	return secretScope{full: true}
+}
+
+// maskDiagnostic masks a free-text diagnostic with the run masker.
+func (j *Journal) maskDiagnostic(s string) string {
+	if m := j.masker.Load(); m != nil {
+		return m.Mask(s)
+	}
+	return s
 }
 
 // isJournalFault reports whether err is a permanent journal problem that must
@@ -174,9 +208,11 @@ type Journal struct {
 	logOffsets map[string]int64
 
 	// masker holds the run's secret masker once the secrets are fetched. Rows
-	// appended before that (run/start, the first close/enter on an early
-	// failure) are secretSafeKinds payloads built from clocks only, so they
-	// cannot contain a secret value; every row after SetMasker is checked.
+	// appended before that (run/start, run/pod-ready, run/workspace-cleared,
+	// an early close/enter) cannot contain a secret value by construction:
+	// they are built from the claim (the controller never holds secret values;
+	// the claim row is stored without them) and from agent-generated values
+	// (clocks, pod names and UIDs). Every row after SetMasker is checked.
 	masker atomic.Pointer[secrets.Masker]
 
 	disabled atomic.Bool
@@ -410,12 +446,12 @@ func (j *Journal) stopErr() error {
 // append writes one row with the next seq. It holds the mutex across retries so
 // seqs stay contiguous, and updates the in-memory view on success. A
 // non-nil return of ErrRunAlreadyFinalized has already disabled the journal.
-func (j *Journal) append(ctx context.Context, key, kind string, payload any, apply func()) error {
+func (j *Journal) append(ctx context.Context, key, kind string, payload any, scope secretScope, apply func()) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("journal key %q: marshal payload: %w", key, err)
 	}
-	if m := j.masker.Load(); m != nil && !secretSafeKinds[kind] && containsSecret(m, raw) {
+	if m := j.masker.Load(); m != nil && scope.refuses(m, raw) {
 		return &JournalSecretError{Key: key, Kind: journalBaseKind(key, kind)}
 	}
 	err = j.appendSerialized(ctx, key, kind, raw, apply)
@@ -424,6 +460,19 @@ func (j *Journal) append(ctx context.Context, key, kind string, payload any, app
 		j.MarkLost()
 	}
 	return err
+}
+
+// refuses reports whether the payload holds a secret within the scope.
+func (sc secretScope) refuses(m *secrets.Masker, raw []byte) bool {
+	if sc.full {
+		return containsSecret(m, raw)
+	}
+	for _, s := range sc.strs {
+		if m.Detects(s) {
+			return true
+		}
+	}
+	return false
 }
 
 // journalBaseKind names the kind of a row for error text: a result row
@@ -546,7 +595,7 @@ func JournalDo[T any](ctx context.Context, j *Journal, key, kind string, policy 
 			prior = ir.Intent
 		}
 	} else {
-		err := j.append(ctx, key, kind, intentRow{Intent: mustRaw(intent)}, func() {
+		err := j.append(ctx, key, kind, intentRow{Intent: mustRaw(intent)}, scopeOf(intent), func() {
 			raw, _ := json.Marshal(intentRow{Intent: mustRaw(intent)})
 			j.plain[key] = raw
 		})
@@ -564,13 +613,14 @@ func JournalDo[T any](ctx context.Context, j *Journal, key, kind string, policy 
 	if err := j.stopErr(); err != nil {
 		return zero, false, err
 	}
-	rr := resultRow{Error: errString(fnErr)}
+	// The error text is a display-only diagnostic: masked, never refused.
+	rr := resultRow{Error: j.maskDiagnostic(errString(fnErr))}
 	if raw, err := json.Marshal(v); err == nil {
 		rr.Value = raw
 	} else {
 		return zero, false, fmt.Errorf("journal key %q: marshal value: %w", key, err)
 	}
-	err := j.append(ctx, key+resultSuffix, kindResult, rr, func() { j.results[key] = rr })
+	err := j.append(ctx, key+resultSuffix, kindResult, rr, scopeOf(v), func() { j.results[key] = rr })
 	if errors.Is(err, ErrRunAlreadyFinalized) {
 		return v, true, fnErr
 	}
@@ -598,7 +648,7 @@ func JournalRecord[T any](ctx context.Context, j *Journal, key, kind string, com
 		return v, nil
 	}
 	v := compute()
-	err := j.append(ctx, key, kind, v, func() {
+	err := j.append(ctx, key, kind, v, scopeOf(v), func() {
 		b, _ := json.Marshal(v)
 		j.plain[key] = b
 	})

@@ -698,6 +698,11 @@ type podReadyRecord struct {
 	ClaimSince time.Time `json:"claimSince"`
 }
 
+// JournalSecretStrings: the record holds the agent-generated pod name and UID,
+// a clock, and volume names and mount paths taken from the claim, which never
+// holds a secret value; nothing in it comes from a template or a step output.
+func (podReadyRecord) JournalSecretStrings() []string { return nil }
+
 // clearWorkspaceIfRequested is the one place that decides whether a run's
 // workspace is wiped before its first step, for a fresh claim and for a takeover
 // alike. A reused pooled pod outlives its runs, so its workspace is cleared

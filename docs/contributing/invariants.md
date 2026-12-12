@@ -327,14 +327,30 @@ Anything that runs a user command in a job or scope Pod must go through this pat
 
 ### The run journal never holds a secret value
 
-`Journal.append` checks every payload against the run's secret masker (`Journal.SetMasker`, called as
-soon as the secrets are fetched) by walking the decoded JSON strings, not the marshalled bytes, so a
-secret with quotes, backslashes or non-ASCII text cannot hide behind JSON escaping. A payload that
-contains a secret is refused with `*JournalSecretError`: nothing is appended, `isJournalFault` fails the
-run, and the message names the journal key but never the value. Refuse, do not mask or hash: either
-would break replay. Only the fixed-shape kinds in `secretSafeKinds` (clock values and counters) are
-exempt, so a new record site is covered by default and a new fixed-shape kind must be added there
-deliberately. Rows written before `SetMasker` (`run/start`, an early `close/enter`) hold clock values only.
+A value that a job template or a step output computes and the journal replays as data (a `cache:` key and
+path, `matrix` variant keys and values) must not hold a secret. `Journal.append` refuses such a payload with
+`*JournalSecretError`: nothing is appended, `isJournalFault` fails the run once, and the message names the
+journal key but never the value. Refuse, do not mask or hash: either would break replay.
+
+The rule is per payload type, not per row. Every payload type implements `JournalPayload`
+(`JournalSecretStrings()`, `internal/agent/journal_payloads.go`) and lists exactly the strings that derive
+from templates or step outputs. Agent-generated fields (clocks, deadlines, exec keys, pod names and UIDs,
+ids, counters) and static job-definition text (step and output names, which the claim row already stores)
+are never listed: a short or numeric secret would match a timestamp or a hash and fail runs at random. A new
+payload type whose value comes from a template must list it; a type that does not implement the interface is
+checked in full (every decoded string and object key, so JSON escaping cannot hide a value), so forgetting
+the method fails closed. The check uses the run's secret masker (`Journal.SetMasker`, called as soon as the
+secrets are fetched).
+
+Free-text diagnostics (an attempt's or hook's error text, an `if:` error and warnings, a result row's error)
+are display-only. They are masked with the run masker where they are produced, and `JournalDo` masks every
+result row's error, but they are never refused: a retry, a `continueOnError` step and a `post:` hook must
+behave as on a host agent.
+
+Rows written before the masker exists (`run/start`, `run/pod-ready`, `run/workspace-cleared`, an early
+`close/enter`) are secret-free by construction: they come from the claim, which the controller stores
+without secret values, and from agent-generated values. The Kubernetes agent's `scope/...` rows hold only a
+generated pod name and list nothing, so they are never refused.
 
 ### Nothing is journaled after the agent's own lifecycle ends
 

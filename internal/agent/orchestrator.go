@@ -814,7 +814,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 	failForJournal := func(err error) {
 		journalFailOnce.Do(func() {
 			reason := fmt.Sprintf("run journal failure: %v", err)
-			slog.Error(reason, "runId", c.RunID)
+			slog.Error(masker.Mask(reason), "runId", c.RunID)
 			_ = client.AppendLogBulk(context.WithoutCancel(ctx), agentID, c.RunID, -1, []api.LogAppendRequest{{
 				RunID: c.RunID, StepIndex: -1, Stream: "stderr", Timestamp: time.Now().UTC(), Line: masker.Mask(reason),
 			}})
@@ -999,9 +999,11 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 			ifData := sctx.snapshot()
 			evalIf := func(context.Context, json.RawMessage) (ifOutcome, error) {
 				ok, ifWarnings, err := dsl.EvalCondition(step.If, ifData, statusFn(), implicitSuccess)
-				out := ifOutcome{Run: ok, Warnings: ifWarnings}
-				if out.Warnings == nil {
-					out.Warnings = []string{}
+				// The recorded diagnostics are display-only: masked with the run
+				// masker, never refused by the journal.
+				out := ifOutcome{Run: ok, Warnings: make([]string, 0, len(ifWarnings))}
+				for _, w := range ifWarnings {
+					out.Warnings = append(out.Warnings, masker.Mask(w))
 				}
 				// A stopped journal (taken over, or this agent leaving) writes
 				// no result row for this decision, so the successor evaluates
@@ -1033,7 +1035,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 					}
 					markFailed(context.WithoutCancel(stepCtx))
 					out.Run = false
-					out.Err = errString(err)
+					out.Err = masker.Mask(errString(err))
 					return out, nil
 				}
 				for _, w := range ifWarnings {
@@ -1621,7 +1623,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 
 							out := attemptResult{ExitCode: ec, EndedAt: now().UTC()}
 							if runErr != nil {
-								out.ErrMsg = runErr.Error()
+								out.ErrMsg = masker.Mask(runErr.Error())
 								switch {
 								case errors.Is(attemptCtx.Err(), context.DeadlineExceeded):
 									out.ErrClass = "timeout"
@@ -2097,7 +2099,7 @@ func RunClaimDurable(ctx context.Context, client *Client, agentID string, c api.
 							if !j.Stopped() {
 								slog.Warn("post step failed", "step", entry.stepName, "error", runErr)
 							}
-							return hookRec{Err: runErr.Error()}, nil
+							return hookRec{Err: masker.Mask(runErr.Error())}, nil
 						}
 						return hookRec{}, nil
 					})
