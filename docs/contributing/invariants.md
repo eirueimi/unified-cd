@@ -343,7 +343,7 @@ joined into a path: the step fails. Its shape alone selects the shim's legacy be
 journal that holds a malformed key is an error, not a reason to start under a new name. The init
 container makes `/.ucd` root-owned `0755` after installing `ucd-sh` and creating `/.ucd/steps`
 (only when it runs as root), so a job running as a non-root user cannot replace the shim or swap the
-steps directory by path. A job running as uid 0, or with CAP_DAC_OVERRIDE or CAP_FOWNER, bypasses
+steps directory by path. A job running as uid 0, or with CAP_DAC_OVERRIDE, CAP_FOWNER or CAP_CHOWN, bypasses
 this and can still replace `/.ucd/ucd-sh` or swap `/.ucd/steps`; in a pooled Pod a replaced shim
 carries over into later runs. The lock is a guard against non-root jobs, not a boundary against root
 in a job container. Nothing at runtime may create entries directly in `/.ucd` as another user. The shim also refuses a

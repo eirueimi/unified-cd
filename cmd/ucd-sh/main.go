@@ -143,8 +143,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // prepareToolsDir runs after the shim is installed into the pod's /.ucd
 // volume (dir). It creates the steps directory next to the binary, owned by the
 // installing (init container) user so that no step's uid owns it, and then, as
-// root, makes dir root-owned 0755 so a job's code can neither replace ucd-sh nor
-// swap /.ucd/steps. Everything here is best effort and never fails the install:
+// root, makes dir root-owned 0755 so a non-root job's code can neither replace
+// ucd-sh nor swap /.ucd/steps. A job running as uid 0, or with CAP_DAC_OVERRIDE,
+// CAP_FOWNER or CAP_CHOWN, bypasses the lock. Everything here is best effort and never fails the install:
 // without the steps directory the first step creates it lazily as an
 // unprivileged user, which needs a writable /.ucd, so the lock is skipped then;
 // a non-root installer (a pod-level runAsUser) cannot lock. In each of these
