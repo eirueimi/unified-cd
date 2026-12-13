@@ -128,8 +128,10 @@ v3.13.1+) with three modes:
   its image (Argo argoexec's self-copy trick). When the destination's
   directory is `/.ucd` (the pod's shared volume) it also pre-creates
   `/.ucd/steps` (world-writable, sticky, 01777) and, when running as root,
-  makes `/.ucd` root-owned 0755 so a job cannot replace the shim or swap the
-  steps directory; both are best effort and never fail the install. Any other
+  makes `/.ucd` root-owned 0755 so a non-root job cannot replace the shim or
+  swap the steps directory (a job running as uid 0, or with CAP_DAC_OVERRIDE or
+  CAP_FOWNER, still can, and in a pooled Pod a replaced shim carries over into
+  later runs); both are best effort and never fail the install. Any other
   destination only gets the copy.
 
 ### Interpreter constraints (verified upstream, to be documented verbatim)

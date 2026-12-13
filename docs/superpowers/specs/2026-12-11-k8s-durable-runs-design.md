@@ -369,7 +369,9 @@ controller's accepted offsets. Sidecar log pumps resume from a journaled
   symlink. The init container, when it runs as root, then makes `/.ucd`
   root-owned 0755 (v0.29.1 left it world-writable, so a path swap of
   `/.ucd/steps` or `/.ucd/ucd-sh` was possible); a non-root init container
-  leaves it as is.
+  leaves it as is. The lock holds only against non-root jobs: a job running as
+  uid 0, or with CAP_DAC_OVERRIDE or CAP_FOWNER, can still replace the shim or
+  swap `/.ucd/steps`, and in a pooled Pod a replaced shim carries over.
 - **Agent identity in templates.** After a takeover, `.Agent` and
   `UNIFIED_AGENT_*` name the new agent for the steps that run afterwards.
 
