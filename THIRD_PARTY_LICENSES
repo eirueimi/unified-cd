@@ -3519,7 +3519,7 @@ License text (LICENSE): see common license text #7 in section 2.
 NOTICE: reproduced in section 3.
 
 --------------------------------------------------------------------------------
-golang.org/x/crypto v0.58.0
+golang.org/x/crypto v0.60.0
 License: BSD-3-Clause
 Copyright 2009 The Go Authors.
 License text (LICENSE): see common license text #1 in section 2.
@@ -3531,7 +3531,7 @@ Copyright 2009 The Go Authors.
 License text (LICENSE): see common license text #1 in section 2.
 
 --------------------------------------------------------------------------------
-golang.org/x/net v0.62.0
+golang.org/x/net v0.64.0
 License: BSD-3-Clause
 Copyright 2009 The Go Authors.
 License text (LICENSE): see common license text #1 in section 2.
@@ -3543,25 +3543,25 @@ Copyright 2009 The Go Authors.
 License text (LICENSE): see common license text #1 in section 2.
 
 --------------------------------------------------------------------------------
-golang.org/x/sync v0.24.0
+golang.org/x/sync v0.25.0
 License: BSD-3-Clause
 Copyright 2009 The Go Authors.
 License text (LICENSE): see common license text #1 in section 2.
 
 --------------------------------------------------------------------------------
-golang.org/x/sys v0.49.0
+golang.org/x/sys v0.50.0
 License: BSD-3-Clause
 Copyright 2009 The Go Authors.
 License text (LICENSE): see common license text #1 in section 2.
 
 --------------------------------------------------------------------------------
-golang.org/x/term v0.47.0
+golang.org/x/term v0.48.0
 License: BSD-3-Clause
 Copyright 2009 The Go Authors.
 License text (LICENSE): see common license text #1 in section 2.
 
 --------------------------------------------------------------------------------
-golang.org/x/text v0.43.0
+golang.org/x/text v0.44.0
 License: BSD-3-Clause
 Copyright 2009 The Go Authors.
 License text (LICENSE): see common license text #1 in section 2.
