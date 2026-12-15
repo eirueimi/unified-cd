@@ -36,6 +36,30 @@ Structural mistakes give `oidc.permissions...: must be a mapping`, `...: duplica
 
 Correct the key named in the error and restart. `unified-cli authz show` prints the resolved result once the controller is up. The reference and examples are in [Authorization](../operator-manual/authorization.md#configuring-grants-oidcpermissions).
 
+## Apply fails with `request YAML has N documents`
+
+**Symptom**
+
+`POST /api/v1/jobs` (or `/schedules`, `/webhooks`, `/appsources`, `/vars`,
+`/agent-volumes`, `/pod-templates`) returns HTTP 400:
+
+```
+invalid yaml: request YAML has 2 documents; send one resource per request (unified-cli apply -f splits a multi-document file)
+```
+
+**Cause**
+
+The endpoint applies one resource per request. Earlier versions read only the
+first document and silently dropped the others. Empty documents (a leading
+`---`, a comment-only document) do not count. A request with no non-empty document is
+refused with `invalid yaml: request YAML contains no YAML document`.
+
+**Fix**
+
+Send one resource per request, or use `unified-cli apply -f <file>`, which
+splits a multi-document file and sends each document separately. See
+[Multi-document YAML](../operator-manual/migrations/2026-12-15-multi-document-yaml.md).
+
 ## Startup warning: unknown role in `roleMap` is ignored
 
 **Symptom**
