@@ -132,6 +132,9 @@ func TestExecDetached_AttachOnlyPresent(t *testing.T) {
 	if err := ExecDetached(dir, true, []string{"true"}); err != nil {
 		t.Fatalf("attach-only on existing dir: %v", err)
 	}
+	// The supervisor outlives ExecDetached; wait for it so t.TempDir's cleanup
+	// does not race its last writes into dir.
+	waitState(t, dir, "exited", 10*time.Second)
 }
 
 // TestExecDetached_SurvivesCallerExit runs ExecDetached in a helper process
@@ -558,6 +561,9 @@ func TestExecDetached_OwnDirPassesCheckUnderSetgidParentAndUmask(t *testing.T) {
 	if err := ExecDetached(dir, true, []string{"true"}); err != nil {
 		t.Fatalf("attach-only on the shim's own directory: %v", err)
 	}
+	// The supervisor outlives ExecDetached; wait for it so t.TempDir's cleanup
+	// does not race its last writes into dir.
+	waitState(t, dir, "exited", 10*time.Second)
 }
 
 // LockToolsDir does nothing for a non-root user, and makes the directory
