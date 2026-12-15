@@ -41,15 +41,20 @@ type fakeEnv struct {
 	ctrl   *httptest.Server
 	s3     *httptest.Server
 
-	mu         sync.Mutex
-	reqs       []api.PresignRequest
-	puts       []putRecord
-	gets       []http.Header
-	objects    map[string][]byte
-	parts      map[string]map[int][]byte
-	completed  []api.ObjectPart
-	ctrlHook   func(n int, req api.PresignRequest, w http.ResponseWriter) bool
-	s3Hook     func(w http.ResponseWriter, r *http.Request, body []byte) bool
+	mu        sync.Mutex
+	reqs      []api.PresignRequest
+	puts      []putRecord
+	gets      []http.Header
+	objects   map[string][]byte
+	parts     map[string]map[int][]byte
+	completed []api.ObjectPart
+	ctrlHook  func(n int, req api.PresignRequest, w http.ResponseWriter) bool
+	s3Hook    func(w http.ResponseWriter, r *http.Request, body []byte) bool
+	// hookMu serializes ctrlHook and s3Hook calls. Each request is served on
+	// its own goroutine, and a retry after an aborted connection reaches the
+	// hook with no happens-before edge the race detector can see, so hooks
+	// may keep plain counters and flags only because of this lock.
+	hookMu     sync.Mutex
 	noMultiple bool
 	mode       string
 	s3Auth     []string
@@ -154,7 +159,7 @@ func (e *fakeEnv) serveCtrl(w http.ResponseWriter, r *http.Request) {
 	hook := e.ctrlHook
 	mode := e.mode
 	e.mu.Unlock()
-	if hook != nil && hook(n, req, w) {
+	if hook != nil && e.runCtrlHook(hook, n, req, w) {
 		return
 	}
 	if mode != "" {
@@ -215,6 +220,20 @@ func (e *fakeEnv) serveCtrl(w http.ResponseWriter, r *http.Request) {
 	writeJSONStatus(w, http.StatusOK, resp)
 }
 
+// runCtrlHook and runS3Hook call a test hook under hookMu. The deferred unlock
+// also runs when a hook aborts the connection with panic(http.ErrAbortHandler).
+func (e *fakeEnv) runCtrlHook(hook func(int, api.PresignRequest, http.ResponseWriter) bool, n int, req api.PresignRequest, w http.ResponseWriter) bool {
+	e.hookMu.Lock()
+	defer e.hookMu.Unlock()
+	return hook(n, req, w)
+}
+
+func (e *fakeEnv) runS3Hook(hook func(http.ResponseWriter, *http.Request, []byte) bool, w http.ResponseWriter, r *http.Request, body []byte) bool {
+	e.hookMu.Lock()
+	defer e.hookMu.Unlock()
+	return hook(w, r, body)
+}
+
 func (e *fakeEnv) serveS3(w http.ResponseWriter, r *http.Request) {
 	e.mu.Lock()
 	e.s3Auth = append(e.s3Auth, r.Header.Get("Authorization"))
@@ -228,7 +247,7 @@ func (e *fakeEnv) serveS3(w http.ResponseWriter, r *http.Request) {
 	e.mu.Lock()
 	hook := e.s3Hook
 	e.mu.Unlock()
-	if hook != nil && hook(w, r, body) {
+	if hook != nil && e.runS3Hook(hook, w, r, body) {
 		return
 	}
 	switch r.Method {
