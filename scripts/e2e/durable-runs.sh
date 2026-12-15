@@ -12,6 +12,10 @@
 #   NS              namespace of the chart install (required)
 #   UCD_TOKEN_FILE  file holding an admin PAT (required)
 #   JOB_NS          namespace the job pods run in (default: ci)
+#   AGENT_STALE_AFTER  controller --agent-stale-after for the test (default: 30s;
+#                   the controller default is 90s). The jobs' sleeps are sized
+#                   for 30s; raise them too if you raise this.
+#   REAPER_INTERVAL controller --reaper-interval for the test (default: 5s)
 #   TIMEOUT_FINISH  seconds to wait for every run to finish (default: 900)
 #   DIAG_DIR        directory that keeps the killed agent pods' logs after the
 #                   script exits (default: a temporary directory, removed on
@@ -25,6 +29,8 @@ NS=${NS:?set NS to the chart install namespace}
 UCD_TOKEN_FILE=${UCD_TOKEN_FILE:?set UCD_TOKEN_FILE to a file holding an admin PAT}
 JOB_NS=${JOB_NS:-ci}
 TIMEOUT_FINISH=${TIMEOUT_FINISH:-900}
+AGENT_STALE_AFTER=${AGENT_STALE_AFTER:-30s}
+REAPER_INTERVAL=${REAPER_INTERVAL:-5s}
 PORT=18081
 BASE="http://127.0.0.1:$PORT"
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -174,8 +180,12 @@ log_has() { # log_has RUN PATTERN: the run's log contains a line matching the ER
 
 # ---- setup -------------------------------------------------------------------
 
-echo "== controller: UNIFIED_TAKEOVER_TIMEOUT=10m"
-kc -n "$NS" set env deployment/unified-cd-controller UNIFIED_TAKEOVER_TIMEOUT=10m >/dev/null
+# A short agent-liveness window and sweep interval make the takeover start
+# about 30-45 s after the kill instead of about 2 minutes, which is what lets
+# the jobs' sleeps be short. Production defaults are 90s and 30s.
+echo "== controller: UNIFIED_TAKEOVER_TIMEOUT=10m UNIFIED_AGENT_STALE_AFTER=$AGENT_STALE_AFTER UNIFIED_REAPER_INTERVAL=$REAPER_INTERVAL"
+kc -n "$NS" set env deployment/unified-cd-controller UNIFIED_TAKEOVER_TIMEOUT=10m \
+  UNIFIED_AGENT_STALE_AFTER="$AGENT_STALE_AFTER" UNIFIED_REAPER_INTERVAL="$REAPER_INTERVAL" >/dev/null
 kubectl -n "$NS" rollout status deployment/unified-cd-controller --timeout=5m
 kubectl -n "$NS" wait --for=condition=Available deployment/unified-cd-controller --timeout=5m
 start_pf
@@ -390,12 +400,12 @@ count() { # count LETTER REGEX: lines of the final log matching REGEX
   grep -Ec "$2" "$WORK/final-$1.log" || true
 }
 
-# (a) the long step's stdout is exactly 1..600.
+# (a) the long step's stdout is exactly 1..180.
 CUR=a
-seq 1 600 >"$WORK/want-a"
+seq 1 180 >"$WORK/want-a"
 awk -F'\t' '$1 == 0 && $2 == "stdout" { print $3 }' "$WORK/final-a.log" >"$WORK/got-a"
 if ! diff -q "$WORK/want-a" "$WORK/got-a" >/dev/null; then
-  fail a "long step stdout is not exactly 1..600 ($(wc -l <"$WORK/got-a") lines); first difference: $(diff "$WORK/want-a" "$WORK/got-a" | head -3 | tr '\n' ' ')"
+  fail a "long step stdout is not exactly 1..180 ($(wc -l <"$WORK/got-a") lines); first difference: $(diff "$WORK/want-a" "$WORK/got-a" | head -3 | tr '\n' ' ')"
 fi
 
 # (b) each member started and ended once.

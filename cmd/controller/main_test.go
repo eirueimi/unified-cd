@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eirueimi/unified-cd/internal/agent"
 	"github.com/eirueimi/unified-cd/internal/config"
 	"github.com/eirueimi/unified-cd/internal/controller"
 	"github.com/eirueimi/unified-cd/internal/store"
@@ -324,4 +325,49 @@ func TestEnvDurationOr(t *testing.T) {
 	assert.Equal(t, time.Minute, envDurationOr("UNIFIED_TEST_ENVDUR", time.Minute, &warning))
 	assert.Contains(t, warning, "UNIFIED_TEST_ENVDUR")
 	assert.Equal(t, time.Minute, envDurationOr("UNIFIED_TEST_ENVDUR", time.Minute, nil))
+}
+
+func TestReaperTimingFlagsAndEnv(t *testing.T) {
+	parse := func(args ...string) *serverFlags {
+		fs := flag.NewFlagSet("test", flag.ContinueOnError)
+		sf := registerServerFlags(fs, &config.ControllerConfig{}, "")
+		require.NoError(t, fs.Parse(args))
+		return sf
+	}
+	t.Setenv("UNIFIED_AGENT_STALE_AFTER", "")
+	t.Setenv("UNIFIED_REAPER_INTERVAL", "")
+	sf := parse()
+	assert.Equal(t, 90*time.Second, *sf.agentStaleAfter)
+	assert.Equal(t, 30*time.Second, *sf.reaperInterval)
+
+	sf = parse("--agent-stale-after=45s", "--reaper-interval=3s")
+	assert.Equal(t, 45*time.Second, *sf.agentStaleAfter)
+	assert.Equal(t, 3*time.Second, *sf.reaperInterval)
+
+	t.Setenv("UNIFIED_AGENT_STALE_AFTER", "30s")
+	t.Setenv("UNIFIED_REAPER_INTERVAL", "5s")
+	sf = parse()
+	assert.Equal(t, 30*time.Second, *sf.agentStaleAfter)
+	assert.Equal(t, 5*time.Second, *sf.reaperInterval)
+	assert.Empty(t, sf.agentStaleAfterEnvWarning)
+	assert.Empty(t, sf.reaperIntervalEnvWarning)
+
+	t.Setenv("UNIFIED_AGENT_STALE_AFTER", "bogus")
+	t.Setenv("UNIFIED_REAPER_INTERVAL", "-1s")
+	sf = parse()
+	assert.Equal(t, 90*time.Second, *sf.agentStaleAfter)
+	assert.Equal(t, 30*time.Second, *sf.reaperInterval)
+	assert.Contains(t, sf.agentStaleAfterEnvWarning, "UNIFIED_AGENT_STALE_AFTER")
+	assert.Contains(t, sf.reaperIntervalEnvWarning, "UNIFIED_REAPER_INTERVAL")
+}
+
+func TestValidateReaperTimings(t *testing.T) {
+	assert.Equal(t, agent.DefaultHeartbeatInterval, agentHeartbeatInterval)
+	assert.NoError(t, validateReaperTimings(90*time.Second, 30*time.Second))
+	assert.NoError(t, validateReaperTimings(30*time.Second, 5*time.Second))
+	assert.NoError(t, validateReaperTimings(30*time.Second, 30*time.Second))
+	assert.ErrorContains(t, validateReaperTimings(29*time.Second, 5*time.Second), "--agent-stale-after")
+	assert.ErrorContains(t, validateReaperTimings(10*time.Second, 5*time.Second), "heartbeat")
+	assert.ErrorContains(t, validateReaperTimings(90*time.Second, 0), "positive")
+	assert.ErrorContains(t, validateReaperTimings(90*time.Second, 91*time.Second), "must not exceed")
 }

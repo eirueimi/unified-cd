@@ -605,13 +605,19 @@ incident (expect lost log tails and failed steps even though the reaper stays qu
 | Setting | Default | Purpose |
 |---|---|---|
 | Heartbeat interval | 15s | Keeps a busy agent's `last_seen_at` fresh independent of claim polling |
-| Stuck-run reaper interval | 30s | How often the leader sweeps for stuck runs. The first sweep after a controller process starts is delayed by `staleAfter` |
-| `staleAfter` | 90s | How stale an agent's heartbeat must be before its `Running` runs are reaped (or, for durable runs, flagged awaiting takeover) |
+| Stuck-run reaper interval | 30s | How often the leader sweeps for stuck runs (`--reaper-interval`, `UNIFIED_REAPER_INTERVAL`). The first sweep after a controller process starts is delayed by `staleAfter` |
+| `staleAfter` | 90s | How stale an agent's heartbeat must be before its `Running` runs are reaped (or, for durable runs, flagged awaiting takeover) (`--agent-stale-after`, `UNIFIED_AGENT_STALE_AFTER`; minimum 30s) |
 | `takeoverTimeout` | 10m | How long a durable run may wait for another agent of its group to take it over before it is failed (`--takeover-timeout`, `UNIFIED_TAKEOVER_TIMEOUT`) |
 | `orphanPollInterval` | 10s | How often a durable k8s-agent asks for orphaned runs of its group (not configurable) |
 | Grace window | 60s | Runs claimed more recently than this are never reaped |
 | `DeleteStaleAgents` threshold | 5m | When an agent row itself is deleted; kept well above `staleAfter` |
 | k8s pod GC sweep interval | ~1m | How often orphaned `ucd-run-*` Pods are cleaned up |
+
+`staleAfter` and the reaper interval are the defaults of `--agent-stale-after` and `--reaper-interval`. Every
+place in this guide that quotes 90s or 30s refers to these defaults. The same `staleAfter` also drives the
+queued-run reaper and the agent liveness metrics. The settings exist for tests and tuning: lowering them
+makes the runs of an agent that is only briefly unreachable get reaped (or taken over) sooner, and
+`staleAfter` below 30s (twice the heartbeat interval) is rejected at startup.
 
 ---
 
