@@ -455,7 +455,7 @@
 
 **Interfaces:**
 - Produces (`internal/shim`):
-  - Files in a step directory: `stdout`, `stderr` (0600, append), `pid` (decimal process-group ID, written atomically), `exit` (decimal exit code, written via `exit.tmp` + rename; a signal death is `128+signo`).
+  - Files in a step directory: `stdout`, `stderr` (0600, append), `pid` (decimal process-group ID, written atomically the same way), `exit` (decimal exit code, written via a uniquely named `exit.tmp-*` file in the same directory + rename; a signal death is `128+signo`).
   - `const StepsDir = "/.ucd/steps"`
   - `var ErrStepDirMissing = errors.New("step directory missing")`
   - `func ExecDetached(dir string, attachOnly bool, argv []string) error` — parent `filepath.Dir(dir)` created if absent and chmod `01777` (tolerate `EEXIST`; retry `EACCES` for up to 1 s); `os.Mkdir(dir, 0700)` is the start-once lock: `EEXIST` → return nil without starting; `attachOnly` and absent → `ErrStepDirMissing`. On creation, re-exec `os.Executable()` as `__supervise --dir <dir> -- argv` with `Setsid: true`, stdio `/dev/null`, then wait up to 10 s for `pid`.

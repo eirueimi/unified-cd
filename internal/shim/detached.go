@@ -124,7 +124,10 @@ func supervisorDied(dir string) (bool, error) {
 	return !exited, err
 }
 
-// readIntFile reads a decimal integer file; ok is false when it is absent.
+// readIntFile reads a decimal integer file; ok is false when it is absent or
+// empty. An empty file is treated as "not yet written" so a reader tolerates a
+// shim from before writeFileAtomic used unique temp names, which could briefly
+// expose an empty file.
 func readIntFile(path string) (n int, ok bool, err error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -133,18 +136,41 @@ func readIntFile(path string) (n int, ok bool, err error) {
 		}
 		return 0, false, err
 	}
-	n, err = strconv.Atoi(strings.TrimSpace(string(b)))
+	txt := strings.TrimSpace(string(b))
+	if txt == "" {
+		return 0, false, nil
+	}
+	n, err = strconv.Atoi(txt)
 	if err != nil {
 		return 0, false, fmt.Errorf("parse %s: %w", path, err)
 	}
 	return n, true, nil
 }
 
-// writeFileAtomic writes content to path through path+".tmp" and a rename, so
-// a reader never sees a partial file.
-func writeFileAtomic(path, content string) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
+// writeFileAtomic writes content to path through a uniquely named temporary
+// file in the same directory and a rename, so a reader never sees a partial or
+// empty file. The temp name is unique per call because several processes can
+// write the same path concurrently (the launcher and the supervisor both
+// record the supervisor pid): with a shared temp name one writer's O_TRUNC
+// could empty the inode another writer had just renamed into place. The file
+// is not fsynced: the step directory is only read while the pod is alive, and a
+// rename within one filesystem is atomic for concurrent readers without it.
+func writeFileAtomic(path, content string) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*") // mode 0600
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err = f.WriteString(content); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err = f.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
