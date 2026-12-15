@@ -212,3 +212,25 @@ func TestOCI_ListContainers_SkipsBadInspect(t *testing.T) {
 		assert.Equal(t, "ok", infos[0].Handle.ID)
 	})
 }
+
+func TestOCI_PullFailureCarriesRuntimeOutput(t *testing.T) {
+	var rec [][]string
+	withHelperExec(t, &rec, func([]string) string {
+		return "1|Error response from daemon: toomanyrequests: You have reached your pull rate limit\\n"
+	})
+	err := (&ociCLI{bin: "docker"}).Pull(context.Background(), "docker.io/library/debian:bookworm-slim")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exit status 1")
+	assert.Contains(t, err.Error(), "toomanyrequests")
+}
+
+func TestOCI_PullFailureOutputIsBounded(t *testing.T) {
+	var rec [][]string
+	withHelperExec(t, &rec, func([]string) string {
+		return "1|" + strings.Repeat("x", 10000) + "END\\n"
+	})
+	err := (&ociCLI{bin: "docker"}).Pull(context.Background(), "img:1")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "END")
+	assert.Less(t, len(err.Error()), 4300)
+}

@@ -40,7 +40,7 @@ func (a *appleContainer) Pull(ctx context.Context, image string) error {
 	if err := imageref.Validate(image); err != nil {
 		return err
 	}
-	return execCommand(ctx, "container", "pull", image).Run()
+	return runCapturingStderr(execCommand(ctx, "container", "pull", image))
 }
 
 func (a *appleContainer) Run(ctx context.Context, spec RunSpec, stdout, stderr io.Writer) (int, error) {

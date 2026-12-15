@@ -215,6 +215,27 @@ jobs:
             echo "the rootful docker daemon is still reachable"; exit 1
           fi
           docker run --rm docker.io/library/busybox:1.36 sh -c 'echo uid=$(id -u); cat /proc/self/uid_map'
+      - name: Pre-pull integration test images
+        env:
+          UCD_TEST_CONTAINER_RUNTIME: ${{ matrix.runtime }}
+        run: |
+          set -eu
+          # The tests pull from Docker Hub; pre-pull with retries so one
+          # transient registry failure does not fail a test. Keep in step
+          # with the images referenced by the SecCtx/ClaimPod/Probe tests.
+          for img in \
+            docker.io/library/busybox:1.36 \
+            docker.io/library/alpine:3 \
+            docker.io/library/debian:bookworm-slim \
+            docker.io/library/httpd:2.4 \
+            docker.io/library/redis:7; do
+            ok=0
+            for attempt in 1 2 3; do
+              if "$UCD_TEST_CONTAINER_RUNTIME" pull "$img"; then ok=1; break; fi
+              echo "pull $img failed (attempt $attempt)"; sleep $((attempt * 10))
+            done
+            test "$ok" -eq 1
+          done
       - name: Run host runtime integration tests
         shell: bash
         env:
