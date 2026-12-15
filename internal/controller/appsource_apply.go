@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -203,4 +205,49 @@ func deleteResource(ctx context.Context, st store.Store, kind, name string) erro
 	default:
 		return fmt.Errorf("unsupported kind %q", kind)
 	}
+}
+
+// yamlDoc is one non-empty document of a multi-document YAML file.
+type yamlDoc struct {
+	n    int // 1-based position in the stream (empty documents count)
+	data []byte
+}
+
+// yamlStreamError reports the 1-based document at which decoding failed.
+type yamlStreamError struct {
+	n   int
+	err error
+}
+
+// splitYAMLDocuments splits a file into its non-empty YAML documents, the same
+// way `ucd apply` does: each document is decoded as a yaml.Node, empty ones
+// (a leading/trailing "---", comment-only documents) are skipped, and the rest
+// are re-marshalled. If any document fails to decode, no documents are returned.
+func splitYAMLDocuments(data []byte) ([]yamlDoc, *yamlStreamError) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	var out []yamlDoc
+	for n := 1; ; n++ {
+		var node yaml.Node
+		if err := dec.Decode(&node); err != nil {
+			if err == io.EOF {
+				return out, nil
+			}
+			return nil, &yamlStreamError{n: n, err: err}
+		}
+		if node.Kind == 0 || len(node.Content) == 0 || isNullScalar(node.Content[0]) {
+			// Empty document: a bare "---" or a comment-only document.
+			continue
+		}
+		b, err := yaml.Marshal(node.Content[0])
+		if err != nil {
+			return nil, &yamlStreamError{n: n, err: err}
+		}
+		out = append(out, yamlDoc{n: n, data: b})
+	}
+}
+
+// isNullScalar reports whether n is the implicit null of an empty document
+// (empty value, !!null tag), as opposed to an explicit "null" or "~".
+func isNullScalar(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && n.Tag == "!!null" && n.Value == ""
 }
