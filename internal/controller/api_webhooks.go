@@ -31,6 +31,9 @@ func (s *Server) handleApplyWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !requireSingleDocument(w, req.YAML) {
+		return
+	}
 	wr, err := dsl.ParseWebhookReceiver(strings.NewReader(req.YAML))
 	if err != nil {
 		http.Error(w, "invalid yaml: "+err.Error(), http.StatusBadRequest)

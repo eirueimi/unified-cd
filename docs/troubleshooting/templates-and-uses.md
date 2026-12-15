@@ -27,6 +27,28 @@ fields) and re-pin tags/SHAs to a commit that uses the `JobTemplate` kind. If
 the target genuinely needs its own pod/agent/run semantics, keep it a
 `kind: Job` and invoke it with `call:` instead.
 
+## `uses:` run fails with `template file has N YAML documents`
+
+**Symptom**
+
+A run using `uses: git://...` fails at creation with:
+
+```
+template file has 2 YAML documents; a uses: target must contain exactly one JobTemplate
+```
+
+**Cause**
+
+A `uses:` target is a single JobTemplate. Earlier versions read only the first
+document of a multi-document file and silently dropped the rest; they now
+reject the file. Empty documents (a leading or trailing `---`, a comment-only
+document) do not count.
+
+**Fix**
+
+Keep one JobTemplate per file; move the other documents into their own files.
+See [Multi-document YAML](../operator-manual/migrations/2026-12-15-multi-document-yaml.md).
+
 ## Scoped `uses` step can't find workspace files
 
 **Symptom**

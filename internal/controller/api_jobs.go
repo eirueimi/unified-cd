@@ -28,6 +28,9 @@ func (s *Server) handleApplyJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !requireSingleDocument(w, req.YAML) {
+		return
+	}
 	job, err := dsl.Parse(strings.NewReader(req.YAML))
 	if err != nil {
 		http.Error(w, "invalid yaml: "+err.Error(), http.StatusBadRequest)

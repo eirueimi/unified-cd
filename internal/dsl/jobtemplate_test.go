@@ -162,3 +162,31 @@ spec:
 		})
 	}
 }
+
+func TestParseJobTemplate_MultipleDocuments(t *testing.T) {
+	second := strings.Replace(validTemplateYAML, "tools-tmpl", "other-tmpl", 1)
+	_, err := ParseJobTemplate([]byte(validTemplateYAML + "\n---\n" + second))
+	if err == nil || !strings.Contains(err.Error(), "template file has 2 YAML documents; a uses: target must contain exactly one JobTemplate") {
+		t.Fatalf("two templates must be rejected, got %v", err)
+	}
+}
+
+func TestParseJobTemplate_EmptyExtraDocumentsAllowed(t *testing.T) {
+	cases := map[string]string{
+		"leading separator":     "---\n" + validTemplateYAML,
+		"trailing separator":    validTemplateYAML + "\n---\n",
+		"comment-only doc":      validTemplateYAML + "\n---\n# nothing here\n",
+		"bare separators after": validTemplateYAML + "\n---\n---\n",
+	}
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
+			tpl, err := ParseJobTemplate([]byte(in))
+			if err != nil {
+				t.Fatalf("empty extra documents must be ignored, got %v", err)
+			}
+			if tpl.Metadata.Name != "tools-tmpl" {
+				t.Fatalf("unexpected template %q", tpl.Metadata.Name)
+			}
+		})
+	}
+}

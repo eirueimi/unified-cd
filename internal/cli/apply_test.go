@@ -302,3 +302,51 @@ spec:
 		t.Errorf("expected 1 call before abort, got %d", callCount)
 	}
 }
+
+func TestApplySkipsEmptyDocuments(t *testing.T) {
+	tr := &captureTransport{
+		responseFor: func(path string) (int, []byte) {
+			b, _ := json.Marshal(api.Job{Name: "solo"})
+			return http.StatusOK, b
+		},
+	}
+	content := `---
+# a comment-only document
+---
+apiVersion: unified-cd/v1
+kind: Job
+metadata:
+  name: solo
+spec:
+  steps:
+    - name: run
+      run: echo solo
+---
+---
+# trailing comment
+`
+	tmp := filepath.Join(t.TempDir(), "mixed.yaml")
+	os.WriteFile(tmp, []byte(content), 0o600)
+
+	cmd, _ := newTestApplyCmd(t, tr, "http://fake")
+	cmd.SetArgs([]string{"-f", tmp})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if len(tr.records) != 1 {
+		t.Fatalf("expected 1 request, got %d", len(tr.records))
+	}
+}
+
+func TestApplyOnlyEmptyDocumentsReportsNoDocuments(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "empty.yaml")
+	os.WriteFile(tmp, []byte("---\n# nothing\n---\n---\n"), 0o600)
+
+	cfg := Config{Server: "http://fake", Token: "tok"}
+	cmd := newApplyCmdWithClient(func() (Config, error) { return cfg, nil }, http.DefaultClient)
+	cmd.SetArgs([]string{"-f", tmp})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "no YAML documents") {
+		t.Errorf("expected 'no YAML documents' error, got: %v", err)
+	}
+}

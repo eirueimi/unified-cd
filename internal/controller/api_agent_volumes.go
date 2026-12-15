@@ -18,6 +18,9 @@ func (s *Server) handleApplyAgentVolume(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !requireSingleDocument(w, req.YAML) {
+		return
+	}
 	v, err := dsl.ParseAgentVolume(strings.NewReader(req.YAML))
 	if err != nil {
 		http.Error(w, "invalid yaml: "+err.Error(), http.StatusBadRequest)
