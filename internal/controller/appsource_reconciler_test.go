@@ -752,3 +752,150 @@ func TestReconciler_GitHubAppSSHRepoURLFails(t *testing.T) {
 	assert.Equal(t, "Failed", src.SyncStatus)
 	assert.Contains(t, src.LastError, `GitCredential "gh-app" (githubApp) needs an https repoURL`)
 }
+
+// multidocJob returns a minimal Job document named name running cmd.
+func multidocJob(name, cmd string) string {
+	return "apiVersion: unified-cd/v1\nkind: Job\nmetadata:\n  name: " + name + "\nspec:\n  steps:\n    - name: s\n      run: " + cmd + "\n"
+}
+
+func multidocSchedule(name, job string) string {
+	return "apiVersion: unified-cd/v1\nkind: Schedule\nmetadata:\n  name: " + name + "\nspec:\n  cron: \"0 3 * * *\"\n  job: " + job + "\n"
+}
+
+func managedSet(t *testing.T, pg store.Store, name string) map[store.ResourceRef]bool {
+	t.Helper()
+	as, err := pg.GetAppSource(context.Background(), name)
+	require.NoError(t, err)
+	out := map[store.ResourceRef]bool{}
+	for _, r := range as.ManagedResources {
+		out[r] = true
+	}
+	return out
+}
+
+func TestReconciler_MultiDoc_JobAndScheduleInOneFile(t *testing.T) {
+	pg := storetest.NewTestPostgres(t)
+	ctx := context.Background()
+	_, err := pg.UpsertAppSource(ctx, "md", []byte(appSourceSpecJSON))
+	require.NoError(t, err)
+
+	// The Schedule comes first in the file: it must still be applied after the Job.
+	file := multidocSchedule("nightly", "build") + "---\n" + multidocJob("build", "echo hi")
+	fetcher := &mockAppSourceFetcher{sha: "s1", files: map[string][]byte{"jobs/all.yaml": []byte(file)}}
+	reconcileAppSources(ctx, pg, fetcher, nil)
+
+	_, err = pg.GetJob(ctx, "build")
+	require.NoError(t, err)
+	_, err = pg.GetSchedule(ctx, "nightly")
+	require.NoError(t, err)
+	m := managedSet(t, pg, "md")
+	assert.Len(t, m, 2)
+	assert.True(t, m[store.ResourceRef{Kind: "Job", Name: "build"}])
+	assert.True(t, m[store.ResourceRef{Kind: "Schedule", Name: "nightly"}])
+}
+
+func TestReconciler_MultiDoc_TwoJobsAndEmptyDocuments(t *testing.T) {
+	pg := storetest.NewTestPostgres(t)
+	ctx := context.Background()
+	_, err := pg.UpsertAppSource(ctx, "md", []byte(appSourceSpecJSON))
+	require.NoError(t, err)
+
+	file := "---\n" + multidocJob("one", "echo 1") + "---\n---\n# only a comment\n---\n" + multidocJob("two", "echo 2") + "---\n"
+	fetcher := &mockAppSourceFetcher{sha: "s1", files: map[string][]byte{"jobs/two.yaml": []byte(file)}}
+	reconcileAppSources(ctx, pg, fetcher, nil)
+
+	_, err = pg.GetJob(ctx, "one")
+	require.NoError(t, err)
+	_, err = pg.GetJob(ctx, "two")
+	require.NoError(t, err)
+	assert.Len(t, managedSet(t, pg, "md"), 2)
+}
+
+func TestReconciler_MultiDoc_DuplicateAcrossDocumentsKeepsFirst(t *testing.T) {
+	pg := storetest.NewTestPostgres(t)
+	ctx := context.Background()
+	_, err := pg.UpsertAppSource(ctx, "md", []byte(appSourceSpecJSON))
+	require.NoError(t, err)
+
+	file := multidocJob("dup", "echo FIRST") + "---\n" + multidocJob("dup", "echo SECOND")
+	fetcher := &mockAppSourceFetcher{sha: "s1", files: map[string][]byte{"jobs/dup.yaml": []byte(file)}}
+	reconcileAppSources(ctx, pg, fetcher, nil)
+
+	job, err := pg.GetJob(ctx, "dup")
+	require.NoError(t, err)
+	assert.Contains(t, string(job.Spec), "echo FIRST")
+	assert.NotContains(t, string(job.Spec), "echo SECOND")
+	assert.Len(t, managedSet(t, pg, "md"), 1)
+}
+
+func TestReconciler_MultiDoc_InvalidDocumentSkipsOnlyThatDocument(t *testing.T) {
+	pg := storetest.NewTestPostgres(t)
+	ctx := context.Background()
+	_, err := pg.UpsertAppSource(ctx, "md", []byte(appSourceSpecJSON))
+	require.NoError(t, err)
+
+	unknown := "apiVersion: unified-cd/v1\nkind: Bogus\nmetadata:\n  name: x\n"
+	bad := "apiVersion: unified-cd/v1\nkind: Job\nmetadata:\n  name: bad\nspec:\n  steps:\n    - name: a\n      run: echo a\n    - name: b\n      needs: [a]\n      run: echo b\n"
+	file := multidocJob("good1", "echo 1") + "---\n" + unknown + "---\n" + bad + "---\n" + multidocJob("good2", "echo 2")
+	fetcher := &mockAppSourceFetcher{sha: "s1", files: map[string][]byte{"jobs/mix.yaml": []byte(file)}}
+	reconcileAppSources(ctx, pg, fetcher, nil)
+
+	_, err = pg.GetJob(ctx, "good1")
+	require.NoError(t, err)
+	_, err = pg.GetJob(ctx, "good2")
+	require.NoError(t, err)
+	_, err = pg.GetJob(ctx, "bad")
+	require.Error(t, err)
+	assert.Len(t, managedSet(t, pg, "md"), 2)
+	src, err := pg.GetAppSource(ctx, "md")
+	require.NoError(t, err)
+	assert.Equal(t, "s1", src.LastCommit)
+}
+
+func TestReconciler_MultiDoc_YAMLSyntaxErrorSkipsWholeFile(t *testing.T) {
+	pg := storetest.NewTestPostgres(t)
+	ctx := context.Background()
+	_, err := pg.UpsertAppSource(ctx, "md", []byte(appSourceSpecJSON))
+	require.NoError(t, err)
+
+	broken := multidocJob("before", "echo 1") + "---\nkind: Job\nmetadata: [unclosed\n"
+	fetcher := &mockAppSourceFetcher{sha: "s1", files: map[string][]byte{
+		"jobs/broken.yaml": []byte(broken),
+		"jobs/ok.yaml":     []byte(multidocJob("ok", "echo ok")),
+	}}
+	reconcileAppSources(ctx, pg, fetcher, nil)
+
+	_, err = pg.GetJob(ctx, "before")
+	require.Error(t, err, "documents before the syntax error must not be applied")
+	_, err = pg.GetJob(ctx, "ok")
+	require.NoError(t, err)
+	assert.Len(t, managedSet(t, pg, "md"), 1)
+}
+
+func TestReconciler_MultiDoc_PruneKeepsResourceMovedIntoCombinedFile(t *testing.T) {
+	pg := storetest.NewTestPostgres(t)
+	ctx := context.Background()
+	pruneSpec := `{"repoURL":"https://github.com/org/repo","targetRevision":"main","path":"jobs/","syncPolicy":{"prune":true}}`
+	_, err := pg.UpsertAppSource(ctx, "md", []byte(pruneSpec))
+	require.NoError(t, err)
+
+	f1 := &mockAppSourceFetcher{sha: "s1", files: map[string][]byte{
+		"jobs/a.yaml": []byte(multidocJob("a", "echo a")),
+		"jobs/b.yaml": []byte(multidocJob("b", "echo b")),
+	}}
+	reconcileAppSources(ctx, pg, f1, nil)
+	require.Len(t, managedSet(t, pg, "md"), 2)
+	// Backdate the sync so the next reconcile pass is not skipped.
+	require.NoError(t, pg.UpdateAppSourceSyncState(ctx, "md", "s1", time.Now().Add(-10*time.Minute), []store.ResourceRef{{Kind: "Job", Name: "a"}, {Kind: "Job", Name: "b"}}))
+
+	// b moves out of its own file into a later document of a combined file.
+	f2 := &mockAppSourceFetcher{sha: "s2", files: map[string][]byte{
+		"jobs/a.yaml": []byte(multidocJob("a", "echo a") + "---\n" + multidocJob("b", "echo b2")),
+	}}
+	reconcileAppSources(ctx, pg, f2, nil)
+
+	job, err := pg.GetJob(ctx, "b")
+	require.NoError(t, err, "b must not be pruned")
+	assert.Contains(t, string(job.Spec), "echo b2")
+	assert.Len(t, managedSet(t, pg, "md"), 2)
+}

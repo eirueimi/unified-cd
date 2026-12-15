@@ -137,6 +137,28 @@ func syncAppSource(ctx context.Context, st store.Store, fetcher AppSourceFetcher
 	}
 	sort.Strings(paths)
 
+	// Split each file into its YAML documents. A file whose stream cannot be
+	// decoded is skipped whole (never half-applied).
+	type unit struct {
+		fp  string
+		n   int // 1-based document position within the file
+		doc []byte
+	}
+	skipped := 0
+	var units []unit
+	for _, fp := range paths {
+		docs, serr := splitYAMLDocuments(files[fp])
+		if serr != nil {
+			slog.Warn("appsource reconciler: invalid YAML stream, skipping whole file",
+				"appsource", src.Name, "file", fp, "document", serr.n, "error", serr.err)
+			skipped++
+			continue
+		}
+		for _, d := range docs {
+			units = append(units, unit{fp: fp, n: d.n, doc: d.data})
+		}
+	}
+
 	// Apply in two passes by kind priority, not raw path sort order: a Schedule
 	// or WebhookReceiver can reference a Job by name (schedules.job_name FK), and
 	// the exported tree layout (schedules/nightly.yaml sorts before
@@ -144,32 +166,30 @@ func syncAppSource(ctx context.Context, st store.Store, fetcher AppSourceFetcher
 	// before the Job it depends on exists, aborting the whole sync on the FK
 	// violation (errStoreWrite). GitCredential has no such inbound dependency but
 	// AppSources may reference it, so it is grouped with Job in the first pass.
-	// Within each pass, paths stay in sorted order, so dedup-on-first-in-sorted-
-	// order-wins is unaffected: it is keyed by {kind, name}, and reordering only
-	// ever moves same-kind files together, never past another file of the same
-	// kind that sorts earlier.
+	// Within each pass, documents stay in (sorted path, document index) order, so
+	// dedup-on-first-wins is unaffected: it is keyed by {kind, name}, and
+	// reordering only ever moves same-kind documents together.
 	firstPassKind := map[string]bool{"GitCredential": true, "Job": true}
-	var firstPass, secondPass []string
-	for _, fp := range paths {
-		if firstPassKind[probeKind(files[fp])] {
-			firstPass = append(firstPass, fp)
+	var firstPass, secondPass []unit
+	for _, u := range units {
+		if firstPassKind[probeKind(u.doc)] {
+			firstPass = append(firstPass, u)
 		} else {
-			secondPass = append(secondPass, fp)
+			secondPass = append(secondPass, u)
 		}
 	}
 
-	current := make([]store.ResourceRef, 0, len(paths))
+	current := make([]store.ResourceRef, 0, len(units))
 	seen := map[store.ResourceRef]bool{}
-	skipped := 0
-	for _, fp := range append(firstPass, secondPass...) {
-		ref, applied, err := applyTrackedResource(ctx, st, spec, src.Name, files[fp], fp, seen)
+	for _, u := range append(firstPass, secondPass...) {
+		ref, applied, err := applyTrackedResource(ctx, st, spec, src.Name, u.doc, u.fp, u.n, seen)
 		if err != nil {
-			// Store-write failures abort the whole sync; parse/unknown-kind skip one file.
+			// Store-write failures abort the whole sync; parse/unknown-kind skip one document.
 			if errors.Is(err, errStoreWrite) {
-				return fmt.Errorf("apply %s (%s): %w", ref.Kind, fp, err)
+				return fmt.Errorf("apply %s (%s, document %d): %w", ref.Kind, u.fp, u.n, err)
 			}
 			slog.Warn("appsource reconciler: failed to apply resource, skipping",
-				"appsource", src.Name, "file", fp, "kind", ref.Kind, "resource", ref.Name, "error", err)
+				"appsource", src.Name, "file", u.fp, "document", u.n, "kind", ref.Kind, "resource", ref.Name, "error", err)
 			skipped++
 			continue
 		}
@@ -188,12 +208,12 @@ func syncAppSource(ctx context.Context, st store.Store, fetcher AppSourceFetcher
 	return finishSync(ctx, st, src, spec, headSHA, current, seen)
 }
 
-// applyTrackedResource probes, dedups, and applies a single file from the synced
+// applyTrackedResource probes, dedups, and applies a single document of a file from the synced
 // tree. It returns the resource's {kind, name} ref (populated even on error, so
 // callers can log/wrap with the right kind and name), whether the resource was
 // actually applied (false for a duplicate, which is skipped before writing to
 // the store), and any error from applyResource.
-func applyTrackedResource(ctx context.Context, st store.Store, spec dsl.AppSourceSpec, srcName string, doc []byte, fp string, seen map[store.ResourceRef]bool) (store.ResourceRef, bool, error) {
+func applyTrackedResource(ctx context.Context, st store.Store, spec dsl.AppSourceSpec, srcName string, doc []byte, fp string, docNum int, seen map[store.ResourceRef]bool) (store.ResourceRef, bool, error) {
 	kind := probeKind(doc)
 	dir := relDir(spec.Path, fp)
 	refName := probeName(doc)
@@ -207,7 +227,7 @@ func applyTrackedResource(ctx context.Context, st store.Store, spec dsl.AppSourc
 	// by kind-priority pass cannot change which same-kind file wins: two files
 	// of the same kind stay in their original relative (sorted) order.
 	if seen[ref] {
-		slog.Warn("appsource reconciler: duplicate resource, keeping first", "name", srcName, "kind", kind, "resource", ref.Name, "file", fp)
+		slog.Warn("appsource reconciler: duplicate resource, keeping first", "name", srcName, "kind", kind, "resource", ref.Name, "file", fp, "document", docNum)
 		return ref, false, nil
 	}
 	name, err := applyResource(ctx, st, kind, dir, doc)
