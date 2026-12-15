@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -898,4 +900,64 @@ func TestReconciler_MultiDoc_PruneKeepsResourceMovedIntoCombinedFile(t *testing.
 	require.NoError(t, err, "b must not be pruned")
 	assert.Contains(t, string(job.Spec), "echo b2")
 	assert.Len(t, managedSet(t, pg, "md"), 2)
+}
+
+// A file that provided resources and then gains a YAML syntax error must not
+// have its resources pruned while it is skipped; once it parses again, normal
+// prune behaviour resumes.
+func TestReconciler_MultiDoc_SkippedFileKeepsResourcesFromPrune(t *testing.T) {
+	pg := storetest.NewTestPostgres(t)
+	ctx := context.Background()
+	pruneSpec := `{"repoURL":"https://github.com/org/repo","targetRevision":"main","path":"jobs/","syncPolicy":{"prune":true}}`
+	_, err := pg.UpsertAppSource(ctx, "md", []byte(pruneSpec))
+	require.NoError(t, err)
+	jobA := store.ResourceRef{Kind: "Job", Name: "a"}
+	jobB := store.ResourceRef{Kind: "Job", Name: "b"}
+	jobC := store.ResourceRef{Kind: "Job", Name: "c"}
+	backdate := func(sha string, managed ...store.ResourceRef) {
+		require.NoError(t, pg.UpdateAppSourceSyncState(ctx, "md", sha, time.Now().Add(-10*time.Minute), managed))
+	}
+
+	// Sync 1: the file provides a and b; another file provides c.
+	f1 := &mockAppSourceFetcher{sha: "s1", files: map[string][]byte{
+		"jobs/all.yaml": []byte(multidocJob("a", "echo a") + "---\n" + multidocJob("b", "echo b")),
+		"jobs/c.yaml":   []byte(multidocJob("c", "echo c")),
+	}}
+	reconcileAppSources(ctx, pg, f1, nil)
+	require.Len(t, managedSet(t, pg, "md"), 3)
+	backdate("s1", jobA, jobB, jobC)
+
+	// Sync 2: a syntax error in a later document skips the whole file.
+	broken := multidocJob("a", "echo a") + "---\n" + multidocJob("b", "echo b") + "---\nkind: Job\nmetadata: [unclosed\n"
+	f2 := &mockAppSourceFetcher{sha: "s2", files: map[string][]byte{
+		"jobs/all.yaml": []byte(broken),
+		"jobs/c.yaml":   []byte(multidocJob("c", "echo c")),
+	}}
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	reconcileAppSources(ctx, pg, f2, nil)
+	slog.SetDefault(prev)
+
+	_, err = pg.GetJob(ctx, "a")
+	require.NoError(t, err, "a must survive while its file is skipped")
+	_, err = pg.GetJob(ctx, "b")
+	require.NoError(t, err, "b must survive while its file is skipped")
+	assert.Contains(t, logs.String(), "pruning skipped because a file with an invalid YAML stream was skipped")
+	assert.Equal(t, map[store.ResourceRef]bool{jobA: true, jobB: true, jobC: true}, managedSet(t, pg, "md"),
+		"unseen resources stay tracked so a later sync can still prune them")
+	backdate("s2", jobA, jobB, jobC)
+
+	// Sync 3: the file is fixed and no longer holds b: b is pruned, a is kept.
+	f3 := &mockAppSourceFetcher{sha: "s3", files: map[string][]byte{
+		"jobs/all.yaml": []byte(multidocJob("a", "echo a")),
+		"jobs/c.yaml":   []byte(multidocJob("c", "echo c")),
+	}}
+	reconcileAppSources(ctx, pg, f3, nil)
+	_, err = pg.GetJob(ctx, "a")
+	require.NoError(t, err)
+	_, err = pg.GetJob(ctx, "b")
+	require.Error(t, err, "b is pruned once the file parses again")
+	assert.Equal(t, map[store.ResourceRef]bool{jobA: true, jobC: true}, managedSet(t, pg, "md"))
 }

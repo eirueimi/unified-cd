@@ -145,6 +145,11 @@ func syncAppSource(ctx context.Context, st store.Store, fetcher AppSourceFetcher
 		doc []byte
 	}
 	skipped := 0
+	// skippedFiles counts files left out whole because their YAML stream could
+	// not be decoded. A tracked resource records only {kind, name}, not the file
+	// it came from, so once a file is skipped we cannot tell which previously
+	// managed resources it used to provide; finishSync therefore must not prune.
+	skippedFiles := 0
 	var units []unit
 	for _, fp := range paths {
 		docs, serr := splitYAMLDocuments(files[fp])
@@ -152,6 +157,7 @@ func syncAppSource(ctx context.Context, st store.Store, fetcher AppSourceFetcher
 			slog.Warn("appsource reconciler: invalid YAML stream, skipping whole file",
 				"appsource", src.Name, "file", fp, "document", serr.n, "error", serr.err)
 			skipped++
+			skippedFiles++
 			continue
 		}
 		for _, d := range docs {
@@ -205,7 +211,7 @@ func syncAppSource(ctx context.Context, st store.Store, fetcher AppSourceFetcher
 			"appsource", src.Name, "skipped", skipped, "applied", len(current))
 	}
 
-	return finishSync(ctx, st, src, spec, headSHA, current, seen)
+	return finishSync(ctx, st, src, spec, headSHA, current, seen, skippedFiles)
 }
 
 // applyTrackedResource probes, dedups, and applies a single document of a file from the synced
@@ -241,7 +247,20 @@ func applyTrackedResource(ctx context.Context, st store.Store, spec dsl.AppSourc
 // finishSync prunes resources managed previously but absent now, then records
 // the new sync state. Split out of syncAppSource so the apply loop above stays
 // focused on ordering/dedup.
-func finishSync(ctx context.Context, st store.Store, src store.AppSource, spec dsl.AppSourceSpec, headSHA string, current []store.ResourceRef, seen map[store.ResourceRef]bool) error {
+func finishSync(ctx context.Context, st store.Store, src store.AppSource, spec dsl.AppSourceSpec, headSHA string, current []store.ResourceRef, seen map[store.ResourceRef]bool, skippedFiles int) error {
+	// A skipped file (undecodable YAML stream) hides every resource it provided
+	// last time, and the managed list does not record which file a resource came
+	// from. Treating those as removed would delete them (and a Job's run
+	// history) because of a typo. Keep every previously managed resource that was
+	// not re-applied: no prune, no "removed from Git" warning, and carry it over
+	// in the managed list so a later sync (after the file parses again) can still
+	// prune it if it is really gone.
+	keepUnseen := skippedFiles > 0
+	if keepUnseen {
+		slog.Warn("appsource reconciler: pruning skipped because a file with an invalid YAML stream was skipped; previously managed resources are kept until it parses again",
+			"appsource", src.Name, "skippedFiles", skippedFiles)
+	}
+
 	// Prune resources managed previously but absent now.
 	//
 	// Legacy re-keying guard (bug #25): before commit 51ce318, a Job in a
@@ -302,6 +321,10 @@ func finishSync(ctx context.Context, st store.Store, src store.AppSource, spec d
 				}
 				continue
 			}
+		}
+		if keepUnseen {
+			current = append(current, prev)
+			continue
 		}
 		if spec.SyncPolicy.Prune {
 			if err := deleteResource(ctx, st, prev.Kind, prev.Name); err != nil {
