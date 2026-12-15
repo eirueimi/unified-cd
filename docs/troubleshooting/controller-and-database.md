@@ -676,11 +676,12 @@ name "<name>" is already used by a GitCredential with jobAccess
 
 ```
 appsource reconciler: invalid YAML stream, skipping whole file  appsource=my-src file=jobs/all.yaml document=2 error=...
+appsource reconciler: pruning skipped because a file with an invalid YAML stream was skipped; previously managed resources are kept until it parses again  appsource=my-src skippedFiles=1
 appsource reconciler: failed to apply resource, skipping  appsource=my-src file=jobs/all.yaml document=3 kind=Job resource=build error=...
 appsource reconciler: duplicate resource, keeping first  name=my-src kind=Job resource=build file=jobs/all.yaml document=2
 ```
 
-**Cause:** a file may contain several `---` separated documents, and each is applied on its own. `document` is the 1-based position in the file, counting empty documents. A document that fails to parse or validate, or that repeats an earlier `{kind, name}`, is skipped alone. A YAML syntax error anywhere in a file skips the whole file (even the documents before the error), so a file is never half-applied. With `syncPolicy.prune: true`, a resource that was applied from a skipped file or document is pruned on the next successful sync.
+**Cause:** a file may contain several `---` separated documents, and each is applied on its own. `document` is the 1-based position in the file, counting empty documents. A document that fails to parse or validate, or that repeats an earlier `{kind, name}`, is skipped alone. A YAML syntax error anywhere in a file skips the whole file (even the documents before the error), so a file is never half-applied. While any file is skipped for a YAML syntax error, the sync prunes nothing (the second log line above): the managed list records only each resource's kind and name, not its file, so every resource that was not re-applied is kept and stays tracked, even with `syncPolicy.prune: true`. Normal pruning resumes on the first sync in which every file parses. A single document that fails to parse or validate (the `failed to apply resource` line) is different: it is not applied, and with `syncPolicy.prune: true` the resource of the same kind and name that was applied before is pruned like one removed from the repository.
 
 **Fix:** correct the document named in the log line (`unified-cli apply -f <file> --dry-run` validates a file locally), then push again.
 

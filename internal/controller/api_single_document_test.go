@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -18,7 +19,7 @@ import (
 // single document with leading/trailing separators or comment-only extra
 // documents is not rejected for its document count.
 func TestAPI_Apply_RejectsMultipleDocuments(t *testing.T) {
-	s, _ := newTestServer(t)
+	s, pg := newTestServer(t)
 
 	job := func(name string) string {
 		return "apiVersion: unified-cd/v1\nkind: Job\nmetadata:\n  name: " + name + "\nspec:\n  steps:\n    - name: s\n      run: echo hi\n"
@@ -75,4 +76,18 @@ func TestAPI_Apply_RejectsMultipleDocuments(t *testing.T) {
 	// A well-formed single Job with a leading separator is still applied.
 	rec = post("/api/v1/jobs", "---\n"+job("lead"))
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	// A syntax error in any document is a 400, not a silent first-document apply:
+	// "A --- B --- <broken>" must not drop B.
+	broken := "kind: Vars\nmetadata: [unclosed\n"
+	for name, in := range map[string]string{
+		"error in a later document":  job("ok1") + "---\n" + job("ok2") + "---\n" + broken,
+		"error in the only document": broken,
+	} {
+		rec := post("/api/v1/jobs", in)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, "%s: %s", name, rec.Body.String())
+		assert.Contains(t, rec.Body.String(), "invalid yaml:", name)
+	}
+	_, err := pg.GetJob(context.Background(), "ok1")
+	assert.Error(t, err, "nothing may be applied from a stream with a syntax error")
 }
