@@ -63,6 +63,11 @@ unified-cli apply -f <file> [--dry-run]
 **Supported resource kinds:** `Job`, `Schedule`, `WebhookReceiver`, `GitCredential`, `AppSource`, `Vars`, `AgentVolume`, `PodTemplate`
 
 Multi-document YAML (separated by `---`) is supported — all resources in the file are applied.
+The CLI splits the file and sends one resource per request. Empty documents (a bare `---`, a
+leading or trailing separator, or a comment-only document) are skipped, but still count in the
+1-based document number shown in error messages; a file with no non-empty document fails with
+`no YAML documents found in <file>`. The REST apply endpoints accept exactly one document per
+request, see [Multi-document YAML](../operator-manual/migrations/2026-12-15-multi-document-yaml.md).
 
 With `--dry-run` each document is parsed and validated locally (no server call,
 no changes) and reported as valid, or the command exits non-zero on the first

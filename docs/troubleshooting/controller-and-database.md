@@ -36,6 +36,30 @@ Structural mistakes give `oidc.permissions...: must be a mapping`, `...: duplica
 
 Correct the key named in the error and restart. `unified-cli authz show` prints the resolved result once the controller is up. The reference and examples are in [Authorization](../operator-manual/authorization.md#configuring-grants-oidcpermissions).
 
+## Apply fails with `request YAML has N documents`
+
+**Symptom**
+
+`POST /api/v1/jobs` (or `/schedules`, `/webhooks`, `/appsources`, `/vars`,
+`/agent-volumes`, `/pod-templates`) returns HTTP 400:
+
+```
+invalid yaml: request YAML has 2 documents; send one resource per request (unified-cli apply -f splits a multi-document file)
+```
+
+**Cause**
+
+The endpoint applies one resource per request. Earlier versions read only the
+first document and silently dropped the others. Empty documents (a leading
+`---`, a comment-only document) do not count. A request with no non-empty document is
+refused with `invalid yaml: request YAML contains no YAML document`.
+
+**Fix**
+
+Send one resource per request, or use `unified-cli apply -f <file>`, which
+splits a multi-document file and sends each document separately. See
+[Multi-document YAML](../operator-manual/migrations/2026-12-15-multi-document-yaml.md).
+
 ## Startup warning: unknown role in `roleMap` is ignored
 
 **Symptom**
@@ -645,6 +669,20 @@ name "<name>" is already used by a GitCredential with jobAccess
 **Cause:** a GitCredential with `jobAccess` is handed to jobs through `.Secrets`, so it shares one namespace with StoredSecrets. The first message appears when you upsert such a credential whose `metadata.name` is already a StoredSecret; the second when you set a secret whose name is already a `jobAccess` GitCredential.
 
 **Fix:** pick a different name. For the first case, name the credential differently from the secret that holds its private key (for example `gh-app-release` for the credential and `gh-app-release-key` for the `secretRef`). If the name is already in use by an older secret, delete that secret first with `unified-cli secret delete <name>` once nothing references it.
+
+## AppSource skips a file or a document of a file
+
+**Symptom:** a resource in the repository is not applied, the AppSource still shows as synced, and the controller log contains one of:
+
+```
+appsource reconciler: invalid YAML stream, skipping whole file  appsource=my-src file=jobs/all.yaml document=2 error=...
+appsource reconciler: failed to apply resource, skipping  appsource=my-src file=jobs/all.yaml document=3 kind=Job resource=build error=...
+appsource reconciler: duplicate resource, keeping first  name=my-src kind=Job resource=build file=jobs/all.yaml document=2
+```
+
+**Cause:** a file may contain several `---` separated documents, and each is applied on its own. `document` is the 1-based position in the file, counting empty documents. A document that fails to parse or validate, or that repeats an earlier `{kind, name}`, is skipped alone. A YAML syntax error anywhere in a file skips the whole file (even the documents before the error), so a file is never half-applied. With `syncPolicy.prune: true`, a resource that was applied from a skipped file or document is pruned on the next successful sync.
+
+**Fix:** correct the document named in the log line (`unified-cli apply -f <file> --dry-run` validates a file locally), then push again.
 
 ## AppSource or `git://` template fails with `get git credential` or `no encryption key configured`
 

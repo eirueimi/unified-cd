@@ -13,6 +13,21 @@ import (
 // ParseJobTemplate strictly decodes and validates a kind: JobTemplate document.
 // A kind: Job document gets an explicit conversion hint.
 func ParseJobTemplate(data []byte) (*JobTemplate, error) {
+	// A uses: target is exactly one JobTemplate. Decoding reads only the first
+	// document, so extra documents would otherwise be dropped silently; empty
+	// documents (bare ---, comment-only) are ignored.
+	doc, n, err := SingleDocument(data)
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, fmt.Errorf("template file contains no YAML document; a uses: target must contain exactly one JobTemplate")
+	}
+	if n > 1 {
+		return nil, fmt.Errorf("template file has %d YAML documents; a uses: target must contain exactly one JobTemplate", n)
+	}
+	data = doc
+
 	// Pre-sniff kind for a friendly error before the strict decode (a Job
 	// document would otherwise fail on its first Job-only field, which is a
 	// confusing message for what is really a wrong-kind problem).

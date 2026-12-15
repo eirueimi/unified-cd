@@ -43,6 +43,7 @@ func newApplyCmdWithClient(resolve func() (Config, error), httpClient *http.Clie
 
 			dec := yaml.NewDecoder(f)
 			docIndex := 0
+			applied := 0
 			for {
 				// Read each document as a yaml.Node first, then reconstruct the raw YAML bytes
 				var node yaml.Node
@@ -52,8 +53,10 @@ func newApplyCmdWithClient(resolve func() (Config, error), httpClient *http.Clie
 					}
 					return fmt.Errorf("document %d: parse error: %w", docIndex+1, err)
 				}
-				// Skip empty documents (e.g. lines with only ---)
-				if node.Kind == 0 {
+				// Skip empty documents: a bare --- or a comment-only document
+				// (which decodes as an implicit null). They still count towards
+				// the 1-based document number in error messages.
+				if dsl.IsEmptyDocumentNode(&node) {
 					docIndex++
 					continue
 				}
@@ -66,8 +69,9 @@ func newApplyCmdWithClient(resolve func() (Config, error), httpClient *http.Clie
 					return err
 				}
 				docIndex++
+				applied++
 			}
-			if docIndex == 0 {
+			if applied == 0 {
 				return fmt.Errorf("no YAML documents found in %s", file)
 			}
 			return nil

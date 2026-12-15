@@ -79,6 +79,7 @@ Each template follows the house style below (`git-checkout.yaml` / `slack-notify
   `type` / `required` / `default` / `description` under `spec.params.inputs`. Write
   `description` in English. `internal/dsl`'s `TestTemplatesParse` gate-checks every file in
   this directory against its intended schema.
+- Keep exactly one document per file: a `uses:` target with more than one non-empty YAML document is rejected (a leading `---` or a comment-only document is fine).
 - In the header comment at the top of the file, state the template's purpose, the required secrets (with an example
   `unified-cd secret set ...` invocation), and a usage example for referencing it as a `git://` template.
 - Document tool prerequisites (docker, kubectl, helm, aws CLI, fastlane, Unity Editor, etc.) in the header comment.

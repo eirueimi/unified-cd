@@ -47,7 +47,11 @@ func (s *Server) handleApplyPodTemplate(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	pt, err := dsl.ParsePodTemplate(strings.NewReader(req.YAML))
+	reqYAML, ok := requireSingleDocument(w, req.YAML)
+	if !ok {
+		return
+	}
+	pt, err := dsl.ParsePodTemplate(strings.NewReader(reqYAML))
 	if err != nil {
 		http.Error(w, "invalid yaml: "+err.Error(), http.StatusBadRequest)
 		return

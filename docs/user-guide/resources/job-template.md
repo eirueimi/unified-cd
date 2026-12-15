@@ -7,7 +7,9 @@ JobTemplate lives in a git repository and is fetched at run creation via the
 `uses:` step's `git://` URI. Its schema deliberately contains only what
 inlining into the caller's run can honor; any other field is rejected at run
 creation (strict decode). Pointing `uses:` at a `kind: Job` fails with a
-conversion hint. See [Job Reference — uses:](../writing-jobs/index.md) for the full contract
+conversion hint. The fetched file must contain exactly one JobTemplate document
+(empty documents such as a leading `---` or a comment-only document are ignored); a
+file with more than one fails run creation. See [Job Reference — uses:](../writing-jobs/index.md) for the full contract
 and [templates/README.md](https://github.com/eirueimi/unified-cd/blob/main/templates/README.md) for a ready-made collection.
 
 ```yaml

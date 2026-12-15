@@ -95,7 +95,7 @@ feedback loop is the Git push, and the push succeeded.
 The only trace either way is in the **controller's** log:
 
 ```
-appsource reconciler: failed to apply resource, skipping  appsource=my-src file=jobs/legacy.yaml kind=Job resource=legacy error=...
+appsource reconciler: failed to apply resource, skipping  appsource=my-src file=jobs/legacy.yaml document=1 kind=Job resource=legacy error=...
 appsource reconciler: some resources failed to apply and were skipped  appsource=my-src skipped=1 applied=12
 ```
 
