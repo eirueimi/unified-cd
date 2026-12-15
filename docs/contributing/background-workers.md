@@ -23,7 +23,7 @@ has nothing to surface it** except the metrics and log lines it emits itself.
 | `RunAppSourceSyncReaper` | `appsource_sync_reaper.go` | 30s | yes |
 | `RunAppSourceReconciler` | `appsource_reconciler.go` | 30s | yes |
 
-`RunStuckRunReaper` and `RunQueuedRunReaper` wait `staleAfter` (90s) after
+`RunStuckRunReaper` and `RunQueuedRunReaper` wait `staleAfter` (90s by default, `--agent-stale-after`) after
 the process starts, then sweep once immediately and every interval after, so a controller restarted after a
 full outage does not judge agent liveness from `last_seen_at` values that
 froze while no controller was reachable. `RunStuckRunReaper` also runs the

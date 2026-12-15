@@ -387,17 +387,53 @@ jobs:
         uses: helm/kind-action@v1.14.0
         with:
           cluster_name: helm-ci
-      - name: Build and load the first-party images into kind
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3.12.0
+      - name: Build the controller image
         # VERSION=ci only labels the binaries; the images are tagged :ci and
-        # the chart is pointed at them below. kind-loaded images are not on
-        # any registry, and the chart's pull policy (IfNotPresent) is
-        # satisfied by them without a pull.
-        run: |
-          set -euo pipefail
-          docker build --build-arg VERSION=ci -f docker/controller.Dockerfile -t unified-cd-controller:ci .
-          docker build --build-arg VERSION=ci -f docker/k8s-agent.Dockerfile -t unified-cd-k8s-agent:ci .
-          docker build --build-arg VERSION=ci -f docker/artifact-sidecar.Dockerfile -t unified-cd-artifact-sidecar:ci .
-          kind load docker-image unified-cd-controller:ci unified-cd-k8s-agent:ci unified-cd-artifact-sidecar:ci --name helm-ci
+        # the chart is pointed at them below. The GitHub Actions layer cache
+        # (one scope per image) keeps the Go build layers across runs.
+        uses: docker/build-push-action@v6.19.2
+        with:
+          context: .
+          file: docker/controller.Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: unified-cd-controller:ci
+          build-args: |
+            VERSION=ci
+          cache-from: type=gha,scope=controller
+          cache-to: type=gha,mode=max,scope=controller
+      - name: Build the k8s-agent image
+        # Same Dockerfile, platform and build args as the image-build job's
+        # k8s-agent leg, so it shares that leg's cache scope and only reads it
+        # (the image-build job is the one that writes it).
+        uses: docker/build-push-action@v6.19.2
+        with:
+          context: .
+          file: docker/k8s-agent.Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: unified-cd-k8s-agent:ci
+          build-args: |
+            VERSION=ci
+          cache-from: type=gha,scope=k8s-agent
+      - name: Build the artifact-sidecar image
+        uses: docker/build-push-action@v6.19.2
+        with:
+          context: .
+          file: docker/artifact-sidecar.Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: unified-cd-artifact-sidecar:ci
+          build-args: |
+            VERSION=ci
+          cache-from: type=gha,scope=artifact-sidecar
+          cache-to: type=gha,mode=max,scope=artifact-sidecar
+      - name: Load the first-party images into kind
+        # kind-loaded images are not on any registry, and the chart's pull
+        # policy (IfNotPresent) is satisfied by them without a pull.
+        run: kind load docker-image unified-cd-controller:ci unified-cd-k8s-agent:ci unified-cd-artifact-sidecar:ci --name helm-ci
       - name: Load third-party images into kind
         # The trial install pulls three Docker Hub images inside kind. Pull
         # them here instead and rebuild each under the same tag: a pulled
@@ -700,6 +736,9 @@ jobs:
         # Force-kills the agent pod(s) that own nine kinds of in-flight run and
         # asserts each run still finishes correctly (see test/k8s-durable/README.md).
         # Nine runs at once, plus a child, need more than the default slots.
+        # The script itself sets UNIFIED_AGENT_STALE_AFTER=30s and
+        # UNIFIED_REAPER_INTERVAL=5s on the controller (takeover starts ~45s after
+        # a kill instead of ~2 min); every other step keeps the defaults.
         shell: bash
         env:
           UCD_TOKEN_FILE: ${{ runner.temp }}/admin.pat

@@ -13,18 +13,18 @@ nothing run, logged or reported twice.
 
 | | Job | State when the agent pod is killed |
 |---|---|---|
-| a | `long-step` | a `seq 1 600` step with `sleep 1`; the job holds `concurrency: {mutex: e2e}` |
+| a | `long-step` | a `seq 1 180` step with `sleep 1`; the job holds `concurrency: {mutex: e2e}` |
 | b | `matrix-parallel` | a matrix stage with 3 members running |
-| c | `retry-backoff` | in the backoff of `retry: {attempts: 3, backoff: 120s}` |
-| d | `post-hook` | inside a 120 s `post:` hook |
-| e | `finally` | inside a 120 s `finally:` step |
-| f | `call-parent`, `call-child` | a `call:` step waiting on a 90 s child run |
+| c | `retry-backoff` | in the backoff of `retry: {attempts: 3, backoff: 75s}` |
+| d | `post-hook` | inside a 100 s `post:` hook |
+| e | `finally` | inside a 100 s `finally:` step |
+| f | `call-parent`, `call-child` | a `call:` step waiting on a 75 s child run |
 | g | `approval` | waiting for approval (approved through the API after the takeover) |
 | h | `pending-pod` | claim pod Pending (`nodeSelector: {ucd-e2e/release: "yes"}`); the script labels the node afterwards |
 | i | `secret-output` | an `outputs:` expression reads `{{ .Stdout }}` containing the secret `E2E_SECRET` (the script creates it) |
 
 Assertions: every run Succeeded; every step reported once; (a) stdout is
-exactly `1..600`; (b)-(e) each marker line appears exactly once; (c) shows
+exactly `1..180`; (b)-(e) each marker line appears exactly once; (c) shows
 attempts 1, 2 and 3 once each (the steps API does not expose an attempt count,
 so the log is the evidence); (f) the parent has exactly one child run; (g) one
 approval, decided once; (h) went back to Queued or was claimed by another
@@ -34,8 +34,21 @@ the secret value is in neither the log nor the
 log archive and the dependent step saw the output; (a) leaves no
 `mutex_holders` row for `e2e` and a new run with that mutex starts.
 
-The script sets `UNIFIED_TAKEOVER_TIMEOUT=10m` on the controller, starts its own
-port-forward on `18081`, and removes the node label on exit.
+The script sets `UNIFIED_TAKEOVER_TIMEOUT=10m`, `UNIFIED_AGENT_STALE_AFTER=30s`
+and `UNIFIED_REAPER_INTERVAL=5s` on the controller (override the last two with
+the `AGENT_STALE_AFTER` and `REAPER_INTERVAL` environment variables), starts its
+own port-forward on `18081`, and removes the node label on exit.
+
+Why the jobs' sleeps are what they are: with the production defaults (agent
+stale after 90 s, sweep every 30 s) a takeover starts about 2 minutes after the
+kill. The shortened window (30 s, sweep every 5 s) starts it about 30-45 s after
+the kill, so the sleeps are sized to keep each run in its target state while all
+nine runs are brought up (tens of seconds) and still unfinished when the takeover
+happens: 120 s for the matrix members, 100 s for the `post:` hook and the
+`finally:` step, 75 s for the `call:` child, the secret step and the retry
+backoff, and a 180-second counter for the long step. If you raise `AGENT_STALE_AFTER`,
+raise these too. The window cannot go below 30 s (twice the agent heartbeat
+interval); the controller refuses to start with a smaller value.
 
 For (g) the approval is posted only after the killed agent pods are gone and the
 run is held by a different agent under a higher `claimEpoch` than at the kill.
@@ -80,7 +93,7 @@ init=$(kubectl -n unified-cd get secret unified-cd-initial-admin-token \
   | node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(0,"utf8")).token)' > /tmp/admin.pat)
 kill %1
 
-# 3. Run it (about 20 minutes).
+# 3. Run it (about 7 minutes).
 NS=unified-cd UCD_TOKEN_FILE=/tmp/admin.pat scripts/e2e/durable-runs.sh
 ```
 

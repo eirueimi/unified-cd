@@ -188,10 +188,12 @@ type serverFlags struct {
 	auditRetentionDays, runRetentionDays, logTrimDays                        *int
 	matrixMax, webhookMaxBodyBytes                                           *int
 	storeCredPerSecond                                                       *float64
-	customMetricsTTL, gitTimeout, takeoverTimeout                           *time.Duration
+	customMetricsTTL, gitTimeout, takeoverTimeout                            *time.Duration
+	agentStaleAfter, reaperInterval                                          *time.Duration
 
 	// Set while registering, before the logger exists; logged by main.
 	matrixMaxEnvWarning, webhookMaxBodyBytesEnvWarning, takeoverTimeoutEnvWarning string
+	agentStaleAfterEnvWarning, reaperIntervalEnvWarning                           string
 }
 
 // registerServerFlags registers the controller server flags on fs with the
@@ -256,6 +258,8 @@ func registerServerFlags(fs *flag.FlagSet, eff *config.ControllerConfig, configF
 	sf.matrixMax = fs.Int("matrix-max-combinations", envIntOr("UNIFIED_MATRIX_MAX_COMBINATIONS", 64, &sf.matrixMaxEnvWarning), "max combinations a matrix step may expand to (env: UNIFIED_MATRIX_MAX_COMBINATIONS)")
 	sf.webhookMaxBodyBytes = fs.Int("webhook-max-body-bytes", envIntOr("UNIFIED_WEBHOOK_MAX_BODY_BYTES", 1<<20, &sf.webhookMaxBodyBytesEnvWarning), "max webhook ingress request body size in bytes; larger bodies are rejected with 413 instead of being truncated (env: UNIFIED_WEBHOOK_MAX_BODY_BYTES)")
 	sf.takeoverTimeout = fs.Duration("takeover-timeout", envDurationOr("UNIFIED_TAKEOVER_TIMEOUT", 10*time.Minute, &sf.takeoverTimeoutEnvWarning), "how long a durable run whose agent was lost may wait for another agent of its group before it is failed (env: UNIFIED_TAKEOVER_TIMEOUT)")
+	sf.agentStaleAfter = fs.Duration("agent-stale-after", envDurationOr("UNIFIED_AGENT_STALE_AFTER", defaultAgentStaleAfter, &sf.agentStaleAfterEnvWarning), "how long an agent may go without a heartbeat before the stuck-run and queued-run reapers and the agent metrics treat it as lost; must be at least 2x the agent heartbeat interval (30s). Lowering it makes runs of a briefly unreachable agent get reaped or taken over sooner; intended for tests and tuning (env: UNIFIED_AGENT_STALE_AFTER)")
+	sf.reaperInterval = fs.Duration("reaper-interval", envDurationOr("UNIFIED_REAPER_INTERVAL", defaultReaperInterval, &sf.reaperIntervalEnvWarning), "how often the stuck-run and queued-run reapers sweep; must not exceed --agent-stale-after (env: UNIFIED_REAPER_INTERVAL)")
 	sf.gitTimeout = fs.Duration("git-timeout", gitTimeoutDefault(), "maximum time for one controller-side git operation (AppSource fetch, ls-remote, git:// template fetch) before its process tree is killed (env: UNIFIED_GIT_TIMEOUT)")
 	sf.gitMaxRepoBytes = fs.Int64("git-max-repo-bytes", gitMaxRepoBytesDefault(), "abort a controller-side git fetch whose repository exceeds this many bytes; 0 = no limit (default 1 GiB, env: UNIFIED_GIT_MAX_REPO_BYTES)")
 	sf.gitKnownHostsFlag = fs.String("git-known-hosts-file", os.Getenv("UNIFIED_GIT_KNOWN_HOSTS_FILE"), "persistent SSH known_hosts file for trust-on-first-use of git SSH host keys when a GitCredential has no knownHosts; defaults to <data-dir>/.ssh/known_hosts, else a temp dir (env: UNIFIED_GIT_KNOWN_HOSTS_FILE)")
@@ -321,6 +325,8 @@ func main() {
 	storeCredPerSecond := sf.storeCredPerSecond
 	customMetricsTTL, gitTimeout, takeoverTimeout := sf.customMetricsTTL, sf.gitTimeout, sf.takeoverTimeout
 	matrixMaxEnvWarning, webhookMaxBodyBytesEnvWarning, takeoverTimeoutEnvWarning := sf.matrixMaxEnvWarning, sf.webhookMaxBodyBytesEnvWarning, sf.takeoverTimeoutEnvWarning
+	agentStaleAfter, reaperInterval := sf.agentStaleAfter, sf.reaperInterval
+	agentStaleAfterEnvWarning, reaperIntervalEnvWarning := sf.agentStaleAfterEnvWarning, sf.reaperIntervalEnvWarning
 	_ = f // registered to prevent "flag provided but not defined" error
 
 	level, err := config.ParseLogLevel(*logLevel)
@@ -346,6 +352,16 @@ func main() {
 	}
 	if takeoverTimeoutEnvWarning != "" {
 		slog.Warn(takeoverTimeoutEnvWarning)
+	}
+	if agentStaleAfterEnvWarning != "" {
+		slog.Warn(agentStaleAfterEnvWarning)
+	}
+	if reaperIntervalEnvWarning != "" {
+		slog.Warn(reaperIntervalEnvWarning)
+	}
+	if err := validateReaperTimings(*agentStaleAfter, *reaperInterval); err != nil {
+		slog.Error("invalid reaper timing", "error", err)
+		os.Exit(1)
 	}
 	trustedProxyPrefixes, err := config.ParseTrustedProxies(config.SplitCSV(*trustedProxies))
 	if err != nil {
@@ -419,8 +435,8 @@ func main() {
 	}
 
 	// Metrics: DB-backed gauges + store decorator counting run/step
-	// transitions. staleAfter=90s matches the stuck-run reaper's window.
-	m := metrics.NewForController(controller.BuildVersion(), pg, 90*time.Second)
+	// transitions. staleAfter is the same agent-liveness window the reapers use.
+	m := metrics.NewForController(controller.BuildVersion(), pg, *agentStaleAfter)
 	st := metrics.NewInstrumentedStore(pg, m)
 	backgroundPG := pg.BackgroundStore()
 	backgroundSt := metrics.NewInstrumentedStore(backgroundPG, m)
@@ -678,13 +694,13 @@ func main() {
 	// then daily); it only reads the database, so no leader is needed.
 	go controller.RunPATExpiryCheck(ctx, backgroundSt, m)
 	go controller.RunCustomMetricsSweeper(ctx, backgroundSt, m.Custom(), customCfg.TTL)
-	go controller.RunStuckRunReaper(ctx, backgroundSt, 30*time.Second, 90*time.Second, 60*time.Second, *takeoverTimeout)
+	go controller.RunStuckRunReaper(ctx, backgroundSt, *reaperInterval, *agentStaleAfter, 60*time.Second, *takeoverTimeout)
 	// Fail runs that have sat Queued for longer than the grace period (default
 	// 5m, configurable via UNIFIED_QUEUED_RUN_GRACE) with no live agent able to
 	// claim them (the agent they need disconnected), so they don't stay
-	// "in progress" forever. staleAfter=90s matches the stuck-run reaper's
-	// agent-liveness window.
-	go controller.RunQueuedRunReaper(ctx, backgroundSt, 30*time.Second, queuedRunGraceDefault(), 90*time.Second)
+	// "in progress" forever. staleAfter is the stuck-run reaper's agent-liveness
+	// window (--agent-stale-after).
+	go controller.RunQueuedRunReaper(ctx, backgroundSt, *reaperInterval, queuedRunGraceDefault(), *agentStaleAfter)
 	// Reap AppSources stuck in "Syncing" (bug #33): the manual sync-trigger API sets
 	// sync_status="Syncing" synchronously, so a reconciler crash / restart / leadership
 	// change mid-sync can strand the row forever. Reset any Syncing row older than 5m.
@@ -824,6 +840,33 @@ func buildKubernetesEnrollmentConfig(kubeconfig string) (*rest.Config, error) {
 		return inClusterKubernetesConfig()
 	}
 	return clientcmd.BuildConfigFromFlags("", kubeconfig)
+}
+
+const (
+	// defaultAgentStaleAfter is the default agent-liveness window.
+	defaultAgentStaleAfter = 90 * time.Second
+	// defaultReaperInterval is the default stuck-run / queued-run sweep period.
+	defaultReaperInterval = 30 * time.Second
+	// agentHeartbeatInterval mirrors agent.DefaultHeartbeatInterval (a test keeps
+	// them equal) without linking the agent package into the controller.
+	agentHeartbeatInterval = 15 * time.Second
+)
+
+// validateReaperTimings checks the agent-liveness window and the reaper sweep
+// interval. staleAfter must be at least twice the agent heartbeat interval, so
+// one missed or slow heartbeat never makes a healthy agent look lost, and the
+// sweep interval must be positive and no larger than staleAfter.
+func validateReaperTimings(staleAfter, interval time.Duration) error {
+	if min := 2 * agentHeartbeatInterval; staleAfter < min {
+		return fmt.Errorf("--agent-stale-after (%s) must be at least %s (2x the agent heartbeat interval of %s)", staleAfter, min, agentHeartbeatInterval)
+	}
+	if interval <= 0 {
+		return fmt.Errorf("--reaper-interval (%s) must be positive", interval)
+	}
+	if interval > staleAfter {
+		return fmt.Errorf("--reaper-interval (%s) must not exceed --agent-stale-after (%s)", interval, staleAfter)
+	}
+	return nil
 }
 
 // envDurationOr parses a Go duration environment variable, falling back to def

@@ -12,5 +12,5 @@ spec:
         n: ["1", "2", "3"]
       run: |
         echo "start {{ .Matrix.n }}"
-        sleep 150
+        sleep 120
         echo "end {{ .Matrix.n }}"

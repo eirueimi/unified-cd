@@ -384,6 +384,8 @@ drives itself.
 |---|---|---|
 | `durableRuns` / `UNIFIED_K8S_DURABLE_RUNS` | k8s-agent config | `true` when `agentName` is set; `false` turns durable runs off |
 | `--takeover-timeout` / `UNIFIED_TAKEOVER_TIMEOUT` | controller | `10m` |
+| `--agent-stale-after` / `UNIFIED_AGENT_STALE_AFTER` | controller | `90s` (minimum `30s`) |
+| `--reaper-interval` / `UNIFIED_REAPER_INTERVAL` | controller | `30s` |
 
 The takeover timeout is the longest a lost run may wait for an agent to take it over. Size it
 above the time your agents need to come back (a node-pool scale-up on Spot can take minutes), and
@@ -394,7 +396,10 @@ runs, is not durable and fails when its agent is lost, as before.
 **Timing.** A takeover normally starts about 2 minutes after the loss: the controller treats the
 agent as lost when its heartbeat is 90 s stale, the stuck-run reaper sweeps every 30 s, and a
 durable agent polls for orphaned runs every 10 s (its claim long poll is 10 s instead of 30 s so
-the loop returns in time). After a controller restart the first sweep runs once, right after a
+the loop returns in time). These are the defaults; `--agent-stale-after` and `--reaper-interval`
+change the first two (the repository's kind test sets 30 s and 5 s to start a takeover within
+about 45 s). Lowering them is for tests and tuning: a briefly unreachable agent's runs are then
+taken over sooner. After a controller restart the first sweep runs once, right after a
 90 s wait from the process start, so a takeover cannot start earlier than that. A takeover needs a
 free `maxConcurrent` slot on the taking agent. A
 SIGTERM drain (a rolling upgrade) is unchanged: the agent still finishes in-flight runs within its
