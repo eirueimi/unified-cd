@@ -73,7 +73,7 @@ func (r *ociCLI) Pull(ctx context.Context, image string) error {
 	if err := imageref.Validate(image); err != nil {
 		return err
 	}
-	return execCommand(ctx, r.bin, "pull", image).Run()
+	return runCapturingStderr(execCommand(ctx, r.bin, "pull", image))
 }
 
 func (r *ociCLI) Run(ctx context.Context, spec RunSpec, stdout, stderr io.Writer) (int, error) {
@@ -200,7 +200,7 @@ func (r *ociCLI) Create(ctx context.Context, spec CreateSpec) (ContainerHandle, 
 	cmd.Env = prep.childEnv
 	out, err := cmd.Output()
 	if err != nil {
-		return ContainerHandle{}, fmt.Errorf("%s run -d: %w", r.bin, err)
+		return ContainerHandle{}, fmt.Errorf("%s run -d: %w", r.bin, withStderr(err, nil))
 	}
 	id := strings.TrimSpace(string(out))
 	if id == "" {
@@ -244,15 +244,15 @@ func (r *ociCLI) Exec(ctx context.Context, h ContainerHandle, spec ExecSpec, std
 }
 
 func (r *ociCLI) CopyIn(ctx context.Context, h ContainerHandle, hostPath, containerPath string) error {
-	return execCommand(ctx, r.bin, "cp", hostPath, h.ID+":"+containerPath).Run()
+	return runCapturingStderr(execCommand(ctx, r.bin, "cp", hostPath, h.ID+":"+containerPath))
 }
 
 func (r *ociCLI) CopyOut(ctx context.Context, h ContainerHandle, containerPath, hostPath string) error {
-	return execCommand(ctx, r.bin, "cp", h.ID+":"+containerPath, hostPath).Run()
+	return runCapturingStderr(execCommand(ctx, r.bin, "cp", h.ID+":"+containerPath, hostPath))
 }
 
 func (r *ociCLI) Remove(ctx context.Context, h ContainerHandle) error {
-	return execCommand(ctx, r.bin, "rm", "-f", h.ID).Run()
+	return runCapturingStderr(execCommand(ctx, r.bin, "rm", "-f", h.ID))
 }
 
 func (r *ociCLI) Logs(ctx context.Context, h ContainerHandle, stdout, stderr io.Writer) error {
@@ -274,7 +274,7 @@ func (r *ociCLI) Logs(ctx context.Context, h ContainerHandle, stdout, stderr io.
 func (r *ociCLI) ExitCode(ctx context.Context, h ContainerHandle) (int, error) {
 	out, err := execCommand(ctx, r.bin, "inspect", "-f", "{{.State.ExitCode}}", h.ID).Output()
 	if err != nil {
-		return 0, fmt.Errorf("%s inspect exitcode: %w", r.bin, err)
+		return 0, fmt.Errorf("%s inspect exitcode: %w", r.bin, withStderr(err, nil))
 	}
 	return strconv.Atoi(strings.TrimSpace(string(out)))
 }
@@ -309,7 +309,7 @@ func (r *ociCLI) ImageID(ctx context.Context, image string) (string, bool, error
 func (r *ociCLI) ContainerRunning(ctx context.Context, h ContainerHandle) (bool, error) {
 	out, err := execCommand(ctx, r.bin, "inspect", "-f", "{{.State.Running}}", h.ID).Output()
 	if err != nil {
-		return false, fmt.Errorf("%s inspect running: %w", r.bin, err)
+		return false, fmt.Errorf("%s inspect running: %w", r.bin, withStderr(err, nil))
 	}
 	return strings.TrimSpace(string(out)) == "true", nil
 }
@@ -327,7 +327,7 @@ func (r *ociCLI) ListContainers(ctx context.Context, labels map[string]string) (
 	}
 	out, err := execCommand(ctx, r.bin, args...).Output()
 	if err != nil {
-		return nil, fmt.Errorf("%s ps: %w", r.bin, err)
+		return nil, fmt.Errorf("%s ps: %w", r.bin, withStderr(err, nil))
 	}
 	var infos []ContainerInfo
 	for _, id := range strings.Fields(string(out)) {
@@ -416,6 +416,51 @@ func isCLIDiagnostic(line string) bool {
 		}
 	}
 	return false
+}
+
+// maxCLIErrOutput bounds the runtime output folded into an error message.
+const maxCLIErrOutput = 4096
+
+// tailOutput trims CLI output and keeps only its last maxCLIErrOutput bytes
+// (the end of a pull or run log is where the failure reason is).
+func tailOutput(b []byte) string {
+	s := strings.TrimSpace(string(b))
+	if len(s) > maxCLIErrOutput {
+		s = "..." + strings.ToValidUTF8(s[len(s)-maxCLIErrOutput:], "")
+	}
+	return s
+}
+
+// withStderr appends the runtime's own error output to err. stderr is the
+// captured stream; when nil, the Stderr that exec.Cmd.Output() recorded on an
+// *exec.ExitError is used. err is returned unchanged when there is no output.
+func withStderr(err error, stderr []byte) error {
+	if err == nil {
+		return nil
+	}
+	if stderr == nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			stderr = ee.Stderr
+		}
+	}
+	if msg := tailOutput(stderr); msg != "" {
+		return fmt.Errorf("%w: %s", err, msg)
+	}
+	return err
+}
+
+// runCapturingStderr runs cmd and, on failure, folds its (bounded) combined
+// output into the returned error, so "exit status 1" carries the runtime's
+// reason. Only the CLI's own diagnostics are captured; registry credentials
+// come from the runtime's config, never from argv.
+func runCapturingStderr(cmd *exec.Cmd) error {
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	if err := cmd.Run(); err != nil {
+		return withStderr(err, buf.Bytes())
+	}
+	return nil
 }
 
 // truncateOutput trims CLI output for inclusion in an error message.

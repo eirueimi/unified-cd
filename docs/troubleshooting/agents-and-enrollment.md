@@ -419,7 +419,8 @@ claim pod image pull failed: image "myapp:latest" is not present after pull
 **What it means.** Before creating any container, the agent pulls the claim pod's images. An image
 whose reference has no digest and either no tag or the tag `latest` is pulled on **every claim**, even
 when it is already on the host, and that pull failed. The first form carries the container runtime's
-own error (`pull access denied`, `manifest unknown`, `toomanyrequests`, a network error); the second
+own error output after `exit status 1` (`pull access denied`, `manifest unknown`, `toomanyrequests`, a
+network error; at most the last 4 KiB), so the cause is readable in the run log; the second
 means the pull reported success but the runtime has no such image afterwards.
 
 **Likely causes.**
