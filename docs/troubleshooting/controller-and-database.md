@@ -646,6 +646,20 @@ name "<name>" is already used by a GitCredential with jobAccess
 
 **Fix:** pick a different name. For the first case, name the credential differently from the secret that holds its private key (for example `gh-app-release` for the credential and `gh-app-release-key` for the `secretRef`). If the name is already in use by an older secret, delete that secret first with `unified-cli secret delete <name>` once nothing references it.
 
+## AppSource skips a file or a document of a file
+
+**Symptom:** a resource in the repository is not applied, the AppSource still shows as synced, and the controller log contains one of:
+
+```
+appsource reconciler: invalid YAML stream, skipping whole file  appsource=my-src file=jobs/all.yaml document=2 error=...
+appsource reconciler: failed to apply resource, skipping  appsource=my-src file=jobs/all.yaml document=3 kind=Job resource=build error=...
+appsource reconciler: duplicate resource, keeping first  name=my-src kind=Job resource=build file=jobs/all.yaml document=2
+```
+
+**Cause:** a file may contain several `---` separated documents, and each is applied on its own. `document` is the 1-based position in the file, counting empty documents. A document that fails to parse or validate, or that repeats an earlier `{kind, name}`, is skipped alone. A YAML syntax error anywhere in a file skips the whole file (even the documents before the error), so a file is never half-applied. With `syncPolicy.prune: true`, a resource that was applied from a skipped file or document is pruned on the next successful sync.
+
+**Fix:** correct the document named in the log line (`unified-cli apply -f <file> --dry-run` validates a file locally), then push again.
+
 ## AppSource or `git://` template fails with `get git credential` or `no encryption key configured`
 
 **Symptom:** an AppSource shows `Failed`, or a run's `git://` template resolution fails, with a last error containing one of:
