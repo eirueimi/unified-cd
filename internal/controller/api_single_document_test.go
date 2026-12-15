@@ -65,7 +65,14 @@ func TestAPI_Apply_RejectsMultipleDocuments(t *testing.T) {
 		})
 	}
 
+	// Leading empty documents are ignored; a request with none is rejected.
+	rec := post("/api/v1/jobs", "---\n---\n# note\n---\n"+job("lead2"))
+	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = post("/api/v1/jobs", "---\n# nothing\n")
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), "contains no YAML document")
+
 	// A well-formed single Job with a leading separator is still applied.
-	rec := post("/api/v1/jobs", "---\n"+job("lead"))
+	rec = post("/api/v1/jobs", "---\n"+job("lead"))
 	assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 }

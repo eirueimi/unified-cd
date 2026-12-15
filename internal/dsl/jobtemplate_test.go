@@ -176,6 +176,8 @@ func TestParseJobTemplate_EmptyExtraDocumentsAllowed(t *testing.T) {
 		"leading separator":     "---\n" + validTemplateYAML,
 		"trailing separator":    validTemplateYAML + "\n---\n",
 		"comment-only doc":      validTemplateYAML + "\n---\n# nothing here\n",
+		"bare separators before": "---\n---\n" + validTemplateYAML,
+		"comment-only first doc": "# header only\n---\n" + validTemplateYAML,
 		"bare separators after": validTemplateYAML + "\n---\n---\n",
 	}
 	for name, in := range cases {
@@ -188,5 +190,12 @@ func TestParseJobTemplate_EmptyExtraDocumentsAllowed(t *testing.T) {
 				t.Fatalf("unexpected template %q", tpl.Metadata.Name)
 			}
 		})
+	}
+}
+
+func TestParseJobTemplate_NoDocument(t *testing.T) {
+	_, err := ParseJobTemplate([]byte("---\n# nothing\n---\n"))
+	if err == nil || !strings.Contains(err.Error(), "template file contains no YAML document") {
+		t.Fatalf("got %v", err)
 	}
 }

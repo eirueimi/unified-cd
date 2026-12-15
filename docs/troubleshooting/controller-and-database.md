@@ -51,7 +51,8 @@ invalid yaml: request YAML has 2 documents; send one resource per request (unifi
 
 The endpoint applies one resource per request. Earlier versions read only the
 first document and silently dropped the others. Empty documents (a leading
-`---`, a comment-only document) do not count.
+`---`, a comment-only document) do not count. A request with no non-empty document is
+refused with `invalid yaml: request YAML contains no YAML document`.
 
 **Fix**
 

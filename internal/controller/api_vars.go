@@ -24,10 +24,11 @@ func (s *Server) handleApplyVars(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if !requireSingleDocument(w, req.YAML) {
+	reqYAML, ok := requireSingleDocument(w, req.YAML)
+	if !ok {
 		return
 	}
-	v, err := dsl.ParseVars(strings.NewReader(req.YAML))
+	v, err := dsl.ParseVars(strings.NewReader(reqYAML))
 	if err != nil {
 		http.Error(w, "invalid yaml: "+err.Error(), http.StatusBadRequest)
 		return

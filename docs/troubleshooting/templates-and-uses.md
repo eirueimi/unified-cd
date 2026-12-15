@@ -42,7 +42,8 @@ template file has 2 YAML documents; a uses: target must contain exactly one JobT
 A `uses:` target is a single JobTemplate. Earlier versions read only the first
 document of a multi-document file and silently dropped the rest; they now
 reject the file. Empty documents (a leading or trailing `---`, a comment-only
-document) do not count.
+document) do not count. A file with no non-empty document fails with
+`template file contains no YAML document; a uses: target must contain exactly one JobTemplate`.
 
 **Fix**
 

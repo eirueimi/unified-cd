@@ -1,8 +1,11 @@
 package dsl
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
-func TestCountDocuments(t *testing.T) {
+func TestSingleDocument_Count(t *testing.T) {
 	cases := []struct {
 		name string
 		in   string
@@ -20,13 +23,28 @@ func TestCountDocuments(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := CountDocuments([]byte(c.in))
+			_, got, err := SingleDocument([]byte(c.in))
 			if err != nil || got != c.want {
 				t.Fatalf("got (%d, %v), want %d", got, err, c.want)
 			}
 		})
 	}
-	if _, err := CountDocuments([]byte("a: [\n")); err == nil {
+	if _, _, err := SingleDocument([]byte("a: [\n")); err == nil {
 		t.Fatal("syntax error must be reported")
+	}
+}
+
+func TestSingleDocument_ReturnsTheNonEmptyDocument(t *testing.T) {
+	for name, in := range map[string]string{
+		"leading bare separators": "---\n---\nkind: X\n",
+		"comment-only first":      "# only a comment\n---\nkind: X\n",
+		"empties around":          "---\n# c\n---\nkind: X\n---\n---\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc, n, err := SingleDocument([]byte(in))
+			if err != nil || n != 1 || !strings.HasSuffix(string(doc), "kind: X\n") {
+				t.Fatalf("got (%q, %d, %v)", doc, n, err)
+			}
+		})
 	}
 }
