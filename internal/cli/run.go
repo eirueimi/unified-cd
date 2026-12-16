@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -257,7 +258,7 @@ func newRunListCmd(resolve func() (Config, error), httpClient *http.Client) *cob
 				return err
 			}
 			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet,
-				cfg.Server+"/api/v1/runs?jobName="+jobName, nil)
+				cfg.Server+"/api/v1/runs?"+url.Values{"jobName": {jobName}}.Encode(), nil)
 			if err != nil {
 				return err
 			}
