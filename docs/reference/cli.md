@@ -36,7 +36,8 @@ Commands with `-o`: `jobs list`, `jobs get`, `run list`, `run list-active`,
 `agent enrollment-policy list`, `agent identity get`, `token list`,
 `secret list`, `webhook list`, `schedule list`, `appsource list`,
 `appsource get`, `gitcredential list`, `podtemplate list`, `podtemplate get`,
-`account list`, `serviceaccount list`, `artifact list`, `audit list`, and
+`account list`, `serviceaccount list`, `artifact list`, `audit list`,
+`jobs schedulability`, `whoami`, and
 `authz show` / `authz explain`. Commands that already print a document
 (`jobs show-yaml`, `run show-yaml`, `export`) and the write commands have no `-o`.
 `run trigger` has its own, unrelated `--output KEY` flag.
@@ -170,7 +171,7 @@ unified-cli jobs show-yaml build > build.yaml
 ### jobs schedulability
 
 ```
-unified-cli jobs schedulability <name>
+unified-cli jobs schedulability <name> [-o table|json|yaml]
 ```
 
 Checks whether any registered agent can run the job, and if not, why. Use it
@@ -183,7 +184,8 @@ capabilities, labels, and volumes. It says nothing about whether a matching
 agent is busy, and labels or volume names that contain parameters
 (`{{ ... }}`) are only resolved when a run is triggered, so they are not
 checked (the output says so). The exit status is `0` when the job is
-schedulable and non-zero when it is not, or when the request fails.
+schedulable and non-zero when it is not, or when the request fails. With
+`-o json` / `-o yaml` the exit status is the same.
 
 ```
 $ unified-cli jobs schedulability build
@@ -1279,7 +1281,7 @@ Allowed calls are not written to the audit log; denied calls are.
 ## whoami
 
 ```
-unified-cli whoami
+unified-cli whoami [-o table|json|yaml]
 ```
 
 Asks the controller (`GET /api/v1/auth/me`) who the current credentials are

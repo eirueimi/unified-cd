@@ -30,7 +30,7 @@ func newWhoamiCmd(resolve func() (Config, error)) *cobra.Command {
 }
 
 func newWhoamiCmdWithClient(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "whoami",
 		Short: "Show the identity and effective permissions of the current credentials",
 		Long: `Ask the controller who the current token is and what it may do.
@@ -58,6 +58,9 @@ only within a folder. The token itself is never printed.`,
 			b, _ := io.ReadAll(resp.Body)
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", strings.TrimSpace(string(b)))
+			}
+			if structuredOutput(cmd) {
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
 			}
 			var me whoamiResponse
 			if err := json.Unmarshal(b, &me); err != nil {
@@ -90,5 +93,5 @@ only within a folder. The token itself is never printed.`,
 			}
 			return nil
 		},
-	}
+	})
 }

@@ -44,7 +44,7 @@ func listOrNone(v []string) string {
 }
 
 func newJobsSchedulabilityCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "schedulability <name>",
 		Short: "Check whether any registered agent can run a job (why is my run stuck Queued?)",
 		Long: `Check whether any registered agent can currently run the job.
@@ -83,6 +83,16 @@ is not, so it can be used in scripts.`,
 			if err := json.Unmarshal(b, &s); err != nil {
 				return err
 			}
+			if structuredOutput(cmd) {
+				if err := printStructured(cmd.OutOrStdout(), outputFormat(cmd), b); err != nil {
+					return err
+				}
+				// Keep the exit status meaningful for scripts.
+				if !s.Satisfiable {
+					return fmt.Errorf("job %s is not schedulable", args[0])
+				}
+				return nil
+			}
 			out := cmd.OutOrStdout()
 			if s.Satisfiable {
 				fmt.Fprintf(out, "Job %s: schedulable (at least one registered agent can run it)\n", args[0])
@@ -118,6 +128,6 @@ is not, so it can be used in scripts.`,
 			}
 			return nil
 		},
-	}
+	})
 }
 
