@@ -11,7 +11,6 @@ import (
 
 	"github.com/eirueimi/unified-cd/internal/api"
 	"github.com/spf13/cobra"
-	"sigs.k8s.io/yaml"
 )
 
 // newAuthzCmd returns the command group for inspecting the authorization policy.
@@ -23,16 +22,6 @@ func newAuthzCmdWithClient(resolve func() (Config, error), httpClient *http.Clie
 	cmd := &cobra.Command{Use: "authz", Short: "Inspect the authorization policy (requires authz.read)"}
 	cmd.AddCommand(newAuthzShowCmd(resolve, httpClient), newAuthzExplainCmd(resolve, httpClient))
 	return cmd
-}
-
-// checkOutputFormat rejects anything but table, yaml and json before any
-// request is made.
-func checkOutputFormat(format string) error {
-	switch format {
-	case "table", "yaml", "json":
-		return nil
-	}
-	return fmt.Errorf("unsupported output format %q (use table, yaml or json)", format)
 }
 
 // authzCall sends one request with the CLI token and returns the response body.
@@ -68,25 +57,6 @@ func authzCall(resolve func() (Config, error), httpClient *http.Client, method, 
 		return nil, fmt.Errorf("server error: %s", string(b))
 	}
 	return b, nil
-}
-
-// printStructured writes the server's JSON as indented JSON or as YAML.
-func printStructured(w io.Writer, format string, raw []byte) error {
-	if format == "yaml" {
-		out, err := yaml.JSONToYAML(raw)
-		if err != nil {
-			return err
-		}
-		_, err = w.Write(out)
-		return err
-	}
-	var buf bytes.Buffer
-	if err := json.Indent(&buf, raw, "", "  "); err != nil {
-		return err
-	}
-	buf.WriteByte('\n')
-	_, err := w.Write(buf.Bytes())
-	return err
 }
 
 func newAuthzShowCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -60,7 +61,7 @@ func newAppSourceSyncCmd(resolve func() (Config, error), httpClient *http.Client
 }
 
 func newAppSourceListCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "list",
 		Short: "list all registered AppSources",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -83,6 +84,13 @@ func newAppSourceListCmd(resolve func() (Config, error), httpClient *http.Client
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", string(b))
 			}
+			if structuredOutput(cmd) {
+				redacted, err := redactRepoURLs(b)
+				if err != nil {
+					return err
+				}
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), redacted)
+			}
 			var list []api.AppSourceMeta
 			if err := json.Unmarshal(b, &list); err != nil {
 				return err
@@ -97,11 +105,11 @@ func newAppSourceListCmd(resolve func() (Config, error), httpClient *http.Client
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func newAppSourceGetCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "get <name>",
 		Short: "show details of an AppSource",
 		Args:  cobra.ExactArgs(1),
@@ -125,6 +133,13 @@ func newAppSourceGetCmd(resolve func() (Config, error), httpClient *http.Client)
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", string(b))
 			}
+			if structuredOutput(cmd) {
+				redacted, err := redactRepoURLs(b)
+				if err != nil {
+					return err
+				}
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), redacted)
+			}
 			var a api.AppSourceMeta
 			if err := json.Unmarshal(b, &a); err != nil {
 				return err
@@ -142,7 +157,7 @@ func newAppSourceGetCmd(resolve func() (Config, error), httpClient *http.Client)
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func newAppSourceDeleteCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
@@ -174,6 +189,34 @@ func newAppSourceDeleteCmd(resolve func() (Config, error), httpClient *http.Clie
 			return nil
 		},
 	}
+}
+
+// redactRepoURLs strips credentials from every "repoURL" in an AppSource
+// response (one object or a list) for yaml/json output, like safeRepoURL does
+// for the table. All other fields pass through unchanged.
+func redactRepoURLs(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	redact := func(m map[string]any) {
+		if u, ok := m["repoURL"].(string); ok {
+			m["repoURL"] = safeRepoURL(u)
+		}
+	}
+	switch t := v.(type) {
+	case map[string]any:
+		redact(t)
+	case []any:
+		for _, e := range t {
+			if m, ok := e.(map[string]any); ok {
+				redact(m)
+			}
+		}
+	}
+	return json.Marshal(v)
 }
 
 // shortSHA truncates a commit SHA to 7 characters for display; empty stays empty.

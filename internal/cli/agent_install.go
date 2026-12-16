@@ -31,7 +31,7 @@ func newAgentCmdWithClient(resolve func() (Config, error), httpClient *http.Clie
 }
 
 func newAgentListCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "list",
 		Short: "List registered agents",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -54,6 +54,9 @@ func newAgentListCmd(resolve func() (Config, error), httpClient *http.Client) *c
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", string(b))
 			}
+			if structuredOutput(cmd) {
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+			}
 			var list []api.AgentInfo
 			if err := json.Unmarshal(b, &list); err != nil {
 				return err
@@ -68,11 +71,11 @@ func newAgentListCmd(resolve func() (Config, error), httpClient *http.Client) *c
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func newAgentGetCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "get <agent-id>",
 		Short: "Show details of a registered agent",
 		Args:  cobra.ExactArgs(1),
@@ -96,6 +99,9 @@ func newAgentGetCmd(resolve func() (Config, error), httpClient *http.Client) *co
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", string(b))
 			}
+			if structuredOutput(cmd) {
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+			}
 			var a api.AgentInfo
 			if err := json.Unmarshal(b, &a); err != nil {
 				return err
@@ -115,11 +121,11 @@ func newAgentGetCmd(resolve func() (Config, error), httpClient *http.Client) *co
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func newAgentRunsCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "runs <agent-id>",
 		Short: "List recent runs claimed by an agent",
 		Args:  cobra.ExactArgs(1),
@@ -143,6 +149,9 @@ func newAgentRunsCmd(resolve func() (Config, error), httpClient *http.Client) *c
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", string(b))
 			}
+			if structuredOutput(cmd) {
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+			}
 			var list []api.Run
 			if err := json.Unmarshal(b, &list); err != nil {
 				return err
@@ -157,5 +166,5 @@ func newAgentRunsCmd(resolve func() (Config, error), httpClient *http.Client) *c
 			}
 			return nil
 		},
-	}
+	})
 }

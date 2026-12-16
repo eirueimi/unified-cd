@@ -29,7 +29,7 @@ func newJobsCmdWithClient(resolve func() (Config, error), httpClient *http.Clien
 }
 
 func newJobsGetCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "get <name>",
 		Short: "Show details of a job including its input parameters",
 		Args:  cobra.ExactArgs(1),
@@ -52,6 +52,9 @@ func newJobsGetCmd(resolve func() (Config, error), httpClient *http.Client) *cob
 			b, _ := io.ReadAll(resp.Body)
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", string(b))
+			}
+			if structuredOutput(cmd) {
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
 			}
 			var job api.Job
 			if err := json.Unmarshal(b, &job); err != nil {
@@ -81,7 +84,7 @@ func newJobsGetCmd(resolve func() (Config, error), httpClient *http.Client) *cob
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func newJobsShowYAMLCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
@@ -116,7 +119,7 @@ func newJobsShowYAMLCmd(resolve func() (Config, error), httpClient *http.Client)
 }
 
 func newJobsListCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "list",
 		Short: "List jobs",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -139,6 +142,9 @@ func newJobsListCmd(resolve func() (Config, error), httpClient *http.Client) *co
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", string(b))
 			}
+			if structuredOutput(cmd) {
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+			}
 			var list []api.Job
 			if err := json.Unmarshal(b, &list); err != nil {
 				return err
@@ -152,7 +158,7 @@ func newJobsListCmd(resolve func() (Config, error), httpClient *http.Client) *co
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func newJobsDeleteCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {

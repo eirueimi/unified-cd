@@ -272,6 +272,9 @@ func newRunListCmd(resolve func() (Config, error), httpClient *http.Client) *cob
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", string(b))
 			}
+			if structuredOutput(cmd) {
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+			}
 			var list []api.Run
 			if err := json.Unmarshal(b, &list); err != nil {
 				return err
@@ -289,11 +292,11 @@ func newRunListCmd(resolve func() (Config, error), httpClient *http.Client) *cob
 	}
 	cmd.Flags().StringVar(&jobName, "job", "", "target job name (required)")
 	_ = cmd.MarkFlagRequired("job")
-	return cmd
+	return addOutputFlag(cmd)
 }
 
 func newRunShowCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "show <run-id>",
 		Short: "Show details of a run including step statuses",
 		Args:  cobra.ExactArgs(1),
@@ -335,6 +338,9 @@ func newRunShowCmd(resolve func() (Config, error), httpClient *http.Client) *cob
 			}
 			defer resp2.Body.Close()
 			b2, _ := io.ReadAll(resp2.Body)
+			if structuredOutput(cmd) {
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), combineRunShow(b, b2))
+			}
 			var steps []api.StepReport
 			_ = json.Unmarshal(b2, &steps)
 
@@ -367,7 +373,21 @@ func newRunShowCmd(resolve func() (Config, error), httpClient *http.Client) *cob
 			}
 			return nil
 		},
+	})
+}
+
+// combineRunShow builds the structured output of `run show`:
+// {"run": <GET /runs/{id}>, "steps": <GET /runs/{id}/steps>}. Like the table
+// output, an unreadable steps response yields an empty list.
+func combineRunShow(run, steps []byte) []byte {
+	if !json.Valid(steps) || bytes.Equal(bytes.TrimSpace(steps), []byte("null")) {
+		steps = []byte("[]")
 	}
+	out, _ := json.Marshal(struct {
+		Run   json.RawMessage `json:"run"`
+		Steps json.RawMessage `json:"steps"`
+	}{run, steps})
+	return out
 }
 
 func newRunDeleteCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
@@ -402,7 +422,7 @@ func newRunDeleteCmd(resolve func() (Config, error), httpClient *http.Client) *c
 }
 
 func newRunListActiveCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "list-active",
 		Short: "List runs in Pending, Queued, or Running state across all jobs",
 		Args:  cobra.NoArgs,
@@ -426,6 +446,9 @@ func newRunListActiveCmd(resolve func() (Config, error), httpClient *http.Client
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", string(b))
 			}
+			if structuredOutput(cmd) {
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+			}
 			var list []api.Run
 			if err := json.Unmarshal(b, &list); err != nil {
 				return err
@@ -440,11 +463,11 @@ func newRunListActiveCmd(resolve func() (Config, error), httpClient *http.Client
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func newRunOutputsCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "outputs <run-id>",
 		Short: "Show run-level outputs reported by the job",
 		Args:  cobra.ExactArgs(1),
@@ -468,6 +491,9 @@ func newRunOutputsCmd(resolve func() (Config, error), httpClient *http.Client) *
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", string(b))
 			}
+			if structuredOutput(cmd) {
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+			}
 			var outputs api.RunOutputs
 			if err := json.Unmarshal(b, &outputs); err != nil {
 				return err
@@ -486,7 +512,7 @@ func newRunOutputsCmd(resolve func() (Config, error), httpClient *http.Client) *
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func newRunShowYAMLCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
@@ -521,7 +547,7 @@ func newRunShowYAMLCmd(resolve func() (Config, error), httpClient *http.Client) 
 }
 
 func newRunApprovalsCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "approvals <run-id>",
 		Short: "List approval gates of a run and their state",
 		Args:  cobra.ExactArgs(1),
@@ -544,6 +570,9 @@ func newRunApprovalsCmd(resolve func() (Config, error), httpClient *http.Client)
 			b, _ := io.ReadAll(resp.Body)
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", string(b))
+			}
+			if structuredOutput(cmd) {
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
 			}
 			var list []api.RunApproval
 			if err := json.Unmarshal(b, &list); err != nil {
@@ -569,7 +598,7 @@ func newRunApprovalsCmd(resolve func() (Config, error), httpClient *http.Client)
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func newRunCancelCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {

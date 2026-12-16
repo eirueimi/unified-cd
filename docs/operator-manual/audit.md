@@ -346,10 +346,10 @@ Here `details.patId` of the `token.create` row is the `<id>` of later `pat:3b1e7
 ## CLI
 
 ```
-unified-cli audit list [--limit N] [--offset N]
+unified-cli audit list [--limit N] [--offset N] [-o table|json|yaml]
 ```
 
-Prints a table (time, actor, action, resource, status, permission, grantedBy, actorId), newest first.
+Prints a table (time, actor, action, resource, status, permission, grantedBy, actorId), newest first. `-o json` or `-o yaml` prints the rows as the API returns them.
 A column with no value shows `-`:
 
 ```

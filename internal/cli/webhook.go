@@ -26,7 +26,7 @@ func newWebhookCmdWithClient(resolve func() (Config, error), httpClient *http.Cl
 }
 
 func newWebhookListCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "list",
 		Short: "List registered webhook receivers",
 		Args:  cobra.NoArgs,
@@ -50,6 +50,9 @@ func newWebhookListCmd(resolve func() (Config, error), httpClient *http.Client) 
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", string(b))
 			}
+			if structuredOutput(cmd) {
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+			}
 			var list []api.WebhookReceiverMeta
 			if err := json.Unmarshal(b, &list); err != nil {
 				return err
@@ -63,7 +66,7 @@ func newWebhookListCmd(resolve func() (Config, error), httpClient *http.Client) 
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func newWebhookDeleteCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {

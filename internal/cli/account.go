@@ -71,6 +71,9 @@ func newAccountListCmd(resolve func() (Config, error), httpClient *http.Client, 
 			if status != http.StatusOK {
 				return fmt.Errorf("server error: %s", string(b))
 			}
+			if structuredOutput(cmd) {
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+			}
 			var list []api.Account
 			if err := json.Unmarshal(b, &list); err != nil {
 				return err
@@ -94,7 +97,7 @@ func newAccountListCmd(resolve func() (Config, error), httpClient *http.Client, 
 	if fixedKind == "" {
 		cmd.Flags().StringVar(&kind, "kind", "", "only list accounts of this kind: human or service")
 	}
-	return cmd
+	return addOutputFlag(cmd)
 }
 
 // newAccountToggleCmd returns "account disable|enable <id>".

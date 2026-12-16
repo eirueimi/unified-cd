@@ -19,6 +19,35 @@ unified-cli [GLOBAL FLAGS] <subcommand>
 **Resolution order** (highest priority first): `--flag` > environment variable > config file.
 See [Configuration precedence](#configuration-precedence) below for details.
 
+## Output formats
+
+Read commands accept `-o, --output table|json|yaml` (default `table`, the
+human-readable output described below, unchanged). `json` and `yaml` print the
+controller's response itself (the same fields as the REST API, indented JSON or
+YAML), so scripts can use `jq` or `yq` instead of parsing the table. An unknown
+value is refused before any request is made:
+`unsupported output format "x" (use table, yaml or json)`. The `(no ...)` text of an
+empty table is not printed in `json` / `yaml`; they print the (empty) data.
+
+Commands with `-o`: `jobs list`, `jobs get`, `run list`, `run list-active`,
+`run show`, `run outputs`, `run approvals`, `agent list`, `agent get`,
+`agent runs`, `agent enrollment list`, `agent enrollment-policy get`,
+`agent enrollment-policy list`, `agent identity get`, `token list`,
+`secret list`, `webhook list`, `schedule list`, `appsource list`,
+`appsource get`, `gitcredential list`, `podtemplate list`, `podtemplate get`,
+`account list`, `serviceaccount list`, `artifact list`, `audit list`, and
+`authz show` / `authz explain`. Commands that already print a document
+(`jobs show-yaml`, `run show-yaml`, `export`) and the write commands have no `-o`.
+`run trigger` has its own, unrelated `--output KEY` flag.
+
+`run show` makes two requests, so its `json` / `yaml` output is one object that
+combines them: `{"run": <the run>, "steps": [<step report>, ...]}`. `steps` is
+`[]` when the run has none.
+
+`secret list` prints only `id`, `name` and `createdAt`, never a value, in every
+format. `appsource list` / `appsource get` strip credentials from `repoURL`
+in every format. `enrollment` and `token` listings never contain token values.
+
 ---
 
 ## Configuration precedence
@@ -96,7 +125,7 @@ Manage registered jobs.
 ### jobs list
 
 ```
-unified-cli jobs list
+unified-cli jobs list [-o table|json|yaml]
 ```
 
 Lists all registered jobs.
@@ -110,7 +139,7 @@ ci-pipeline    (2026-06-20)
 ### jobs get
 
 ```
-unified-cli jobs get <name>
+unified-cli jobs get <name> [-o table|json|yaml]
 ```
 
 Shows details of a job, including its input parameter definitions.
@@ -283,9 +312,10 @@ unified-cli run cancel run-abc123
 ### run list
 
 ```
-unified-cli run list --job <job-name>
+unified-cli run list --job <job-name> [-o table|json|yaml]
 
   --job  string   Job name to list runs for (required)
+  -o, --output  string   Output format: table (default), json or yaml
 ```
 
 Lists recent runs for a job.
@@ -299,7 +329,7 @@ run-ghi789   Running     2026-06-20 11:00   webhook:github-push
 ### run list-active
 
 ```
-unified-cli run list-active
+unified-cli run list-active [-o table|json|yaml]
 ```
 
 Lists all runs in Pending, Queued, or Running state across all jobs.
@@ -312,11 +342,13 @@ run-def456   deploy   Queued    2026-06-20 11:01   webhook:github-push
 ### run show <run-id>
 
 ```
-unified-cli run show <run-id>
+unified-cli run show <run-id> [-o table|json|yaml]
 ```
 
 Shows the run's status, trigger source, timestamps, and input params, followed
-by a per-step table (index, name, status, exit code).
+by a per-step table (index, name, status, exit code). With `-o json` or
+`-o yaml` it prints one object, `{"run": {...}, "steps": [...]}`, combining the
+run and its step reports.
 
 ```
 ID:          run-abc123
@@ -337,7 +369,7 @@ Steps:
 ### run outputs
 
 ```
-unified-cli run outputs <run-id>
+unified-cli run outputs <run-id> [-o table|json|yaml]
 ```
 
 Shows run-level outputs reported by the job, one `key=value` per line
@@ -365,7 +397,7 @@ unified-cli run show-yaml run-abc123 > run-spec.yaml
 ### run approvals
 
 ```
-unified-cli run approvals <run-id>
+unified-cli run approvals <run-id> [-o table|json|yaml]
 ```
 
 Lists the run's approval gates and their state
@@ -547,10 +579,10 @@ Hyphenated names (e.g. `slack-webhook-url`) work with both `{{ secrets.NAME }}` 
 ### secret list
 
 ```
-unified-cli secret list
+unified-cli secret list [-o table|json|yaml]
 ```
 
-Lists secret names and creation dates. Values are never shown.
+Lists secret names and creation dates. Values are never shown, in any output format.
 
 ```
 DATABASE_URL    (2026-06-01)
@@ -580,7 +612,7 @@ There is no `set`/`create` subcommand — GitCredentials are created/updated wit
 ### gitcredential list
 
 ```
-unified-cli gitcredential list
+unified-cli gitcredential list [-o table|json|yaml]
 ```
 
 ```bash
@@ -631,7 +663,7 @@ Manage [Schedules](../user-guide/resources/schedule.md#schedule). Create/update 
 ### schedule list
 
 ```
-unified-cli schedule list
+unified-cli schedule list [-o table|json|yaml]
 ```
 
 Lists all registered schedules.
@@ -762,7 +794,7 @@ Use the printed token as a bearer token in CLI, API calls, or agent configuratio
 ### token list
 
 ```
-unified-cli token list
+unified-cli token list [-o table|json|yaml]
 ```
 
 Lists the tokens you may see (IDs, names, account, ceiling and expiry only; values are never retrievable): your own
@@ -843,10 +875,10 @@ List accounts, and disable or enable human accounts. Needs the `account.manage` 
 ### account list
 
 ```
-unified-cli account list [--kind human|service]
+unified-cli account list [--kind human|service] [-o table|json|yaml]
 ```
 
-Prints `ID KIND NAME EMAIL DISABLED LAST SEEN ISSUER`. ISSUER is the OIDC issuer a human account is bound to (`-` for a service account). See [Switching identity providers](../operator-manual/authentication.md#switching-identity-providers). A human account's name is its email (or `sub`); a service account's name is its name in `serviceAccounts`.
+Prints `ID KIND NAME EMAIL DISABLED LAST SEEN ISSUER` (`-o json` / `-o yaml` print the accounts as the controller returns them). ISSUER is the OIDC issuer a human account is bound to (`-` for a service account). See [Switching identity providers](../operator-manual/authentication.md#switching-identity-providers). A human account's name is its email (or `sub`); a service account's name is its name in `serviceAccounts`.
 
 ### account delete
 
@@ -876,7 +908,7 @@ unified-cli account disable 6f0c1d2e-...
 ## serviceaccount
 
 ```
-unified-cli serviceaccount list
+unified-cli serviceaccount list [-o table|json|yaml]
 ```
 
 An alias for `account list --kind service`. Create a service account's PAT with [`token create --account <name>`](#token-create).
@@ -925,7 +957,7 @@ fetches and extracts the archive for you.
 ### artifact list
 
 ```
-unified-cli artifact list <run-id>
+unified-cli artifact list <run-id> [-o table|json|yaml]
 ```
 
 Lists artifact names produced by the run.
@@ -1010,7 +1042,7 @@ unified-cli appsource sync my-pipelines
 ### appsource list
 
 ```
-unified-cli appsource list
+unified-cli appsource list [-o table|json|yaml]
 ```
 
 ```bash
@@ -1021,7 +1053,7 @@ unified-cli appsource list
 ### appsource get
 
 ```
-unified-cli appsource get <name>
+unified-cli appsource get <name> [-o table|json|yaml]
 ```
 
 Shows repoURL, targetRevision, path, last synced commit, and last sync time.
@@ -1046,7 +1078,7 @@ operate on existing ones.
 ### podtemplate list
 
 ```
-unified-cli podtemplate list
+unified-cli podtemplate list [-o table|json|yaml]
 ```
 
 Lists registered PodTemplates with their class (`portable` or
@@ -1061,8 +1093,12 @@ gpu    kubernetes-only  2026-12-02 09:30:00
 ### podtemplate get
 
 ```
-unified-cli podtemplate get <name>
+unified-cli podtemplate get <name> [-o table|json|yaml]
 ```
+
+With `-o json` or `-o yaml` it prints the controller's PodTemplate record
+(`name`, `spec`, `class`, `reason`, `usedByJobs`) instead of the manifest
+document.
 
 Prints the PodTemplate as a `kind: PodTemplate` YAML document, followed by
 comment lines giving its class and reason, and how many applied jobs name it:
@@ -1103,7 +1139,7 @@ operate on existing ones.
 ### webhook list
 
 ```
-unified-cli webhook list
+unified-cli webhook list [-o table|json|yaml]
 ```
 
 Lists registered webhook receivers.
@@ -1136,10 +1172,11 @@ View the audit log. Requires the `audit.read` permission (admin bundle only); ot
 ### audit list
 
 ```
-unified-cli audit list [--limit int] [--offset int]
+unified-cli audit list [--limit int] [--offset int] [-o table|json|yaml]
 
-  --limit   int  Max number of entries to show (server default: 100)
-  --offset  int  Skip this many of the newest entries (default: 0)
+  --limit       int     Max number of entries to show (server default: 100)
+  --offset      int     Skip this many of the newest entries (default: 0)
+  -o, --output  string  Output format: table (default), json or yaml
 ```
 
 `--offset` pages back through history: `--limit 100 --offset 100` is the second
@@ -1412,6 +1449,17 @@ Windows reserved names such as `con` and `com1`. This applies to IDs issued for
 the literal default credential directory. A legacy non-portable ID remains
 usable when its credential is selected with an explicit `--credential-file`.
 
+### agent list, get, runs
+
+```
+unified-cli agent list [-o table|json|yaml]
+unified-cli agent get <agent-id> [-o table|json|yaml]
+unified-cli agent runs <agent-id> [-o table|json|yaml]
+```
+
+List registered agents, show one agent (hostname, OS, labels, version, last
+seen), or list the recent runs an agent claimed.
+
 ### agent enrollment, identity, and enrollment-policy
 
 Administrators create or revoke VM enrollment credentials; viewers may list
@@ -1421,7 +1469,7 @@ metadata without plaintext values:
 unified-cli agent enrollment create --agent-id worker-01 \
   --label kind:linux \
   --output-file /var/lib/unified-cd-agent/enrollment.token
-unified-cli agent enrollment list
+unified-cli agent enrollment list [-o table|json|yaml]
 unified-cli agent enrollment revoke <enrollment-id>
 ```
 
@@ -1463,8 +1511,9 @@ On the agent side, `--enrollment-token-file <path>` and `--enrollment-token
 exclusive; the agent exits with an error if both are set.
 
 Manage an identity with `agent identity get|enable|disable|revoke-credentials
-<agent-id>`. Use `agent enrollment-policy create|update|get|list|delete` for
-workload enrollment policies. `--provider` selects the identity provider
+<agent-id>` (`agent identity get` accepts `-o table|json|yaml`). Use `agent enrollment-policy create|update|get|list|delete` for
+workload enrollment policies (`get` and `list` accept `-o json|yaml`; their default
+prints the response as one line of JSON). `--provider` selects the identity provider
 (`kubernetes`, `aws`, `gcp` or `azure`; default `kubernetes`). Create/update
 accepts, for every provider, repeatable `--allowed-label` and
 `--required-label`, `--access-token-ttl` (5 minutes to 4 hours), `--enabled`,

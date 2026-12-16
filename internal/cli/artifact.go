@@ -29,7 +29,7 @@ func newArtifactCmdWithClient(resolve func() (Config, error), httpClient *http.C
 }
 
 func newArtifactListCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "list <run-id>",
 		Short: "List artifacts for a run",
 		Args:  cobra.ExactArgs(1),
@@ -53,6 +53,13 @@ func newArtifactListCmd(resolve func() (Config, error), httpClient *http.Client)
 				b, _ := io.ReadAll(resp.Body)
 				return fmt.Errorf("server: %s (%d)", string(b), resp.StatusCode)
 			}
+			if structuredOutput(cmd) {
+				b, err := io.ReadAll(resp.Body)
+				if err != nil {
+					return err
+				}
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+			}
 			var list []api.ArtifactInfo
 			if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
 				return err
@@ -62,7 +69,7 @@ func newArtifactListCmd(resolve func() (Config, error), httpClient *http.Client)
 			}
 			return nil
 		},
-	}
+	})
 }
 
 // withoutRedirectCredentials returns a copy of c that drops the Authorization
