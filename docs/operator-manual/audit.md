@@ -346,7 +346,7 @@ Here `details.patId` of the `token.create` row is the `<id>` of later `pat:3b1e7
 ## CLI
 
 ```
-unified-cli audit list [--limit N]
+unified-cli audit list [--limit N] [--offset N]
 ```
 
 Prints a table (time, actor, action, resource, status, permission, grantedBy, actorId), newest first.
@@ -359,6 +359,9 @@ $ unified-cli audit list --limit 5
 2026-07-05T10:15:02Z	alice	token.create	ci-bot	200	token.create	role:admin (roleMap["unified-admins"])	oidc:5f2c1a0e-0000-4000-8000-000000000001
 ...
 ```
+
+`--offset N` skips the N newest entries, so `--limit 100 --offset 100` shows the next page back in
+time (the API's `limit` and `offset` query parameters).
 
 Requires the `audit.read` permission, same as the API endpoint.
 

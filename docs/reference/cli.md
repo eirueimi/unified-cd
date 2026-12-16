@@ -1058,10 +1058,14 @@ View the audit log. Requires the `audit.read` permission (admin bundle only); ot
 ### audit list
 
 ```
-unified-cli audit list [--limit int]
+unified-cli audit list [--limit int] [--offset int]
 
-  --limit  int   Max number of entries to show (server default: 100)
+  --limit   int  Max number of entries to show (server default: 100)
+  --offset  int  Skip this many of the newest entries (default: 0)
 ```
+
+`--offset` pages back through history: `--limit 100 --offset 100` is the second
+page of 100 entries.
 
 Prints a table of time, actor, action, resource, status, permission,
 grantedBy, and actorId, newest first. `permission` is the permission that was
@@ -1075,6 +1079,9 @@ before it was recorded. See [Audit log](../operator-manual/audit.md#actor-identi
 unified-cli audit list --limit 5
 # => 2026-07-04T09:12:00Z   bootstrap   token.create   token/ci-bot    200   token.create   sa:admin              pat:3b1e7c52-...
 # => 2026-07-04T09:10:41Z   ci-bot      run.cancel     run/run-abc123  200   run.cancel     sa:ci-deploy        pat:9d04f6a1-...
+
+# the next page back in time
+unified-cli audit list --limit 5 --offset 5
 ```
 
 ---

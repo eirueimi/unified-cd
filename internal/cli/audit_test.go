@@ -91,3 +91,60 @@ func TestAuditList_LimitFlag(t *testing.T) {
 	require.NoError(t, cmd.Execute())
 	assert.Contains(t, gotPath, "limit=5")
 }
+
+func TestAuditList_LimitAndOffsetQuery(t *testing.T) {
+	tr := &captureTransport{responseFor: func(path string) (int, []byte) { return http.StatusOK, []byte("[]") }}
+	cfg := Config{Server: "http://test", Token: "tok"}
+	cmd := newAuditCmdWithClient(func() (Config, error) { return cfg, nil }, &http.Client{Transport: tr})
+	cmd.SetArgs([]string{"list", "--limit", "50", "--offset", "100"})
+	var out strings.Builder
+	cmd.SetOut(&out)
+	require.NoError(t, cmd.Execute())
+	require.Len(t, tr.records, 1)
+	assert.Equal(t, "/api/v1/audit?limit=50&offset=100", tr.records[0].path)
+}
+
+func TestAuditList_OffsetOnly(t *testing.T) {
+	tr := &captureTransport{responseFor: func(path string) (int, []byte) { return http.StatusOK, []byte("[]") }}
+	cfg := Config{Server: "http://test", Token: "tok"}
+	cmd := newAuditCmdWithClient(func() (Config, error) { return cfg, nil }, &http.Client{Transport: tr})
+	cmd.SetArgs([]string{"list", "--offset", "7"})
+	cmd.SetOut(&strings.Builder{})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "/api/v1/audit?offset=7", tr.records[0].path)
+}
+
+func TestAuditList_NoFlagsNoQuery(t *testing.T) {
+	tr := &captureTransport{responseFor: func(path string) (int, []byte) { return http.StatusOK, []byte("[]") }}
+	cfg := Config{Server: "http://test", Token: "tok"}
+	cmd := newAuditCmdWithClient(func() (Config, error) { return cfg, nil }, &http.Client{Transport: tr})
+	cmd.SetArgs([]string{"list"})
+	cmd.SetOut(&strings.Builder{})
+	require.NoError(t, cmd.Execute())
+	assert.Equal(t, "/api/v1/audit", tr.records[0].path)
+}
+
+func TestAuditList_NegativeOffsetRejected(t *testing.T) {
+	tr := &captureTransport{responseFor: func(path string) (int, []byte) { return http.StatusOK, []byte("[]") }}
+	cfg := Config{Server: "http://test", Token: "tok"}
+	cmd := newAuditCmdWithClient(func() (Config, error) { return cfg, nil }, &http.Client{Transport: tr})
+	cmd.SetArgs([]string{"list", "--offset", "-1"})
+	cmd.SetOut(&strings.Builder{})
+	cmd.SetErr(&strings.Builder{})
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--offset")
+	assert.Empty(t, tr.records)
+}
+
+func TestAuditList_ServerErrorOnOffset(t *testing.T) {
+	tr := &captureTransport{responseFor: func(path string) (int, []byte) { return http.StatusBadRequest, []byte("invalid offset") }}
+	cfg := Config{Server: "http://test", Token: "tok"}
+	cmd := newAuditCmdWithClient(func() (Config, error) { return cfg, nil }, &http.Client{Transport: tr})
+	cmd.SetArgs([]string{"list", "--offset", "3"})
+	cmd.SetOut(&strings.Builder{})
+	cmd.SetErr(&strings.Builder{})
+	err := cmd.Execute()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid offset")
+}

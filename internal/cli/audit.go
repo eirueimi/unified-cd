@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	neturl "net/url"
 	"strconv"
 
 	"github.com/eirueimi/unified-cd/internal/api"
@@ -35,7 +36,7 @@ func dashIfEmpty(s string) string {
 // table of time, actor, action, resource, status, permission, grantedBy and actorId
 // (the stable identity; actor is only a non-unique display name), newest first.
 func newAuditListCmdWithClient(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	var limit int
+	var limit, offset int
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List recent audit log entries",
@@ -44,9 +45,19 @@ func newAuditListCmdWithClient(resolve func() (Config, error), httpClient *http.
 			if err != nil {
 				return err
 			}
-			url := cfg.Server + "/api/v1/audit"
+			if offset < 0 {
+				return fmt.Errorf("--offset must not be negative (got %d)", offset)
+			}
+			q := neturl.Values{}
 			if limit > 0 {
-				url += "?limit=" + strconv.Itoa(limit)
+				q.Set("limit", strconv.Itoa(limit))
+			}
+			if offset > 0 {
+				q.Set("offset", strconv.Itoa(offset))
+			}
+			url := cfg.Server + "/api/v1/audit"
+			if len(q) > 0 {
+				url += "?" + q.Encode()
 			}
 			req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
 			if err != nil {
@@ -79,5 +90,6 @@ func newAuditListCmdWithClient(resolve func() (Config, error), httpClient *http.
 		},
 	}
 	cmd.Flags().IntVar(&limit, "limit", 0, "max number of entries to show (server default: 100)")
+	cmd.Flags().IntVar(&offset, "offset", 0, "skip this many of the newest entries (for paging with --limit)")
 	return cmd
 }

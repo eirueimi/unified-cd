@@ -281,8 +281,10 @@ func contractRows(t *testing.T) []contractRow {
 			status: map[string]int{"DELETE /api/v1/accounts/a1": http.StatusNoContent}, want: []string{del + " /api/v1/accounts/a1"}},
 		{name: "serviceaccount list", leaf: "serviceaccount list", args: []string{"serviceaccount", "list"}, want: []string{get + " /api/v1/accounts?kind=service"}},
 
+
 		// audit
 		{name: "audit list", leaf: "audit list", args: []string{"audit", "list"}, want: []string{get + " /api/v1/audit"}},
+		{name: "audit list --limit --offset", leaf: "audit list", args: []string{"audit", "list", "--limit", "5", "--offset", "10"}, want: []string{get + " /api/v1/audit?limit=5&offset=10"}},
 
 		// authz (#189)
 		{name: "authz show", leaf: "authz show", args: []string{"authz", "show"}, want: []string{get + " /api/v1/authz/policy"}},
