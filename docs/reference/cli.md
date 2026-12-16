@@ -1160,6 +1160,42 @@ Allowed calls are not written to the audit log; denied calls are.
 
 ---
 
+## whoami
+
+```
+unified-cli whoami
+```
+
+Asks the controller (`GET /api/v1/auth/me`) who the current credentials are
+and what they may do. It works for any authenticated caller (PAT, OIDC bearer
+token, or session) and needs no particular permission. Use it to check which
+server and identity the CLI is using, or to see why a command was refused with
+`403 forbidden: missing permission "..."`. The token itself is never printed.
+
+```
+$ unified-cli whoami
+Server:       https://cd.example.com
+Name:         alice@example.com
+Auth method:  session
+Role:         -
+Email:        alice@example.com
+Subject:      5f2c1a0e-0000-4000-8000-000000000001
+Account ID:   9b2f7c1d-0000-4000-8000-000000000010
+
+SCOPE	PERMISSIONS
+global	job.read, run.read
+folder team-a	job.apply, run.trigger
+```
+
+`Auth method` is how the token was recognised: `pat`, `oidc` (an id_token
+bearer) or `session`. `Role` is the legacy global role (`admin`, `developer`,
+`viewer`) and is `-` for a caller admitted only by permission grants. The
+`global` row lists permissions that apply everywhere, and each `folder` row
+lists permissions that apply only to jobs under that folder. See
+[Authorization](../operator-manual/authorization.md).
+
+---
+
 ## login
 
 Authenticate using OIDC (SSO) and save the token to the config file (the `--config`

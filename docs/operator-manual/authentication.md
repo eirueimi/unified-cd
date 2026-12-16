@@ -498,6 +498,7 @@ for any authenticated principal (PAT, OIDC bearer or session) and returns `name`
 (empty for a user admitted only by folder grants), `permissions` (`global` list and a `folders` map
 containing only folders where a grant matched the caller) and, when known, `sub`, `email` and
 `accountId` (the id of the caller's account, which the Accounts page uses to hide its Delete button on your own row).
+`unified-cli whoami` prints the same answer for the CLI's current token (identity, auth method and permissions, never the token itself).
 
 ### CLI login (device flow)
 

@@ -83,6 +83,7 @@ var requestConstructors = map[string]int{
 	"logout.go":           1,
 	"oidc_refresh.go":     2,
 	"logs.go":             1,
+	"whoami.go":           1,
 	"run.go":              12,
 	"schedule.go":         2,
 	"secret.go":           3,
@@ -281,6 +282,7 @@ func contractRows(t *testing.T) []contractRow {
 			status: map[string]int{"DELETE /api/v1/accounts/a1": http.StatusNoContent}, want: []string{del + " /api/v1/accounts/a1"}},
 		{name: "serviceaccount list", leaf: "serviceaccount list", args: []string{"serviceaccount", "list"}, want: []string{get + " /api/v1/accounts?kind=service"}},
 
+		{name: "whoami", leaf: "whoami", args: []string{"whoami"}, want: []string{get + " /api/v1/auth/me"}},
 
 		// audit
 		{name: "audit list", leaf: "audit list", args: []string{"audit", "list"}, want: []string{get + " /api/v1/audit"}},
