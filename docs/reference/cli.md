@@ -389,16 +389,27 @@ unified-cli reject run-abc123 2 --comment "needs a second review"
 Stream or retrieve logs for a run.
 
 ```
-unified-cli logs [-f] [-t] [--step] <run-id>
+unified-cli logs [-f] [-t] [--step] [--only-step <step>]... <run-id>
 
   -f, --follow       Follow log output until the run completes (polls every 300ms)
   -t, --timestamps   Prefix each line with its local HH:MM:SS timestamp
       --step         Prefix each line with its step name, e.g. [build]
+      --only-step    Print only lines from the given step: a step name, a step
+                     index, or System (the run-level stream). Repeatable and
+                     comma-separated (--only-step build,test)
 ```
 
 `--timestamps` and `--step` combine as `HH:MM:SS [step] line`. With `--step`, the
 run-level "System" stream is labelled `[System]` and each sidecar's own output is
 labelled with its container name.
+
+`--only-step` filters on the client, so it works against any controller. A name
+matches every step with that name, including all matrix variants (they share one
+index). A value that is not a step name is treated as a step index if it is a
+non-negative integer, or as `System` (case-insensitive). An unknown name fails
+with the list of available steps. With `-f` on a run that has not reported its
+steps yet, the CLI keeps polling until the name appears and fails only if the run
+finishes without it. It combines with `-t`, `--step` and `-f`.
 
 ```bash
 # Print all available logs and exit
@@ -409,6 +420,10 @@ unified-cli logs -f run-abc123
 
 # Follow with timestamps and per-line step names (steps interleave)
 unified-cli logs -f -t --step run-abc123
+
+# Only the output of the "build" step (or steps 0 and 2, plus run-level lines)
+unified-cli logs --only-step build run-abc123
+unified-cli logs --only-step 0,2 --only-step System run-abc123
 
 # Common pattern: trigger then follow
 RUN_ID=$(unified-cli run trigger build --param image=myapp)

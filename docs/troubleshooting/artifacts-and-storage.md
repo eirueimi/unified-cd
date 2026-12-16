@@ -360,7 +360,7 @@ unified-cli artifact download <run-id> test-report --dest ./out
 
 If the list is empty, the run never reached (or failed before) its
 `uploadArtifact` step — check `unified-cli logs <run-id>` for the upload step's
-outcome.
+outcome (`unified-cli logs --only-step <step-name> <run-id>` prints just that step).
 
 ## Step fails with `artifact/cache path ... escapes the workspace`
 
