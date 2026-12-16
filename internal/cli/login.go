@@ -71,13 +71,18 @@ func newLoginCmd() *cobra.Command {
 		Use:   "login",
 		Short: "Log in via OIDC device flow and save the token",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if serverURL == "" {
-				serverURL = os.Getenv("UNIFIED_SERVER")
-			}
-			if serverURL == "" {
-				return fmt.Errorf("--server is required (or set UNIFIED_SERVER)")
-			}
 			configPath := configPathFor(cmd)
+			// Same precedence as every other command: --server > UNIFIED_SERVER >
+			// the config file's server. A missing file reads as empty; a file that
+			// does not parse is an error.
+			cfg, err := LoadConfig(configPath)
+			if err != nil {
+				return fmt.Errorf("read config: %w", err)
+			}
+			serverURL = resolveConfig(cfg, os.Getenv("UNIFIED_SERVER"), "", serverURL, "").Server
+			if serverURL == "" {
+				return fmt.Errorf("server URL is not set; use --server flag, set UNIFIED_SERVER, or set 'server' in config file")
+			}
 			if browser {
 				if oidcIssuer != "" || clientID != "" {
 					return errors.New("--browser cannot be combined with --issuer or --client-id")
@@ -207,7 +212,7 @@ func newLoginCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&oidcIssuer, "issuer", "", "OIDC issuer URL")
 	cmd.Flags().StringVar(&clientID, "client-id", "", "OIDC client ID")
-	cmd.Flags().StringVar(&serverURL, "server", "", "master server URL (required)")
+	cmd.Flags().StringVar(&serverURL, "server", "", "server URL (default: $UNIFIED_SERVER, then 'server' in the config file)")
 	cmd.Flags().BoolVar(&browser, "browser", false, "log in through the controller's browser SSO (loopback callback) instead of the device flow")
 	return cmd
 }
