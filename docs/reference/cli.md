@@ -1143,12 +1143,15 @@ Allowed calls are not written to the audit log; denied calls are.
 Authenticate using OIDC (SSO) and save the token to the config file (the `--config`
 path when given; existing `headers` and `headerCommands` in the file are kept). The default is the device
 flow; `--browser` uses the controller's browser SSO instead.
-`--server` is required (or set `UNIFIED_SERVER`).
+The server is `--server`, else `UNIFIED_SERVER`, else the `server` field of the config file
+(so a plain `unified-cli login` re-logs in to the server saved by an earlier login); with none of
+them, `login` fails with `server URL is not set; use --server flag, set UNIFIED_SERVER, or set
+'server' in config file`.
 Extra headers (`-H` / `--header`, `$UNIFIED_HEADER`, `headers` in the config file) are sent to the
-`--server` given to `login` (not to the server named in the config file) and never to the identity
+server `login` uses (never to another server named in the config file) and never to the identity
 provider.
 `headerCommands` from the config file apply to `login` as well (see [Header commands](#header-commands)):
-the first request to the `--server` host and port runs the command, so a login through an
+the first request to the server's host and port runs the command, so a login through an
 authenticating proxy works. The command's output goes only to that host and port; an identity provider on
 a different host or port never receives it.
 For every command, extra headers go only to the server's host and port; a server URL
@@ -1156,9 +1159,10 @@ without a port means the scheme's default port (443 for `https`, 80 for `http`),
 another service on the same host and a different port never receives them.
 
 ```
-unified-cli login --server <url> [--browser]
+unified-cli login [--server <url>] [--browser]
 
-  --server     string   Controller server URL (required)
+  --server     string   Controller server URL (default: $UNIFIED_SERVER, then
+                        the config file's `server`)
   --browser             Log in through the controller's browser SSO with a loopback callback
                         instead of the device flow
   --issuer     string   OIDC issuer URL (auto-discovered from server if omitted)

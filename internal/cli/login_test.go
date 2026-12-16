@@ -113,27 +113,97 @@ func newTestCmd(stdin string) (*cobra.Command, *bytes.Buffer) {
 	return cmd, out
 }
 
-func TestLogin_UsesUnifiedServerEnvWhenFlagOmitted(t *testing.T) {
-	// The server does not need to actually respond correctly here: we're only
-	// verifying that login proceeds past the "--server is required" check
-	// (and attempts to reach the URL from UNIFIED_SERVER) instead of erroring immediately.
-	t.Setenv("UNIFIED_SERVER", "http://127.0.0.1:0")
-
-	cmd := newLoginCmd()
-	cmd.SetArgs([]string{})
-	err := cmd.Execute()
-	require.Error(t, err)
-	assert.NotContains(t, err.Error(), "--server is required")
+// loginServerProbe starts a fake controller that answers only the OIDC config
+// probe with 404 (no SSO), so login falls through to the token prompt. hits
+// counts requests to /api/v1/auth/oidc-config.
+func loginServerProbe(t *testing.T) (*httptest.Server, *int) {
+	t.Helper()
+	hits := new(int)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/oidc-config" {
+			*hits++
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, hits
 }
 
-func TestLogin_MissingServerAndEnv_ReturnsError(t *testing.T) {
+// runLoginWith runs `login` under a root-like command that carries the
+// persistent --config flag, with HOME pointing at an empty directory so the
+// default config path never touches the real one.
+func runLoginWith(t *testing.T, configYAML string, args ...string) error {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
+	if configYAML != "" {
+		require.NoError(t, os.WriteFile(cfgPath, []byte(configYAML), 0o600))
+	}
+	root := &cobra.Command{Use: "unified-cli", SilenceUsage: true, SilenceErrors: true}
+	root.PersistentFlags().String("config", "", "config file")
+	root.AddCommand(newLoginCmd())
+	root.SetIn(strings.NewReader("\n"))
+	root.SetOut(&bytes.Buffer{})
+	root.SetErr(&bytes.Buffer{})
+	root.SetArgs(append([]string{"login", "--config", cfgPath}, args...))
+	return root.Execute()
+}
+
+func TestLogin_UsesUnifiedServerEnvWhenFlagOmitted(t *testing.T) {
+	// The server does not need to actually respond correctly here: we're only
+	// verifying that login proceeds past the server check (and attempts to
+	// reach the URL from UNIFIED_SERVER) instead of erroring immediately.
+	t.Setenv("UNIFIED_SERVER", "http://127.0.0.1:0")
+
+	err := runLoginWith(t, "")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "server URL is not set")
+}
+
+func TestLogin_MissingServerEnvAndConfig_ReturnsError(t *testing.T) {
 	t.Setenv("UNIFIED_SERVER", "")
 
-	cmd := newLoginCmd()
-	cmd.SetArgs([]string{})
-	err := cmd.Execute()
+	err := runLoginWith(t, "")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "--server is required")
+	assert.Equal(t, "server URL is not set; use --server flag, set UNIFIED_SERVER, or set 'server' in config file", err.Error())
+}
+
+func TestLogin_UsesConfigServerWhenNoFlagOrEnv(t *testing.T) {
+	t.Setenv("UNIFIED_SERVER", "")
+	srv, hits := loginServerProbe(t)
+
+	err := runLoginWith(t, "server: "+srv.URL+"\n")
+	require.Error(t, err) // no token on stdin; the point is the server was contacted
+	assert.NotContains(t, err.Error(), "server URL is not set")
+	assert.Equal(t, 1, *hits)
+}
+
+func TestLogin_ServerPrecedence_FlagBeatsEnvBeatsConfig(t *testing.T) {
+	flagSrv, flagHits := loginServerProbe(t)
+	envSrv, envHits := loginServerProbe(t)
+	cfgSrv, cfgHits := loginServerProbe(t)
+	cfg := "server: " + cfgSrv.URL + "\n"
+
+	t.Setenv("UNIFIED_SERVER", envSrv.URL)
+	_ = runLoginWith(t, cfg, "--server", flagSrv.URL)
+	assert.Equal(t, []int{1, 0, 0}, []int{*flagHits, *envHits, *cfgHits})
+
+	_ = runLoginWith(t, cfg)
+	assert.Equal(t, []int{1, 1, 0}, []int{*flagHits, *envHits, *cfgHits})
+
+	t.Setenv("UNIFIED_SERVER", "")
+	_ = runLoginWith(t, cfg)
+	assert.Equal(t, []int{1, 1, 1}, []int{*flagHits, *envHits, *cfgHits})
+}
+
+func TestLogin_InvalidConfigFile_ReturnsError(t *testing.T) {
+	t.Setenv("UNIFIED_SERVER", "http://127.0.0.1:0")
+
+	err := runLoginWith(t, "server: [unterminated\n")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "read config")
 }
 
 func TestTokenPromptLogin_Success(t *testing.T) {
