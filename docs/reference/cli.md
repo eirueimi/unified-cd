@@ -137,6 +137,38 @@ Prints the job's YAML definition as stored on the controller.
 unified-cli jobs show-yaml build > build.yaml
 ```
 
+### jobs schedulability
+
+```
+unified-cli jobs schedulability <name>
+```
+
+Checks whether any registered agent can run the job, and if not, why. Use it
+when a run stays `Queued`. It calls `GET /api/v1/jobs/<name>/schedulability`,
+the same check behind the Web UI's "can't be scheduled" banner, and needs the
+`job.read` permission.
+
+The result is computed from the job definition and the agents' registered
+capabilities, labels, and volumes. It says nothing about whether a matching
+agent is busy, and labels or volume names that contain parameters
+(`{{ ... }}`) are only resolved when a run is triggered, so they are not
+checked (the output says so). The exit status is `0` when the job is
+schedulable and non-zero when it is not, or when the request fails.
+
+```
+$ unified-cli jobs schedulability build
+Job build: NOT schedulable
+Reason:        no registered agent provides capability pod
+Capabilities:  pod
+Agent labels:  (none)
+Volumes:       (none)
+Error: job build is not schedulable
+```
+
+A job in a folder is addressed by its full name (`team-a/build`). See
+[Job stays Queued / unschedulable warning](../troubleshooting/runs-and-scheduling.md#job-stays-queued-unschedulable-warning)
+for what each reason means.
+
 ### jobs delete
 
 ```

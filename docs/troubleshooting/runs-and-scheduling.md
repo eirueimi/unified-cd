@@ -93,6 +93,11 @@ anything went wrong.
 
 ## Job stays Queued / unschedulable warning
 
+**Check from the CLI:** `unified-cli jobs schedulability <job>` prints the same
+verdict and `Reason` the Web UI banner shows, plus the capabilities, agent
+labels, and volumes the job requires, and exits non-zero when no agent can run
+it. See [`jobs schedulability`](../reference/cli.md#jobs-schedulability).
+
 **Symptom**
 
 A run stays `Queued` and never gets claimed, and the job's page in the Web

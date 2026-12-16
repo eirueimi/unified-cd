@@ -23,6 +23,7 @@ func newJobsCmdWithClient(resolve func() (Config, error), httpClient *http.Clien
 	cmd.AddCommand(newJobsListCmd(resolve, httpClient))
 	cmd.AddCommand(newJobsGetCmd(resolve, httpClient))
 	cmd.AddCommand(newJobsShowYAMLCmd(resolve, httpClient))
+	cmd.AddCommand(newJobsSchedulabilityCmd(resolve, httpClient))
 	cmd.AddCommand(newJobsDeleteCmd(resolve, httpClient))
 	return cmd
 }
