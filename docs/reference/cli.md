@@ -421,7 +421,9 @@ unified-cli reject run-abc123 2 --comment "needs a second review"
 Stream or retrieve logs for a run.
 
 ```
-unified-cli logs [-f] [-t] [--step] [--only-step <step>]... <run-id>
+unified-cli logs [-f] [-t] [--step] [--only-step <step>]... [--tail <n>] <run-id>
+unified-cli logs --grep <text> [-t] [--step] [--only-step <step>]... <run-id>
+unified-cli logs --download <path|-> <run-id>
 
   -f, --follow       Follow log output until the run completes (polls every 300ms)
   -t, --timestamps   Prefix each line with its local HH:MM:SS timestamp
@@ -429,6 +431,10 @@ unified-cli logs [-f] [-t] [--step] [--only-step <step>]... <run-id>
       --only-step    Print only lines from the given step: a step name, a step
                      index, or System (the run-level stream). Repeatable and
                      comma-separated (--only-step build,test)
+      --tail int     Print only the last N lines (N >= 1)
+  -g, --grep text    Print only lines containing the text
+      --download path  Save the run's complete log archive (ndjson) to path
+                     ('-' writes to stdout) instead of printing the logs
 ```
 
 `--timestamps` and `--step` combine as `HH:MM:SS [step] line`. With `--step`, the
@@ -443,9 +449,49 @@ with the list of available steps. With `-f` on a run that has not reported its
 steps yet, the CLI keeps polling until the name appears and fails only if the run
 finishes without it. It combines with `-t`, `--step` and `-f`.
 
+`--tail` asks the controller for the size of the log and prints only the last
+N lines, so a huge run does not have to be downloaded in full. It honours
+`--only-step` (the last N lines of those steps), `-t` and `--step`. With `-f` it
+prints the last N lines and then keeps following from there. Unlike the plain
+output, `--tail` with `--only-step` fails at once on a name that matches no
+step, even with `-f`, because the step list has to be known before the first
+request. It also works for runs whose database log rows were trimmed to the
+archive (`--log-trim-days`), where the controller serves the lines from the
+archive; if the archive cannot be read, the command fails with the controller's
+message (`log archive unavailable: ...`).
+
+`--grep` runs the search on the controller and prints the matching lines in the
+usual format, in log order. The match is a case-insensitive substring match on
+the line text: there are no regular expressions, and `%` and `_` are ordinary
+characters. At most 1000 matching lines are returned; when there are more, the
+number found is reported on stderr (`showing the first 1000 of N matching
+lines`). Nothing matching prints nothing and exits with status 0. `--grep`
+combines with `-t`, `--step` and `--only-step` (only those steps are searched)
+but not with `-f` or `--tail`.
+
+`--download` saves the log archive the controller writes to the object store
+after a run finishes (about 30 seconds later, and only when an object store is
+configured) as newline-delimited JSON, one log line per line. It is the whole
+log, unfiltered, so it cannot be combined with the other flags. If the run has
+no archive yet (or does not exist) the command fails with `no log archive for
+run <id> yet`; use plain `unified-cli logs` until it appears. The file is
+written to a temporary file first, so a failed download leaves nothing behind.
+
 ```bash
 # Print all available logs and exit
 unified-cli logs run-abc123
+
+# Only the last 100 lines, then keep following
+unified-cli logs --tail 100 run-abc123
+unified-cli logs --tail 100 -f run-abc123
+
+# Find the lines mentioning "timeout" with their step, only in the "test" step
+unified-cli logs --grep timeout --step run-abc123
+unified-cli logs --grep timeout --only-step test run-abc123
+
+# Keep the full log of a finished run
+unified-cli logs --download run-abc123.ndjson run-abc123
+unified-cli logs --download - run-abc123 | jq -r .line
 
 # Follow live output until completion
 unified-cli logs -f run-abc123

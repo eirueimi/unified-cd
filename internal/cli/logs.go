@@ -21,6 +21,8 @@ import (
 func newLogsCmd(resolve func() (Config, error)) *cobra.Command {
 	var follow, timestamps, showStep bool
 	var onlySteps []string
+	var tail int
+	var grep, download string
 	cmd := &cobra.Command{
 		Use:   "logs <run-id>",
 		Short: "print logs for a run (with -f to follow)",
@@ -34,6 +36,21 @@ func newLogsCmd(resolve func() (Config, error)) *cobra.Command {
 			runID := args[0]
 			var after int64
 			ctx := cmd.Context()
+
+			fl := cmd.Flags()
+			tailSet, grepSet, downloadSet := fl.Changed("tail"), fl.Changed("grep"), fl.Changed("download")
+			var viewFlags []string
+			for _, n := range []string{"timestamps", "step", "only-step"} {
+				if fl.Changed(n) {
+					viewFlags = append(viewFlags, n)
+				}
+			}
+			if err := validateLogsFlags(follow, tail, tailSet, grep, grepSet, download, downloadSet, viewFlags); err != nil {
+				return err
+			}
+			if downloadSet {
+				return downloadLogArchive(ctx, cfg, runID, download, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			}
 
 			// When prefixing lines with their step, fetch the step list once to
 			// resolve indices to names (best-effort — nil map falls back to
@@ -50,6 +67,39 @@ func newLogsCmd(resolve func() (Config, error)) *cobra.Command {
 			var filter *stepFilter
 			if len(onlySteps) > 0 {
 				filter = newStepFilter(splitOnlySteps(onlySteps))
+			}
+
+			if grepSet || tailSet {
+				indices, err := resolveStepIndices(ctx, cfg, runID, filter)
+				if err != nil {
+					return err
+				}
+				var lines []api.LogLine
+				if grepSet {
+					var total int64
+					lines, total, err = searchLogLines(ctx, cfg, runID, grep, indices)
+					if err != nil {
+						return err
+					}
+					if total > int64(len(lines)) {
+						fmt.Fprintf(cmd.ErrOrStderr(), "showing the first %d of %d matching lines\n", len(lines), total)
+					}
+				} else {
+					lines, err = fetchLastLines(ctx, cfg, runID, indices, tail)
+					if err != nil {
+						return err
+					}
+				}
+				for _, l := range lines {
+					fmt.Fprintln(cmd.OutOrStdout(), formatLogLine(l, timestamps, showStep, stepNames))
+					if l.Seq > after {
+						after = l.Seq
+					}
+				}
+				if grepSet || !follow {
+					return nil
+				}
+				// --tail with -f: fall through and follow from the last seq.
 			}
 
 			for {
@@ -128,6 +178,9 @@ func newLogsCmd(resolve func() (Config, error)) *cobra.Command {
 	cmd.Flags().BoolVarP(&follow, "follow", "f", false, "follow output (poll every 300ms)")
 	cmd.Flags().BoolVarP(&timestamps, "timestamps", "t", false, "prefix each line with its local HH:MM:SS timestamp")
 	cmd.Flags().BoolVar(&showStep, "step", false, "prefix each line with its step name (e.g. [build])")
+	cmd.Flags().IntVar(&tail, "tail", 0, "print only the last N lines (combine with -f to keep following)")
+	cmd.Flags().StringVarP(&grep, "grep", "g", "", "print only lines containing TEXT (case-insensitive substring, matched by the controller; at most 1000 lines)")
+	cmd.Flags().StringVar(&download, "download", "", "save the run's complete log archive (ndjson) to PATH ('-' for stdout) instead of printing logs")
 	cmd.Flags().StringArrayVar(&onlySteps, "only-step", nil, "only print lines from this step (name, index, or System); repeatable or comma-separated")
 	return cmd
 }
