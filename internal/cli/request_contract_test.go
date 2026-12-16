@@ -83,6 +83,9 @@ var requestConstructors = map[string]int{
 	"logout.go":           1,
 	"oidc_refresh.go":     2,
 	"logs.go":             1,
+	"logs_tools.go":       2,
+	"jobs_sched.go":       1,
+	"whoami.go":           1,
 	"run.go":              12,
 	"schedule.go":         2,
 	"secret.go":           3,
@@ -154,6 +157,9 @@ func contractRows(t *testing.T) []contractRow {
 		{name: "jobs list", leaf: "jobs list", args: []string{"jobs", "list"}, want: []string{get + " /api/v1/jobs"}},
 		{name: "jobs get", leaf: "jobs get", args: []string{"jobs", "get", "j1"}, want: []string{get + " /api/v1/jobs/j1"}},
 		{name: "jobs show-yaml", leaf: "jobs show-yaml", args: []string{"jobs", "show-yaml", "j1"}, want: []string{get + " /api/v1/jobs/j1/yaml"}},
+		{name: "jobs schedulability", leaf: "jobs schedulability", args: []string{"jobs", "schedulability", "a b/j1"},
+			resp: map[string]string{"GET /api/v1/jobs/a b/j1/schedulability": `{"satisfiable":true}`},
+			want: []string{get + " /api/v1/jobs/a%20b/j1/schedulability"}},
 		{name: "jobs delete", leaf: "jobs delete", args: []string{"jobs", "delete", "j1"}, want: []string{del + " /api/v1/jobs/j1"}},
 
 		// run
@@ -281,8 +287,19 @@ func contractRows(t *testing.T) []contractRow {
 			status: map[string]int{"DELETE /api/v1/accounts/a1": http.StatusNoContent}, want: []string{del + " /api/v1/accounts/a1"}},
 		{name: "serviceaccount list", leaf: "serviceaccount list", args: []string{"serviceaccount", "list"}, want: []string{get + " /api/v1/accounts?kind=service"}},
 
+		// logs --tail / --grep / --download, whoami
+		{name: "logs --tail", leaf: "logs", args: []string{"logs", "r1", "--tail", "5", "--only-step", "0"},
+			resp: map[string]string{"GET /api/v1/runs/r1/logs/range": `[]`},
+			want: []string{get + " /api/v1/runs/r1/steps", get + " /api/v1/runs/r1/logs/stats?steps=0", get + " /api/v1/runs/r1/logs/range?limit=10000&offset=0&steps=0"}},
+		{name: "logs --grep", leaf: "logs", args: []string{"logs", "r1", "--grep", "a&b"},
+			resp: map[string]string{"GET /api/v1/runs/r1/logs/search": `{"total":0,"matches":[]}`},
+			want: []string{get + " /api/v1/runs/r1/logs/search?q=a%26b"}},
+		{name: "logs --download", leaf: "logs", args: []string{"logs", "r1", "--download", "-"}, want: []string{get + " /api/v1/runs/r1/logs/archive"}},
+		{name: "whoami", leaf: "whoami", args: []string{"whoami"}, want: []string{get + " /api/v1/auth/me"}},
+
 		// audit
 		{name: "audit list", leaf: "audit list", args: []string{"audit", "list"}, want: []string{get + " /api/v1/audit"}},
+		{name: "audit list --limit --offset", leaf: "audit list", args: []string{"audit", "list", "--limit", "5", "--offset", "10"}, want: []string{get + " /api/v1/audit?limit=5&offset=10"}},
 
 		// authz (#189)
 		{name: "authz show", leaf: "authz show", args: []string{"authz", "show"}, want: []string{get + " /api/v1/authz/policy"}},

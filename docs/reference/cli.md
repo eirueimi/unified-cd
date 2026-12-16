@@ -137,6 +137,38 @@ Prints the job's YAML definition as stored on the controller.
 unified-cli jobs show-yaml build > build.yaml
 ```
 
+### jobs schedulability
+
+```
+unified-cli jobs schedulability <name>
+```
+
+Checks whether any registered agent can run the job, and if not, why. Use it
+when a run stays `Queued`. It calls `GET /api/v1/jobs/<name>/schedulability`,
+the same check behind the Web UI's "can't be scheduled" banner, and needs the
+`job.read` permission.
+
+The result is computed from the job definition and the agents' registered
+capabilities, labels, and volumes. It says nothing about whether a matching
+agent is busy, and labels or volume names that contain parameters
+(`{{ ... }}`) are only resolved when a run is triggered, so they are not
+checked (the output says so). The exit status is `0` when the job is
+schedulable and non-zero when it is not, or when the request fails.
+
+```
+$ unified-cli jobs schedulability build
+Job build: NOT schedulable
+Reason:        no registered agent provides capability pod
+Capabilities:  pod
+Agent labels:  (none)
+Volumes:       (none)
+Error: job build is not schedulable
+```
+
+A job in a folder is addressed by its full name (`team-a/build`). See
+[Job stays Queued / unschedulable warning](../troubleshooting/runs-and-scheduling.md#job-stays-queued-unschedulable-warning)
+for what each reason means.
+
 ### jobs delete
 
 ```
@@ -389,7 +421,9 @@ unified-cli reject run-abc123 2 --comment "needs a second review"
 Stream or retrieve logs for a run.
 
 ```
-unified-cli logs [-f] [-t] [--step] [--only-step <step>]... <run-id>
+unified-cli logs [-f] [-t] [--step] [--only-step <step>]... [--tail <n>] <run-id>
+unified-cli logs --grep <text> [-t] [--step] [--only-step <step>]... <run-id>
+unified-cli logs --download <path|-> <run-id>
 
   -f, --follow       Follow log output until the run completes (polls every 300ms)
   -t, --timestamps   Prefix each line with its local HH:MM:SS timestamp
@@ -397,6 +431,10 @@ unified-cli logs [-f] [-t] [--step] [--only-step <step>]... <run-id>
       --only-step    Print only lines from the given step: a step name, a step
                      index, or System (the run-level stream). Repeatable and
                      comma-separated (--only-step build,test)
+      --tail int     Print only the last N lines (N >= 1)
+  -g, --grep text    Print only lines containing the text
+      --download path  Save the run's complete log archive (ndjson) to path
+                     ('-' writes to stdout) instead of printing the logs
 ```
 
 `--timestamps` and `--step` combine as `HH:MM:SS [step] line`. With `--step`, the
@@ -411,9 +449,49 @@ with the list of available steps. With `-f` on a run that has not reported its
 steps yet, the CLI keeps polling until the name appears and fails only if the run
 finishes without it. It combines with `-t`, `--step` and `-f`.
 
+`--tail` asks the controller for the size of the log and prints only the last
+N lines, so a huge run does not have to be downloaded in full. It honours
+`--only-step` (the last N lines of those steps), `-t` and `--step`. With `-f` it
+prints the last N lines and then keeps following from there. Unlike the plain
+output, `--tail` with `--only-step` fails at once on a name that matches no
+step, even with `-f`, because the step list has to be known before the first
+request. It also works for runs whose database log rows were trimmed to the
+archive (`--log-trim-days`), where the controller serves the lines from the
+archive; if the archive cannot be read, the command fails with the controller's
+message (`log archive unavailable: ...`).
+
+`--grep` runs the search on the controller and prints the matching lines in the
+usual format, in log order. The match is a case-insensitive substring match on
+the line text: there are no regular expressions, and `%` and `_` are ordinary
+characters. At most 1000 matching lines are returned; when there are more, the
+number found is reported on stderr (`showing the first 1000 of N matching
+lines`). Nothing matching prints nothing and exits with status 0. `--grep`
+combines with `-t`, `--step` and `--only-step` (only those steps are searched)
+but not with `-f` or `--tail`.
+
+`--download` saves the log archive the controller writes to the object store
+after a run finishes (about 30 seconds later, and only when an object store is
+configured) as newline-delimited JSON, one log line per line. It is the whole
+log, unfiltered, so it cannot be combined with the other flags. If the run has
+no archive yet (or does not exist) the command fails with `no log archive for
+run <id> yet`; use plain `unified-cli logs` until it appears. The file is
+written to a temporary file first, so a failed download leaves nothing behind.
+
 ```bash
 # Print all available logs and exit
 unified-cli logs run-abc123
+
+# Only the last 100 lines, then keep following
+unified-cli logs --tail 100 run-abc123
+unified-cli logs --tail 100 -f run-abc123
+
+# Find the lines mentioning "timeout" with their step, only in the "test" step
+unified-cli logs --grep timeout --step run-abc123
+unified-cli logs --grep timeout --only-step test run-abc123
+
+# Keep the full log of a finished run
+unified-cli logs --download run-abc123.ndjson run-abc123
+unified-cli logs --download - run-abc123 | jq -r .line
 
 # Follow live output until completion
 unified-cli logs -f run-abc123
@@ -1058,10 +1136,14 @@ View the audit log. Requires the `audit.read` permission (admin bundle only); ot
 ### audit list
 
 ```
-unified-cli audit list [--limit int]
+unified-cli audit list [--limit int] [--offset int]
 
-  --limit  int   Max number of entries to show (server default: 100)
+  --limit   int  Max number of entries to show (server default: 100)
+  --offset  int  Skip this many of the newest entries (default: 0)
 ```
+
+`--offset` pages back through history: `--limit 100 --offset 100` is the second
+page of 100 entries.
 
 Prints a table of time, actor, action, resource, status, permission,
 grantedBy, and actorId, newest first. `permission` is the permission that was
@@ -1075,6 +1157,9 @@ before it was recorded. See [Audit log](../operator-manual/audit.md#actor-identi
 unified-cli audit list --limit 5
 # => 2026-07-04T09:12:00Z   bootstrap   token.create   token/ci-bot    200   token.create   sa:admin              pat:3b1e7c52-...
 # => 2026-07-04T09:10:41Z   ci-bot      run.cancel     run/run-abc123  200   run.cancel     sa:ci-deploy        pat:9d04f6a1-...
+
+# the next page back in time
+unified-cli audit list --limit 5 --offset 5
 ```
 
 ---
@@ -1150,6 +1235,42 @@ Within a scope, group grants are listed before user grants.
 The same data is available as `GET /api/v1/authz/policy` and
 `POST /api/v1/authz/explain` (body `{"user", "groups", "job", "folder"}`).
 Allowed calls are not written to the audit log; denied calls are.
+
+---
+
+## whoami
+
+```
+unified-cli whoami
+```
+
+Asks the controller (`GET /api/v1/auth/me`) who the current credentials are
+and what they may do. It works for any authenticated caller (PAT, OIDC bearer
+token, or session) and needs no particular permission. Use it to check which
+server and identity the CLI is using, or to see why a command was refused with
+`403 forbidden: missing permission "..."`. The token itself is never printed.
+
+```
+$ unified-cli whoami
+Server:       https://cd.example.com
+Name:         alice@example.com
+Auth method:  session
+Role:         -
+Email:        alice@example.com
+Subject:      5f2c1a0e-0000-4000-8000-000000000001
+Account ID:   9b2f7c1d-0000-4000-8000-000000000010
+
+SCOPE	PERMISSIONS
+global	job.read, run.read
+folder team-a	job.apply, run.trigger
+```
+
+`Auth method` is how the token was recognised: `pat`, `oidc` (an id_token
+bearer) or `session`. `Role` is the legacy global role (`admin`, `developer`,
+`viewer`) and is `-` for a caller admitted only by permission grants. The
+`global` row lists permissions that apply everywhere, and each `folder` row
+lists permissions that apply only to jobs under that folder. See
+[Authorization](../operator-manual/authorization.md).
 
 ---
 
