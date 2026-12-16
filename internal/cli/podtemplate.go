@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,7 +30,7 @@ func newPodTemplateCmdWithClient(resolve func() (Config, error), httpClient *htt
 }
 
 func newPodTemplateListCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "list",
 		Short: "list all PodTemplates",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -38,6 +39,13 @@ func newPodTemplateListCmd(resolve func() (Config, error), httpClient *http.Clie
 				return err
 			}
 			var list []api.PodTemplateMeta
+			if structuredOutput(cmd) {
+				var raw json.RawMessage
+				if err := getJSON(cfg, httpClient, "/api/v1/pod-templates", &raw); err != nil {
+					return err
+				}
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), raw)
+			}
 			if err := getJSON(cfg, httpClient, "/api/v1/pod-templates", &list); err != nil {
 				return err
 			}
@@ -52,11 +60,11 @@ func newPodTemplateListCmd(resolve func() (Config, error), httpClient *http.Clie
 			}
 			return tw.Flush()
 		},
-	}
+	})
 }
 
 func newPodTemplateGetCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "get <name>",
 		Short: "show a PodTemplate as YAML with its class and the jobs that use it",
 		Args:  cobra.ExactArgs(1),
@@ -64,6 +72,13 @@ func newPodTemplateGetCmd(resolve func() (Config, error), httpClient *http.Clien
 			cfg, err := resolve()
 			if err != nil {
 				return err
+			}
+			if structuredOutput(cmd) {
+				var raw json.RawMessage
+				if err := getJSON(cfg, httpClient, "/api/v1/pod-templates/"+url.PathEscape(args[0]), &raw); err != nil {
+					return err
+				}
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), raw)
 			}
 			var meta api.PodTemplateMeta
 			if err := getJSON(cfg, httpClient, "/api/v1/pod-templates/"+url.PathEscape(args[0]), &meta); err != nil {
@@ -88,7 +103,7 @@ func newPodTemplateGetCmd(resolve func() (Config, error), httpClient *http.Clien
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func newPodTemplateDeleteCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {

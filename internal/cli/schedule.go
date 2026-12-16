@@ -26,7 +26,7 @@ func newScheduleCmdWithClient(resolve func() (Config, error), httpClient *http.C
 }
 
 func newScheduleListCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "list",
 		Short: "list all registered schedules",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -49,6 +49,9 @@ func newScheduleListCmd(resolve func() (Config, error), httpClient *http.Client)
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", string(b))
 			}
+			if structuredOutput(cmd) {
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), b)
+			}
 			var list []api.ScheduleMeta
 			if err := json.Unmarshal(b, &list); err != nil {
 				return err
@@ -62,7 +65,7 @@ func newScheduleListCmd(resolve func() (Config, error), httpClient *http.Client)
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func newScheduleDeleteCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {

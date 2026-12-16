@@ -118,7 +118,7 @@ func newTokenCreateCmd(resolve func() (Config, error), httpClient *http.Client) 
 
 // newTokenListCmd returns the subcommand for listing PATs.
 func newTokenListCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "list",
 		Short: "List Personal Access Tokens",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -139,6 +139,9 @@ func newTokenListCmd(resolve func() (Config, error), httpClient *http.Client) *c
 			b, _ := io.ReadAll(resp.Body)
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server error: %s", string(b))
+			}
+			if structuredOutput(cmd) {
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), b)
 			}
 			var list []api.PATMeta
 			if err := json.Unmarshal(b, &list); err != nil {
@@ -170,7 +173,7 @@ func newTokenListCmd(resolve func() (Config, error), httpClient *http.Client) *c
 			}
 			return tw.Flush()
 		},
-	}
+	})
 }
 
 // newTokenDeleteCmd returns the subcommand for deleting (revoking) a PAT.

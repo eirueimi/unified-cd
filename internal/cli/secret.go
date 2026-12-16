@@ -78,7 +78,7 @@ func newSecretSetCmd(resolve func() (Config, error)) *cobra.Command {
 }
 
 func newSecretListCmd(resolve func() (Config, error)) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "list",
 		Short: "List secret names (values not shown)",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -105,6 +105,18 @@ func newSecretListCmd(resolve func() (Config, error)) *cobra.Command {
 			if err := json.Unmarshal(b, &list); err != nil {
 				return err
 			}
+			if structuredOutput(cmd) {
+				// Re-marshal the metadata so nothing but id, name and createdAt
+				// can be printed, whatever the server sent.
+				if list == nil {
+					list = []api.SecretMeta{}
+				}
+				meta, err := json.Marshal(list)
+				if err != nil {
+					return err
+				}
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), meta)
+			}
 			if len(list) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "(no secrets)")
 				return nil
@@ -114,7 +126,7 @@ func newSecretListCmd(resolve func() (Config, error)) *cobra.Command {
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func newSecretDeleteCmd(resolve func() (Config, error)) *cobra.Command {

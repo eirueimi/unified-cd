@@ -116,7 +116,7 @@ var policyAgentIDTemplates = map[string]string{
 }
 
 func newAgentEnrollmentPolicyGetCmd(resolve func() (Config, error), client *http.Client) *cobra.Command {
-	return &cobra.Command{Use: "get <name>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	return addOutputFlag(&cobra.Command{Use: "get <name>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := resolve()
 		if err != nil {
 			return err
@@ -128,12 +128,15 @@ func newAgentEnrollmentPolicyGetCmd(resolve func() (Config, error), client *http
 		if resp.StatusCode != http.StatusOK {
 			return agentLifecycleStatusError(resp)
 		}
+		if structuredOutput(cmd) {
+			return printStructured(cmd.OutOrStdout(), outputFormat(cmd), body)
+		}
 		fmt.Fprintln(cmd.OutOrStdout(), string(body))
 		return nil
-	}}
+	}})
 }
 func newAgentEnrollmentPolicyListCmd(resolve func() (Config, error), client *http.Client) *cobra.Command {
-	return &cobra.Command{Use: "list", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	return addOutputFlag(&cobra.Command{Use: "list", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := resolve()
 		if err != nil {
 			return err
@@ -145,9 +148,12 @@ func newAgentEnrollmentPolicyListCmd(resolve func() (Config, error), client *htt
 		if resp.StatusCode != http.StatusOK {
 			return agentLifecycleStatusError(resp)
 		}
+		if structuredOutput(cmd) {
+			return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), body)
+		}
 		fmt.Fprintln(cmd.OutOrStdout(), string(body))
 		return nil
-	}}
+	}})
 }
 func newAgentEnrollmentPolicyDeleteCmd(resolve func() (Config, error), client *http.Client) *cobra.Command {
 	return &cobra.Command{Use: "delete <name>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
@@ -269,7 +275,7 @@ func nextAgentCommands(server, agentID, tokenFile, tokenValue string) string {
 }
 
 func newAgentEnrollmentListCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "list",
 		Short: "List enrollment-token metadata",
 		Args:  cobra.NoArgs,
@@ -285,6 +291,9 @@ func newAgentEnrollmentListCmd(resolve func() (Config, error), httpClient *http.
 			if resp.StatusCode != http.StatusOK {
 				return agentLifecycleStatusError(resp)
 			}
+			if structuredOutput(cmd) {
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), body)
+			}
 			var items []api.AgentEnrollmentMeta
 			if err := json.Unmarshal(body, &items); err != nil {
 				return err
@@ -298,7 +307,7 @@ func newAgentEnrollmentListCmd(resolve func() (Config, error), httpClient *http.
 			}
 			return nil
 		},
-	}
+	})
 }
 
 func newAgentEnrollmentRevokeCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
@@ -334,7 +343,7 @@ func newAgentIdentityCmd(resolve func() (Config, error), httpClient *http.Client
 }
 
 func newAgentIdentityGetCmd(resolve func() (Config, error), httpClient *http.Client) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "get <agent-id>",
 		Short: "Show agent identity metadata",
 		Args:  cobra.ExactArgs(1),
@@ -350,6 +359,9 @@ func newAgentIdentityGetCmd(resolve func() (Config, error), httpClient *http.Cli
 			if resp.StatusCode != http.StatusOK {
 				return agentLifecycleStatusError(resp)
 			}
+			if structuredOutput(cmd) {
+				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), body)
+			}
 			var identity api.AgentIdentityMeta
 			if err := json.Unmarshal(body, &identity); err != nil {
 				return err
@@ -359,7 +371,7 @@ func newAgentIdentityGetCmd(resolve func() (Config, error), httpClient *http.Cli
 				strings.Join(identity.AuthorizedLabels, ","))
 			return nil
 		},
-	}
+	})
 }
 
 func newAgentIdentityActionCmd(resolve func() (Config, error), httpClient *http.Client, action, short string) *cobra.Command {

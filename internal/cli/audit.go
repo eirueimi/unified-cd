@@ -73,6 +73,9 @@ func newAuditListCmdWithClient(resolve func() (Config, error), httpClient *http.
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server error: %s", string(b))
 			}
+			if structuredOutput(cmd) {
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), b)
+			}
 			var list []api.AuditLog
 			if err := json.Unmarshal(b, &list); err != nil {
 				return err
@@ -91,5 +94,5 @@ func newAuditListCmdWithClient(resolve func() (Config, error), httpClient *http.
 	}
 	cmd.Flags().IntVar(&limit, "limit", 0, "max number of entries to show (server default: 100)")
 	cmd.Flags().IntVar(&offset, "offset", 0, "skip this many of the newest entries (for paging with --limit)")
-	return cmd
+	return addOutputFlag(cmd)
 }

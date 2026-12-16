@@ -25,7 +25,7 @@ func newGitCredentialCmd(resolve func() (Config, error)) *cobra.Command {
 }
 
 func newListGitCredentialsCmd(resolve func() (Config, error)) *cobra.Command {
-	return &cobra.Command{
+	return addOutputFlag(&cobra.Command{
 		Use:   "list",
 		Short: "list all git credentials",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -47,6 +47,9 @@ func newListGitCredentialsCmd(resolve func() (Config, error)) *cobra.Command {
 			body, _ := io.ReadAll(resp.Body)
 			if resp.StatusCode != http.StatusOK {
 				return fmt.Errorf("server: %s", string(body))
+			}
+			if structuredOutput(cmd) {
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), body)
 			}
 			var list []gitCredentialListItem
 			if err := json.Unmarshal(body, &list); err != nil {
@@ -85,7 +88,7 @@ func newListGitCredentialsCmd(resolve func() (Config, error)) *cobra.Command {
 			}
 			return nil
 		},
-	}
+	})
 }
 
 // gitCredentialListItem decodes one entry of the gitcredentials list response on the CLI side.
