@@ -49,7 +49,7 @@ func newListGitCredentialsCmd(resolve func() (Config, error)) *cobra.Command {
 				return fmt.Errorf("server: %s", string(body))
 			}
 			if structuredOutput(cmd) {
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), body)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), body)
 			}
 			var list []gitCredentialListItem
 			if err := json.Unmarshal(body, &list); err != nil {

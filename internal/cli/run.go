@@ -273,7 +273,7 @@ func newRunListCmd(resolve func() (Config, error), httpClient *http.Client) *cob
 				return fmt.Errorf("server: %s", string(b))
 			}
 			if structuredOutput(cmd) {
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), b)
 			}
 			var list []api.Run
 			if err := json.Unmarshal(b, &list); err != nil {
@@ -447,7 +447,7 @@ func newRunListActiveCmd(resolve func() (Config, error), httpClient *http.Client
 				return fmt.Errorf("server: %s", string(b))
 			}
 			if structuredOutput(cmd) {
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), b)
 			}
 			var list []api.Run
 			if err := json.Unmarshal(b, &list); err != nil {
@@ -572,7 +572,7 @@ func newRunApprovalsCmd(resolve func() (Config, error), httpClient *http.Client)
 				return fmt.Errorf("server: %s", string(b))
 			}
 			if structuredOutput(cmd) {
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), b)
 			}
 			var list []api.RunApproval
 			if err := json.Unmarshal(b, &list); err != nil {

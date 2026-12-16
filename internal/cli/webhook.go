@@ -51,7 +51,7 @@ func newWebhookListCmd(resolve func() (Config, error), httpClient *http.Client) 
 				return fmt.Errorf("server: %s", string(b))
 			}
 			if structuredOutput(cmd) {
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), b)
 			}
 			var list []api.WebhookReceiverMeta
 			if err := json.Unmarshal(b, &list); err != nil {

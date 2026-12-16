@@ -44,7 +44,7 @@ func newPodTemplateListCmd(resolve func() (Config, error), httpClient *http.Clie
 				if err := getJSON(cfg, httpClient, "/api/v1/pod-templates", &raw); err != nil {
 					return err
 				}
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), raw)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), raw)
 			}
 			if err := getJSON(cfg, httpClient, "/api/v1/pod-templates", &list); err != nil {
 				return err

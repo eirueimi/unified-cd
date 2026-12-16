@@ -89,7 +89,7 @@ func newAppSourceListCmd(resolve func() (Config, error), httpClient *http.Client
 				if err != nil {
 					return err
 				}
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), redacted)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), redacted)
 			}
 			var list []api.AppSourceMeta
 			if err := json.Unmarshal(b, &list); err != nil {

@@ -74,7 +74,7 @@ func newAuditListCmdWithClient(resolve func() (Config, error), httpClient *http.
 				return fmt.Errorf("server error: %s", string(b))
 			}
 			if structuredOutput(cmd) {
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), b)
 			}
 			var list []api.AuditLog
 			if err := json.Unmarshal(b, &list); err != nil {

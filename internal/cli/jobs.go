@@ -143,7 +143,7 @@ func newJobsListCmd(resolve func() (Config, error), httpClient *http.Client) *co
 				return fmt.Errorf("server: %s", string(b))
 			}
 			if structuredOutput(cmd) {
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), b)
 			}
 			var list []api.Job
 			if err := json.Unmarshal(b, &list); err != nil {

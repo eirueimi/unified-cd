@@ -55,7 +55,7 @@ func newAgentListCmd(resolve func() (Config, error), httpClient *http.Client) *c
 				return fmt.Errorf("server: %s", string(b))
 			}
 			if structuredOutput(cmd) {
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), b)
 			}
 			var list []api.AgentInfo
 			if err := json.Unmarshal(b, &list); err != nil {
@@ -150,7 +150,7 @@ func newAgentRunsCmd(resolve func() (Config, error), httpClient *http.Client) *c
 				return fmt.Errorf("server: %s", string(b))
 			}
 			if structuredOutput(cmd) {
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), b)
 			}
 			var list []api.Run
 			if err := json.Unmarshal(b, &list); err != nil {

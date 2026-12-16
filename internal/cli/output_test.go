@@ -164,3 +164,35 @@ func TestOutputFlag_RunShowToleratesBadSteps(t *testing.T) {
 	assert.JSONEq(t, `{"run":{"id":"r1"},"steps":[]}`, string(combineRunShow([]byte(`{"id":"r1"}`), []byte(`not json`))))
 	assert.JSONEq(t, `{"run":{"id":"r1"},"steps":[]}`, string(combineRunShow([]byte(`{"id":"r1"}`), []byte(`null`))))
 }
+
+func TestOutputFlag_NullListPrintsEmptyList(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("null"))
+	}))
+	defer srv.Close()
+	resolve := func() (Config, error) { return Config{Server: srv.URL, Token: "tok"}, nil }
+	c := srv.Client()
+	builders := map[string]struct {
+		build func() *cobra.Command
+		args  []string
+	}{
+		"jobs list":     {func() *cobra.Command { return newJobsCmdWithClient(resolve, c) }, []string{"list"}},
+		"run list":      {func() *cobra.Command { return newRunCmdWithClient(resolve, c) }, []string{"list", "--job", "j"}},
+		"run active":    {func() *cobra.Command { return newRunCmdWithClient(resolve, c) }, []string{"list-active"}},
+		"agent list":    {func() *cobra.Command { return newAgentCmdWithClient(resolve, c) }, []string{"list"}},
+		"secret list":   {func() *cobra.Command { return newSecretCmd(resolve) }, []string{"list"}},
+		"audit list":    {func() *cobra.Command { return newAuditCmdWithClient(resolve, c) }, []string{"list"}},
+		"token list":    {func() *cobra.Command { return newTokenCmdWithClient(resolve, c) }, []string{"list"}},
+		"artifact list": {func() *cobra.Command { return newArtifactCmdWithClient(resolve, c) }, []string{"list", "r1"}},
+	}
+	for name, b := range builders {
+		for format, want := range map[string]string{"json": "[]\n", "yaml": "[]\n"} {
+			cmd := b.build()
+			var out strings.Builder
+			cmd.SetOut(&out)
+			cmd.SetArgs(append(append([]string{}, b.args...), "-o", format))
+			require.NoError(t, cmd.Execute(), name)
+			assert.Equal(t, want, out.String(), name+" "+format)
+		}
+	}
+}

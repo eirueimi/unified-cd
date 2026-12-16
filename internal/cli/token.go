@@ -141,7 +141,7 @@ func newTokenListCmd(resolve func() (Config, error), httpClient *http.Client) *c
 				return fmt.Errorf("server error: %s", string(b))
 			}
 			if structuredOutput(cmd) {
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), b)
 			}
 			var list []api.PATMeta
 			if err := json.Unmarshal(b, &list); err != nil {

@@ -149,7 +149,7 @@ func newAgentEnrollmentPolicyListCmd(resolve func() (Config, error), client *htt
 			return agentLifecycleStatusError(resp)
 		}
 		if structuredOutput(cmd) {
-			return printStructured(cmd.OutOrStdout(), outputFormat(cmd), body)
+			return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), body)
 		}
 		fmt.Fprintln(cmd.OutOrStdout(), string(body))
 		return nil
@@ -292,7 +292,7 @@ func newAgentEnrollmentListCmd(resolve func() (Config, error), httpClient *http.
 				return agentLifecycleStatusError(resp)
 			}
 			if structuredOutput(cmd) {
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), body)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), body)
 			}
 			var items []api.AgentEnrollmentMeta
 			if err := json.Unmarshal(body, &items); err != nil {

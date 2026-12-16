@@ -115,7 +115,7 @@ func newSecretListCmd(resolve func() (Config, error)) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), meta)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), meta)
 			}
 			if len(list) == 0 {
 				fmt.Fprintln(cmd.OutOrStdout(), "(no secrets)")

@@ -27,7 +27,8 @@ controller's response itself (the same fields as the REST API, indented JSON or
 YAML), so scripts can use `jq` or `yq` instead of parsing the table. An unknown
 value is refused before any request is made:
 `unsupported output format "x" (use table, yaml or json)`. The `(no ...)` text of an
-empty table is not printed in `json` / `yaml`; they print the (empty) data.
+empty table is not printed in `json` / `yaml`; an empty list prints as `[]` (also when the
+controller answers `null`).
 
 Commands with `-o`: `jobs list`, `jobs get`, `run list`, `run list-active`,
 `run show`, `run outputs`, `run approvals`, `agent list`, `agent get`,

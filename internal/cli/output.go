@@ -68,3 +68,13 @@ func printStructured(w io.Writer, format string, raw []byte) error {
 	_, err := w.Write(buf.Bytes())
 	return err
 }
+
+// printStructuredList is printStructured for list responses: a JSON null (a
+// nil slice on the server, or an older controller) prints as an empty list,
+// so `jq '.[]'` works on it.
+func printStructuredList(w io.Writer, format string, raw []byte) error {
+	if t := bytes.TrimSpace(raw); len(t) == 0 || bytes.Equal(t, []byte("null")) {
+		raw = []byte("[]")
+	}
+	return printStructured(w, format, raw)
+}

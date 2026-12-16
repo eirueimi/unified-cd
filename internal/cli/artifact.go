@@ -58,7 +58,7 @@ func newArtifactListCmd(resolve func() (Config, error), httpClient *http.Client)
 				if err != nil {
 					return err
 				}
-				return printStructured(cmd.OutOrStdout(), outputFormat(cmd), b)
+				return printStructuredList(cmd.OutOrStdout(), outputFormat(cmd), b)
 			}
 			var list []api.ArtifactInfo
 			if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
